@@ -20,6 +20,35 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def validate_plan(plan: dict, data: dict) -> None:
+    if not isinstance(plan, dict) or set(plan) != {"mode", "document_ids", "change_ids", "query", "clarification"}:
+        raise ChatError("The question router returned an invalid plan.")
+    if not isinstance(plan["mode"], str) or plan["mode"] not in {"document_qa", "change_summary", "impact_analysis", "conversation", "clarification"}:
+        raise ChatError("The question router returned an unsupported task.")
+    docs = {doc["id"]: doc for doc in [*data["parents"].values(), *data["children"]]}
+    for field, allowed in (("document_ids", set(docs)), ("change_ids", {c["id"] for c in data["changes"]})):
+        values = plan[field]
+        if (
+            not isinstance(values, list) or not all(isinstance(value, str) for value in values)
+            or len(values) != len(set(values)) or not set(values).issubset(allowed)
+        ):
+            raise ChatError("The question router selected an unavailable or duplicate source/version.")
+    if not isinstance(plan["query"], str) or not 0 < len(plan["query"].strip()) <= 6000:
+        raise ChatError("The question router did not return a valid retrieval query.")
+    if not isinstance(plan["clarification"], str) or len(plan["clarification"]) > 1000:
+        raise ChatError("The question router returned an invalid clarification.")
+    if (plan["mode"] == "clarification") != bool(plan["clarification"].strip()):
+        raise ChatError("The question router returned an inconsistent clarification.")
+    if plan["mode"] in {"conversation", "clarification"} and (plan["document_ids"] or plan["change_ids"]):
+        raise ChatError("A conversational routing plan cannot select document evidence.")
+    if plan["mode"] == "impact_analysis" and any(docs[key]["role"] != "child" for key in plan["document_ids"]):
+        raise ChatError("The question router selected a parent as a downstream document.")
+    if plan["mode"] == "change_summary" and any(docs[key]["role"] == "child" for key in plan["document_ids"]):
+        raise ChatError("Revision summaries must compare the configured parent pair.")
+    if plan["mode"] == "document_qa" and plan["change_ids"]:
+        raise ChatError("Document Q&A cannot select a parent-change analysis.")
+
+
 def validate_shape(value: Any, schema: dict, path: str = "answer") -> None:
     kind = schema["type"]
     expected = {"object": dict, "array": list, "string": str}[kind]
@@ -174,8 +203,19 @@ class EvidenceIndex:
 
     def context(
         self, question: str, previous_question: str = "", previous_mode: str = "",
-        mode: str = "auto", document_id: str = "",
+        mode: str = "auto", document_id: str = "", plan: dict | None = None,
     ) -> dict:
+        if plan is not None:
+            validate_plan(plan, self.data)
+            if plan["mode"] in {"conversation", "clarification"}:
+                return {
+                    "mode": plan["mode"], "case_id": self.data["case_id"],
+                    "changes": [], "documents": [], "required_document_ids": [],
+                    "coverage": [], "sources": [], "missing_references": [],
+                    "retrieval_method": "No document retrieval.",
+                }
+            question = plan["query"]
+            mode = plan["mode"]
         if mode not in {"auto", "document_qa", "impact_analysis", "change_summary"}:
             raise ChatError("Choose a supported question mode.", 400)
         if document_id and document_id not in self.documents:
@@ -222,18 +262,20 @@ class EvidenceIndex:
             unique = {doc["id"]: doc for doc in found}
             return list(unique.values())
 
-        explicit = mentioned(question)
+        explicit = [self.documents[key] for key in plan["document_ids"]] if plan else mentioned(question)
         if document_id:
             if explicit and document_id not in {doc["id"] for doc in explicit}:
                 raise ChatError("The question names a different file than the selected version. Update the scope selection.", 400)
             explicit = [self.documents[document_id]]
-        all_requested = bool(re.search(r"\ball\b|\bseven\b|全部|所有", question, re.I))
+        all_requested = not plan["document_ids"] if plan else bool(re.search(r"\ball\b|\bseven\b|全部|所有", question, re.I))
         if document_id:
             all_requested = False
         follow_up = bool(re.search(
             r"\bit\b|\bthis\b|\bthat\b|\bthere\b|\bthey\b|what about|how about|^\s*(?:and|also)\b|该文档|这个|那",
             question, re.I,
         ))
+        if plan:
+            follow_up = False
         if not explicit and not all_requested and follow_up:
             explicit = mentioned(previous_question)
         impact_requested = bool(re.search(
@@ -274,7 +316,7 @@ class EvidenceIndex:
                 if change["category"] in {"requirement", "reference", "terminology"}
                 or re.search(r"all changes|approval|editorial|history|全部|审批", question, re.I)
             ]
-            requested_changes = set(re.findall(r"\bCHG-\d+\b", question.upper()))
+            requested_changes = set(plan["change_ids"]) if plan else set(re.findall(r"\bCHG-\d+\b", question.upper()))
             if requested_changes:
                 available = {change["id"] for change in self.data["changes"]}
                 if not requested_changes.issubset(available):
@@ -282,7 +324,10 @@ class EvidenceIndex:
                 selected_changes = [change for change in self.data["changes"] if change["id"] in requested_changes]
         elif mode == "change_summary":
             selected = []
-            selected_changes = list(self.data["changes"])
+            selected_changes = [
+                change for change in self.data["changes"]
+                if not plan or not plan["change_ids"] or change["id"] in plan["change_ids"]
+            ]
         else:
             selected = explicit or list(self.documents.values())
             selected_changes = []
@@ -552,7 +597,30 @@ class ChatService:
             }
             failure: ChatError | None = None
             try:
-                context = self.index.context(question.strip(), previous, previous_mode, mode, document_id)
+                plan = None
+                if mode == "auto" and not document_id:
+                    catalog = {
+                        "documents": [{
+                            "id": doc["id"], "filename": doc["filename"], "role": doc["role"],
+                        } for doc in self.index.documents.values()],
+                        "change_ids": [change["id"] for change in self.data["changes"]],
+                        "changes": [{
+                            "id": change["id"], "title": change["title"], "category": change["category"],
+                        } for change in self.data["changes"]],
+                        "comparison": {
+                            side: self.data["parents"][side]["id"] for side in ("old", "new")
+                        },
+                    }
+                    recent = [{
+                        "question": saved["question"], "mode": saved.get("mode", ""),
+                        "plan": saved.get("plan"),
+                        "document_ids": [doc["id"] for doc in saved.get("retrieved_documents", [])],
+                        "answer_summary": saved["answer"]["summary"][:3500],
+                    } for saved in session["turns"] if saved["status"] == "complete"][-3:]
+                    plan = self.client.plan(question.strip(), catalog, recent)
+                    validate_plan(plan, self.data)
+                    turn["plan"] = plan
+                context = self.index.context(question.strip(), previous, previous_mode, mode, document_id, plan)
                 turn["mode"] = context["mode"]
                 turn["requested_mode"] = mode
                 turn["selected_document_id"] = document_id
@@ -561,7 +629,19 @@ class ChatService:
                 turn["retrieval_method"] = context["retrieval_method"]
                 turn["coverage"] = context["coverage"]
                 turn["sources"] = context["sources"]
-                answer = self.client.complete(context, history, question.strip())
+                turn["revision_changes"] = [
+                    change for change in self.data["changes"]
+                    if context["mode"] == "change_summary"
+                    and change["id"] in {item["id"] for item in context["changes"]}
+                ]
+                if plan and plan["mode"] == "clarification":
+                    answer = {
+                        "title": "A quick clarification", "summary": plan["clarification"],
+                        "citations": [], "parent_changes": [], "documents": [],
+                        "recommended_actions": [], "limitations": [], "follow_up_questions": [],
+                    }
+                else:
+                    answer = self.client.complete(context, history, question.strip())
                 try:
                     validate_answer(answer, context)
                 except ChatError as error:

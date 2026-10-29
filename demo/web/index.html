@@ -31,8 +31,6 @@
     <nav aria-label="Workspace">
       <button class="nav active" data-view="chat"><svg><use href="#i-chat"/></svg>Chat<span class="nav-active-dot"></span></button>
       <button class="nav" data-view="documents"><svg><use href="#i-file"/></svg>Sources<span class="nav-count" id="source-count">9</span></button>
-      <button class="nav" data-view="changes"><svg><use href="#i-compare"/></svg>Revision changes<span class="nav-count" id="change-count">24</span></button>
-      <button class="nav" data-view="coverage"><svg><use href="#i-grid"/></svg>Review coverage</button>
     </nav>
     <div class="recent-header"><span class="nav-label">RECENT CONVERSATIONS</span></div>
     <div id="recent-chats" class="recent-chats"><p class="sidebar-empty">Your conversations will appear here.</p></div>
@@ -65,12 +63,8 @@
       </section>
       <section id="messages" class="messages" aria-label="Conversation" aria-live="polite" hidden></section>
       <section class="composer-area">
-        <p id="model-setup-note" class="model-setup-note" hidden>Model setup is pending. Explore Sources and Revision changes now, or draft a question for later.</p>
+        <p id="model-setup-note" class="model-setup-note" hidden>Model setup is pending. Explore Sources now, or draft a question for later.</p>
         <form id="chat-form" class="composer">
-          <div class="retrieval-controls">
-            <label for="question-mode">Task<select id="question-mode"><option value="auto">Auto-detect</option><option value="document_qa">Document Q&amp;A</option><option value="impact_analysis">Change impact</option><option value="change_summary">Revision summary</option></select></label>
-            <label for="question-document">Document / version<select id="question-document"><option value="">All files (Q&amp;A) / all downstream (impact)</option></select></label>
-          </div>
           <label class="sr-only" for="question">Ask about your documents</label>
           <textarea id="question" rows="2" maxlength="6000" placeholder="Ask about document content or analyze the impact of a parent change…"></textarea>
           <div class="composer-bottom"><button type="button" class="scope-button" data-view="documents"><svg><use href="#i-file"/></svg><span>9 source files</span></button><span class="composer-hint">Enter to send · Shift + Enter for a new line</span><button type="submit" class="send-button" id="send" aria-label="Send message" disabled><svg><use href="#i-arrow"/></svg></button></div>
@@ -79,8 +73,6 @@
       </section>
     </main>
     <main id="documents-view" class="workspace-view" hidden></main>
-    <main id="changes-view" class="workspace-view" hidden></main>
-    <main id="coverage-view" class="workspace-view" hidden></main>
   </div>
   <dialog id="source-dialog" class="source-dialog">
     <div class="source-dialog-header"><div><span class="eyebrow">SOURCE EVIDENCE</span><h2 id="source-title">Document</h2></div><button id="close-source" class="icon-button" aria-label="Close source evidence"><svg><use href="#i-close"/></svg></button></div>

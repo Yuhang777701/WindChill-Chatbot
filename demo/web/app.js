@@ -15,17 +15,9 @@
     no_direct_conflict_found: "No direct conflict in excerpts",
     insufficient_evidence: "Insufficient evidence"
   };
-  const pairStatuses = {candidate: "Candidate", no_match: "No match", manual: "Manual check"};
-  const reviewNames = {
-    pending: "Not reviewed", potential: "Possibly affected", confirmed: "Recommend an update",
-    not_applicable: "Not applicable / no update", insufficient: "Insufficient evidence"
-  };
-  const focus = (change) => ["requirement", "reference", "terminology"].includes(change.category);
   let data, status, documents = [], documentsById = new Map(), sessions = [];
   let active = null, busy = false, pending = null, view = "chat";
-  let reviews = {}, reviewStorageKey = "", reviewPairId = "";
   let sourceId = "", sourceAnchor = "", sourceQuery = "";
-  let selectedCategory = "focus";
   const activeKey = "windchill-impact-active-chat";
 
   function notice(message, error = false) {
@@ -35,7 +27,7 @@
   }
   async function api(path, body) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), path === "/api/chat" ? 250000 : 15000);
+    const timer = setTimeout(() => controller.abort(), path === "/api/chat" ? 290000 : 15000);
     try {
       const response = await fetch(path, {
         method: body === undefined ? "GET" : "POST",
@@ -64,8 +56,6 @@
   function updateSend() {
     $("#send").disabled = busy || !data || !status?.ready || !$("#question").value.trim();
     $("#new-chat").disabled = busy;
-    $("#question-mode").disabled = busy;
-    $("#question-document").disabled = busy;
     $("#export-chat").disabled = !active?.turns?.length || busy;
     document.querySelectorAll(".starter,.follow-up,.recent-chat").forEach((button) => { button.disabled = busy; });
   }
@@ -74,16 +64,14 @@
   }
   function showView(name) {
     view = name;
-    for (const candidate of ["chat", "documents", "changes", "coverage"]) {
+    for (const candidate of ["chat", "documents"]) {
       $(`#${candidate}-view`).hidden = candidate !== name;
     }
     document.querySelectorAll(".nav").forEach((button) => button.classList.toggle("active", button.dataset.view === name));
-    $("#view-name").textContent = {chat: "Chat", documents: "Sources", changes: "Revision changes", coverage: "Review coverage"}[name];
+    $("#view-name").textContent = {chat: "Chat", documents: "Sources"}[name];
     $("#sidebar").classList.remove("mobile-open");
     if (!data) return;
     if (name === "documents") renderDocuments();
-    if (name === "changes") renderChanges();
-    if (name === "coverage") renderCoverage();
   }
   function renderRecent() {
     $("#recent-chats").innerHTML = sessions.length ? sessions.map((session) =>
@@ -100,9 +88,6 @@
     if (busy) return;
     try {
       active = await api(`/api/sessions/${id}`);
-      const lastTurn = active.turns.at(-1);
-      $("#question-mode").value = lastTurn?.requested_mode || "auto";
-      $("#question-document").value = lastTurn?.selected_document_id || "";
       saveActiveId(id);
       pending = null;
       showView("chat"); renderChat(); renderRecent();
@@ -112,8 +97,6 @@
     if (busy) return;
     active = null; pending = null; saveActiveId(null);
     $("#question").value = "";
-    $("#question-mode").value = "auto";
-    $("#question-document").value = "";
     $("#notice").hidden = true;
     showView("chat"); renderChat(); renderRecent();
     $("#question").focus();
@@ -161,16 +144,14 @@
       document_qa: "Document Q&A",
       impact_analysis: "Impact analysis",
       change_summary: "Revision summary",
-      conversation: "Conversation"
+      conversation: "Conversation",
+      clarification: "Clarification"
     }[turn.mode] || "Document answer";
-    const retrievalLabel = turn.mode === "change_summary" ? "Deterministic diff" :
-      turn.retrieval_method?.toLowerCase().includes("hybrid") ? "Hybrid retrieval" :
-        turn.mode === "conversation" ? "" : "Lexical retrieval";
-    const evidenceLabel = turn.mode === "conversation" ? "Conversation" :
-      `${modeLabel}${retrievalLabel ? ` · ${retrievalLabel}` : ""}`;
     const scope = turn.retrieved_documents?.length
-      ? `<details class="retrieval-details"><summary>Search scope: ${turn.retrieved_documents.length} document versions</summary>${turn.retrieved_documents.map((doc) => esc(doc.filename)).join(" · ")}<p>${esc(turn.retrieval_method)}</p></details>` : "";
-    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">${esc(evidenceLabel)}</span></div><div class="answer-body">${body}${scope}</div></article>`;
+      ? `<p class="retrieval-details">Based on selected excerpts from ${turn.retrieved_documents.map((doc) => esc(doc.filename)).join(", ")}.</p>` : "";
+    const diff = turn.revision_changes?.length
+      ? `<details class="chat-diff"><summary>Inspect ${turn.revision_changes.length} actual text changes · AC → AD</summary>${renderChanges(turn.revision_changes)}</details>` : "";
+    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">${esc(modeLabel)}</span></div><div class="answer-body">${body}${scope}${diff}</div></article>`;
   }
   function renderChat() {
     const turns = active?.turns || [];
@@ -208,8 +189,7 @@
         saveActiveId(active.id);
       }
       active = await api("/api/chat", {
-        case_id: data.case_id, session_id: active.id, question,
-        mode: $("#question-mode").value, document_id: $("#question-document").value
+        case_id: data.case_id, session_id: active.id, question
       });
       pending = null;
       await refreshSessions();
@@ -248,70 +228,10 @@
     $("#documents-view").innerHTML = viewHeading("YOUR EVIDENCE SET", "A small workspace. A traceable answer.", "The supplied files are the source snapshot for this prototype. AC is the previous parent revision; AD is the updated revision. Downstream membership was confirmed by the user, not fetched from Windchill.") +
       `<div class="file-grid">${documents.map((doc) => `<article class="file-card"><div class="file-card-header"><span class="doc-symbol">${icon("file")}</span><div><h2>${esc(doc.filename)}</h2><small>${doc.role === "parent_old" ? "Parent · previous revision" : doc.role === "parent_new" ? "Parent · updated revision" : "Downstream document"}</small></div></div><div class="file-stats"><span>${doc.blocks.length} paragraphs</span><span>${(doc.text_length / 1000).toFixed(1)}k characters</span><span>${Math.round(doc.bytes / 1024)} KB</span></div><p>${esc(doc.warnings[0])}</p><button class="text-button" data-source="${esc(doc.id)}">Explore extracted text →</button></article>`).join("")}</div><aside class="info-panel"><strong>Two referenced instructions are missing</strong><br>${esc(data.missing_references.join(" and "))} were not supplied. Their requirements cannot be inferred. Images, diagrams, automatic numbering and some auxiliary content are not covered by the text extraction.</aside><aside class="info-panel"><strong>No database is required for this prototype.</strong><br>Source files stay in the parent_document and child_document folders. Extracted evidence and conversation JSON files are stored locally. The API key is read by the Python server and is never sent to this browser. Sending a question transmits selected excerpts and conversation context to the configured model endpoint.</aside>`;
   }
-  function renderChanges() {
-    const filtered = data.changes.filter((change) => selectedCategory === "all" ||
-      (selectedCategory === "focus" ? focus(change) : change.category === selectedCategory));
-    $("#changes-view").innerHTML = viewHeading("VERSION-AWARE COMPARISON", "From AC to AD.", "Inspect the actual parent text differences before interpreting downstream impact. Paragraph anchors are extraction IDs, not Word page numbers. Editorial and approval-history changes remain visible.") +
-      `<div class="toolbar"><span>${filtered.length} of ${data.changes.length} text changes</span><label>Show <select id="category-filter"><option value="focus">Requirements, references & terminology</option><option value="all">All text changes</option>${Object.entries(categoryNames).map(([key, name]) => `<option value="${key}">${esc(name)}</option>`).join("")}</select></label></div>` +
-      filtered.map((change) => `<details class="change-card" id="change-${change.id}"><summary><span class="change-code">${esc(change.id)}</span><strong>${esc(change.title)}</strong><span class="category-tag">${esc(categoryNames[change.category])}</span>${icon("chevron", "doc-chevron")}</summary><div class="diff-grid">${["old", "new"].map((side) =>
+  function renderChanges(changes) {
+    return changes.map((change) => `<details class="change-card"><summary><span class="change-code">${esc(change.id)}</span><strong>${esc(change.title)}</strong><span class="category-tag">${esc(categoryNames[change.category])}</span>${icon("chevron", "doc-chevron")}</summary><div class="diff-grid">${["old", "new"].map((side) =>
         `<section class="diff-side"><h3>${side === "old" ? "AC · previous" : "AD · updated"}</h3><div class="diff-content">${change.diff[side].map((part) => `<span class="${part.kind}">${esc(part.text)}</span>`).join("") || "No corresponding text on this side."}</div></section>`
       ).join("")}</div><div class="diff-footer"><span>${esc(change.action)}</span>${change.old_blocks.map((block) => `<button class="text-button" data-source="${esc(data.parents.old.id)}" data-anchor="${esc(block.id)}">AC ${esc(block.id)}</button>`).join("")}${change.new_blocks.map((block) => `<button class="text-button" data-source="${esc(data.parents.new.id)}" data-anchor="${esc(block.id)}">AD ${esc(block.id)}</button>`).join("")}</div></details>`).join("");
-    $("#category-filter").value = selectedCategory;
-    $("#category-filter").addEventListener("change", (event) => {
-      selectedCategory = event.target.value; renderChanges();
-    });
-  }
-  function validateReviews(value) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid review record format.");
-    const checked = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (!data.pairs.some((pair) => pair.id === key) || !entry || !Object.hasOwn(reviewNames, entry.status) ||
-          typeof entry.note !== "string" || typeof entry.reviewer !== "string" || typeof entry.at !== "string" ||
-          entry.note.length > 10000 || entry.reviewer.length > 200 ||
-          (entry.status !== "pending" && (!entry.note.trim() || !entry.reviewer.trim()))) throw new Error("A review has an unknown pair or is missing its reviewer and rationale.");
-      checked[key] = {status: entry.status, note: entry.note, reviewer: entry.reviewer, at: entry.at};
-    }
-    return checked;
-  }
-  function renderCoverage() {
-    const reviewed = Object.values(reviews).filter((entry) => entry.status !== "pending").length;
-    $("#coverage-view").innerHTML = viewHeading("NOTHING SILENTLY SKIPPED", "Coverage is not clearance.", `All ${data.changes.length} parent text changes are paired with all ${data.children.length} downstream files. This is a retrieval and manual-review ledger, not proof of exhaustive model review. ${reviewed} of ${data.pairs.length} pairs have a human decision.`) +
-      `<div class="toolbar"><span>Candidate ≠ confirmed impact · No match ≠ no impact</span><div><button id="export-review" class="text-button">Export human reviews</button> · <label class="text-button" for="import-review">Import reviews</label><input id="import-review" type="file" accept=".json" hidden></div></div><div class="table-wrap"><table class="coverage-table"><thead><tr><th>Parent text change</th>${data.children.map((doc) => `<th>${esc(doc.id)}</th>`).join("")}</tr></thead><tbody>${data.changes.map((change) => `<tr><td><span class="change-code">${esc(change.id)}</span>${esc(change.title)}</td>${data.children.map((doc) => {
-        const pair = data.pairs.find((entry) => entry.change_id === change.id && entry.document_id === doc.id);
-        const human = reviews[pair.id]?.status !== "pending" && reviews[pair.id];
-        return `<td><button class="matrix-button ${human ? "reviewed" : pair.status}" data-review-pair="${esc(pair.id)}">${human ? "Reviewed" : esc(pairStatuses[pair.status])}</button></td>`;
-      }).join("")}</tr>`).join("")}</tbody></table></div><div id="review-detail"></div><p class="storage-note">Human decisions remain in this browser under the existing case key. Export them for handover. Model responses never become human decisions automatically.</p>`;
-    if (reviewPairId) renderReview();
-    $("#export-review").addEventListener("click", () => exportFile({case_id: data.case_id, reviews}, `human-reviews-${data.case_id}.json`));
-    $("#import-review").addEventListener("change", async (event) => {
-      try {
-        const file = event.target.files[0]; if (!file) return;
-        const imported = JSON.parse(await file.text());
-        if (imported.case_id !== data.case_id) throw new Error("This review belongs to a different source snapshot.");
-        const next = validateReviews(imported.reviews);
-        localStorage.setItem(reviewStorageKey, JSON.stringify(next)); reviews = next;
-        notice("Human reviews imported successfully."); renderCoverage();
-      } catch (error) { notice(`Import failed: ${error.message} Existing records were not changed.`, true); }
-    });
-  }
-  function renderReview() {
-    const pair = data.pairs.find((entry) => entry.id === reviewPairId);
-    if (!pair) return;
-    const saved = reviews[pair.id] || {status: "pending", note: "", reviewer: ""};
-    $("#review-detail").innerHTML = `<section class="review-panel"><h2>${esc(pair.change_id)} · ${esc(pair.document_id)}</h2><p class="storage-note">${esc(pair.note)}</p><button class="text-button" data-show-change="${esc(pair.change_id)}">Inspect the parent difference →</button>${pair.evidence.map((block) => `<div class="review-evidence">${esc(block.text)}<br><button class="text-button" data-source="${esc(pair.document_id)}" data-anchor="${esc(block.id)}">${esc(block.id)} · inspect context</button></div>`).join("") || '<p class="storage-note">No automatic candidate. Review the original text and extraction gaps manually.</p>'}<form id="review-form" class="review-form"><label>Human decision<select name="status">${Object.entries(reviewNames).map(([key, label]) => `<option value="${key}" ${key === saved.status ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label><label>Reviewer<input name="reviewer" maxlength="200" value="${esc(saved.reviewer)}"></label><label class="wide">Rationale and scope<textarea name="note" maxlength="10000">${esc(saved.note)}</textarea></label><div class="wide"><button class="primary-button">Save human review</button></div></form></section>`;
-    $("#review-form").addEventListener("submit", (event) => {
-      event.preventDefault();
-      const form = new FormData(event.target);
-      try {
-        const entry = {
-          status: form.get("status"), reviewer: form.get("reviewer").trim(),
-          note: form.get("note").trim(), at: new Date().toISOString()
-        };
-        const next = validateReviews({...reviews, [pair.id]: entry});
-        localStorage.setItem(reviewStorageKey, JSON.stringify(next)); reviews = next;
-        notice("Human review saved in this browser. Export a copy for handover."); renderCoverage();
-      } catch (error) { notice(`Not saved: ${error.message}`, true); }
-    });
   }
   function openSource(docId, anchor = "") {
     sourceId = docId; sourceAnchor = anchor; sourceQuery = "";
@@ -340,24 +260,9 @@
   document.addEventListener("click", (event) => {
     const button = event.target.closest("button"); if (!button) return;
     if (button.dataset.view) showView(button.dataset.view);
-    if (button.dataset.prompt) {
-      if (button.classList.contains("starter")) {
-        $("#question-mode").value = "auto";
-        $("#question-document").value = "";
-      }
-      sendQuestion(button.dataset.prompt);
-    }
+    if (button.dataset.prompt) sendQuestion(button.dataset.prompt);
     if (button.dataset.session) loadSession(button.dataset.session);
     if (button.dataset.source) openSource(button.dataset.source, button.dataset.anchor || "");
-    if (button.dataset.showChange) {
-      selectedCategory = "all"; showView("changes");
-      const target = document.getElementById(`change-${button.dataset.showChange}`);
-      target.open = true; target.scrollIntoView({block: "start", behavior: "smooth"});
-    }
-    if (button.dataset.reviewPair) {
-      reviewPairId = button.dataset.reviewPair; renderReview();
-      $("#review-detail").scrollIntoView({behavior: "smooth", block: "start"});
-    }
     if (button.dataset.exportTurn) {
       const turn = active?.turns.find((entry) => entry.id === button.dataset.exportTurn);
       if (turn) exportFile({case_id: data.case_id, ...turn}, `impact-answer-${turn.id}.json`);
@@ -386,19 +291,11 @@
       [status, data] = await Promise.all([api("/api/status"), api("/api/case")]);
       documents = [data.parents.old, data.parents.new, ...data.children];
       documentsById = new Map(documents.map((doc) => [doc.id, doc]));
-      $("#question-document").innerHTML = '<option value="">All files (Q&amp;A) / all downstream (impact)</option>' +
-        documents.map((doc) => `<option value="${esc(doc.id)}">${esc(doc.filename)}</option>`).join("");
-      reviewStorageKey = `windchill-impact-${data.case_id}`;
-      try {
-        const saved = localStorage.getItem(reviewStorageKey);
-        if (saved) reviews = validateReviews(JSON.parse(saved));
-      } catch (error) { notice(`Could not read human review records: ${error.message}`, true); }
       const retrievalLabel = status.retrieval_mode === "hybrid" ? "hybrid retrieval" : "lexical retrieval";
       $("#model-name").textContent = status.ready ? `${status.model} · ${retrievalLabel}` : "Model not configured";
       $("#model-setup-note").hidden = status.ready;
       $("#model-dot").className = `status-dot ${status.ready ? "ready" : "error"}`;
       $("#source-count").textContent = documents.length;
-      $("#change-count").textContent = data.changes.length;
       if (!status.ready) notice(status.error, true);
       else if (status.retrieval_error) notice(`Hybrid retrieval unavailable; using lexical-only retrieval. ${status.retrieval_error}`, true);
       await refreshSessions();

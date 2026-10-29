@@ -47,7 +47,7 @@ Greetings deliberately send no document excerpts. Their schema leaves evidence-b
 
 Document questions and change-impact analyses use separate retrieval paths. Document Q&A searches the selected file(s), or all nine files when none are specified, and returns cited answers without impact cards. Impact analysis keeps the deterministic AC → AD diff, embeds each substantive parent change as its own search query, and retrieves candidate excerpts from the user-confirmed downstream set. Lexical and semantic rankings are merged; each generated impact must name a `CHG-xx` and cite both that change's parent text and its own child document. Similarity identifies candidates only; it is not proof of impact or conflict. Change-summary questions use the deterministic diff directly. The review matrix is refreshed with per-change hybrid candidates when the vector cache is ready.
 
-The response schema restricts citations to the current evidence bundle and each downstream document's relevant areas to that document's own excerpts. Document recommendations require nonempty citations. If an answer fails local validation, the same model can receive **one** correction request containing the validation feedback and unchanged evidence. The replacement must pass all checks; otherwise the turn remains an explicit error. Authentication, quota and connection failures are not automatically retried. Correction diagnostics are saved in `validation_errors` and successful corrections are labeled in the UI. A turn can therefore use at most two chat-completion requests; the browser allows 250 seconds for retrieval and completion. Embedding requests have a 30-second timeout. Multi-document overviews use a larger output budget and prioritize at most three supported impacts per document; this is not exhaustive clearance.
+The response schema restricts citations to the current evidence bundle and each downstream document's relevant areas to that document's own excerpts. Document recommendations require nonempty citations. If an answer fails local validation, the same model can receive **one** correction request containing the validation feedback and unchanged evidence. The replacement must pass all checks; otherwise the turn remains an explicit error. Authentication, quota and connection failures are not automatically retried. Correction diagnostics are saved in `validation_errors` and successful corrections are labeled in the UI. An automatic turn uses one routing call (30-second timeout), then at most two answer calls; a clarification needs only the routing call. The browser allows 290 seconds for routing, retrieval and completion. Embedding requests have a 30-second timeout. Multi-document overviews use a larger output budget and prioritize at most three supported impacts per document; this is not exhaustive clearance.
 
 ### Optional direct providers
 
@@ -68,13 +68,13 @@ python .\demo\probe_model.py --live
 
 A missing key, authentication failure, insufficient balance, unreachable endpoint, timeout, malformed answer, unavailable source citation or omitted requested document is shown as an error. It is not replaced with a canned impact assessment. A configured model indicator does not establish that the endpoint has been contacted successfully.
 
-**Framework-only use:** you can start the server without a key and browse sources, compare revisions, draft questions and record human reviews. Sending a model question stays disabled until credentials are configured. Without embeddings, available text retrieval is explicitly lexical-only.
+**Framework-only use:** you can start the server without a key, browse sources and draft questions. Sending a model question stays disabled until credentials are configured. Deterministic diffs are still built locally; their conversational presentation requires a successful revision-summary turn. Without embeddings, available text retrieval is explicitly lexical-only.
 
 With explicit user authorization, real calls through the Seagate gateway using `azure/gpt-4.1-mini` verified greetings, the RQIDC001_AY 60/365-day question, and a seven-document follow-up. The final targeted and broad answers passed source validation without correction in approximately 11 and 25 seconds respectively. Seven document cards rendered, citations opened actual source paragraphs, and successful turns persisted locally. This verifies connectivity, response structure and source linkage, **not the semantic correctness of every recommendation or a confirmed business conflict**. Process-owner review is still required. Offline tests remain synthetic and do not load the real token.
 
 ## Suggested demo flow
 
-Use the **Task** selector to choose Document Q&A, Change impact, Revision summary, or automatic routing. Use **Document / version** to constrain the search to an exact supplied version; the answer's search-scope section lists the versions searched. For change impact, select a child document or leave the scope at all downstream documents. You can request a particular change such as `CHG-11`. Automatic routing is heuristic; use the selector when a question is ambiguous.
+Ask naturally: there are no Task or Document selectors. A model routing call interprets the question and the last three successful turns, returning a task, exact document/version IDs, optional `CHG-xx` IDs and a standalone retrieval query. The server validates this plan against the supplied snapshot before retrieval. A new explicit question overrides earlier scope; genuinely unresolved references or unavailable versions produce a short clarification. Routing failures remain visible errors, not silent heuristic fallbacks. Answers identify the searched files. Legacy explicit API task/document parameters remain available for compatibility.
 
 1. Select **Review the 60-day exception** or ask:
 
@@ -87,8 +87,8 @@ Use the **Task** selector to choose Document Q&A, Change impact, Revision summar
    - Conclusion
 3. Click a numbered citation to open the document evidence panel. `Pxxxx` identifies an extracted paragraph, **not a Word page number**.
 4. Ask a follow-up, or request analysis of all seven downstream documents.
-5. Inspect **Sources**, **Revision changes**, and **Review coverage** independently of model availability.
-6. Record a human review or export a conversation as JSON for handover.
+5. Ask what changed between AC and AD. Inspect the expandable, deterministic old/new text differences directly inside the chat answer. **Sources** remains a separate navigation item.
+6. Export a conversation as JSON for handover. The former review-coverage screen and manual-review controls are removed; existing browser review records are left untouched.
 
 The 60/365-day example is a **scope question, not an established conflict**. The parent adds a Cloud System exception; the relevant child states a default and a case-by-case extension. Instructions D2000034047 and D2000034046 were not supplied, so their rules cannot be invented.
 
@@ -105,7 +105,7 @@ For this single-user, nine-file prototype, folders and JSON are sufficient:
 | Extracted paragraphs, hashes, diffs and retrieval coverage | Generated `web/report.json` and `web/data.js` |
 | Embedding vectors | Private local binary cache at `state/embeddings/`; rebuilt if the case or model changes |
 | Conversations, evidence snapshots, generated answers and failures | Private `state/sessions/*.json` |
-| Human review decisions | Browser local storage; JSON export/import for durable handover |
+| Legacy human review decisions | Existing browser local storage is preserved; no current editing/import/export UI |
 | Model credentials | Server-only `.env` or process environment |
 
 Generated files and credentials are ignored by [`.gitignore`](./.gitignore). They are not served as public static paths. The browser obtains authorized local API data from the Python server; there is no file upload to an arbitrary host. This prototype has no multi-user authentication, so do not expose it on a shared network.
@@ -165,6 +165,6 @@ The chat UI needs the running Python server; opening the HTML through `file://` 
 - [chat.py](./chat.py): query context, citation validation and local conversation files.
 - [llm.py](./llm.py): server-only configuration and model requests.
 - [app.py](./app.py): localhost HTTP API and static UI.
-- [web/](./web/): English conversation interface, source drawer, change comparison and human reviews.
+- [web/](./web/): English conversation interface, source drawer and in-chat deterministic change comparison.
 
 Next, run the greeting-only connection check yourself, then have a process owner assess an actual impact answer against a known historical change. Only after that should this prototype be expanded to live Windchill relationships or production storage.

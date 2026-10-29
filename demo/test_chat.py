@@ -24,6 +24,19 @@ from retrieval import HybridEvidenceIndex
 DEMO = Path(__file__).resolve().parent
 
 
+def mock_model_client() -> Mock:
+    def route(question, catalog, history):
+        return {
+            "mode": "conversation" if question.lower().strip("!. ") in {"hello", "hi"} else "impact_analysis",
+            "document_ids": [
+                doc["id"] for doc in catalog["documents"]
+                if doc["role"] == "child" and doc["id"].rsplit("_", 1)[0].lower() in question.lower()
+            ],
+            "change_ids": [], "query": question, "clarification": "",
+        }
+    return Mock(spec=ModelClient, plan=Mock(side_effect=route))
+
+
 def answer_for(context: dict) -> dict:
     sources = context["sources"]
     parent = next((source["id"] for source in sources if source["role"] == "parent_new"), "")
@@ -45,6 +58,42 @@ def answer_for(context: dict) -> dict:
         "recommended_actions": [], "limitations": ["Test fixture only."] if sources else [],
         "follow_up_questions": [],
     }
+
+
+class RoutingTransportTests(unittest.TestCase):
+    def test_routing_uses_provider_protocol_and_bounded_timeout(self) -> None:
+        catalog = {
+            "documents": [{"id": "PARENT_AD", "role": "parent_new"}],
+            "change_ids": ["CHG-01"],
+        }
+        plan = {"mode": "document_qa", "document_ids": ["PARENT_AD"], "change_ids": [],
+                "query": "Explain the requirements in PARENT_AD.", "clarification": ""}
+        for provider in ("openai", "deepseek"):
+            with self.subTest(provider=provider):
+                opener = Mock()
+                opener.open.return_value = io.BytesIO(json.dumps({
+                    "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(plan)}}],
+                }).encode())
+                config = ModelConfig("test-only", provider=provider, base_url="https://example.test/v1")
+                with patch("llm.build_opener", return_value=opener):
+                    result = ModelClient(config).plan("Explain it", catalog, [{"question": "AD?"}])
+                self.assertEqual(result, plan)
+                self.assertEqual(opener.open.call_args.kwargs["timeout"], 30)
+                request = opener.open.call_args.args[0]
+                self.assertEqual(request.full_url, "https://example.test/v1/chat/completions")
+                payload = json.loads(request.data)
+                user = json.loads(payload["messages"][-1]["content"])
+                self.assertEqual(user["catalog"], catalog)
+                self.assertEqual(user["recent_turns"], [{"question": "AD?"}])
+                if provider == "openai":
+                    schema = payload["response_format"]["json_schema"]
+                    self.assertEqual(schema["name"], "question_route")
+                    self.assertEqual(schema["schema"]["properties"]["document_ids"]["items"]["enum"], ["PARENT_AD"])
+                    self.assertEqual(payload["max_completion_tokens"], 1200)
+                else:
+                    self.assertEqual(payload["response_format"], {"type": "json_object"})
+                    self.assertIn('"clarification"', payload["messages"][0]["content"])
+                    self.assertEqual(payload["max_tokens"], 1200)
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -427,8 +476,111 @@ class SessionTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.data = build(DEMO.parent, DEMO)
 
+    def test_invalid_routing_plans_fail_closed(self) -> None:
+        base = {"mode": "document_qa", "document_ids": [], "change_ids": [],
+                "query": "Explain the requirements.", "clarification": ""}
+        for update in (
+            {"mode": []}, {"document_ids": ["UNKNOWN"]}, {"document_ids": [{}]},
+            {"change_ids": ["CHG-999"]}, {"query": " "}, {"clarification": None},
+            {"mode": "clarification"}, {"mode": "conversation", "change_ids": ["CHG-01"]},
+            {"mode": "impact_analysis", "document_ids": ["ST1126-2_AD"]},
+            {"mode": "change_summary", "document_ids": ["RQIDC001_AY"]},
+            {"document_ids": ["RQIDC001_AY", "RQIDC001_AY"]},
+        ):
+            with self.subTest(update=update):
+                client = mock_model_client()
+                client.config = ModelConfig("test-only")
+                client.plan.side_effect = None
+                client.plan.return_value = base | update
+                with tempfile.TemporaryDirectory() as directory:
+                    service = ChatService(self.data, Path(directory), client)
+                    session = service.store.create()
+                    with self.assertRaises(ChatError):
+                        service.ask(session["id"], "Explain it")
+                    self.assertEqual(service.store.load(session["id"])["turns"][-1]["status"], "error")
+                    client.complete.assert_not_called()
+
+    def test_clarification_then_qa_uses_successful_history_and_exact_scope(self) -> None:
+        client = mock_model_client()
+        client.config = ModelConfig("test-only")
+        clarification = {
+            "mode": "clarification", "document_ids": [], "change_ids": [],
+            "query": "Explain ST1126-2 revision AE.",
+            "clarification": "Only AC and AD are supplied. Which would you like to read?",
+        }
+        qa = {
+            "mode": "document_qa", "document_ids": ["ST1126-2_AD"], "change_ids": [],
+            "query": "Explain the requirements in ST1126-2_AD.", "clarification": "",
+        }
+        client.plan.side_effect = [clarification, qa]
+        client.complete.side_effect = lambda context, history, question: answer_for(context)
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            first = service.ask(session["id"], "Explain ST1126-2 revision AE")
+            turn = first["turns"][-1]
+            self.assertEqual(turn["answer"]["summary"], clarification["clarification"])
+            self.assertEqual(turn["sources"], [])
+            client.complete.assert_not_called()
+            result = service.ask(session["id"], "AD please")
+            history = client.plan.call_args.args[2]
+            self.assertEqual(history[0]["plan"], clarification)
+            self.assertEqual(history[0]["answer_summary"], clarification["clarification"])
+            turn = result["turns"][-1]
+            self.assertEqual(turn["mode"], "document_qa")
+            self.assertEqual([doc["id"] for doc in turn["retrieved_documents"]], ["ST1126-2_AD"])
+            self.assertEqual(service.store.load(session["id"]), result)
+
+    def test_summary_saves_exact_diff_and_routes_followup_to_one_child(self) -> None:
+        client = mock_model_client()
+        client.config = ModelConfig("test-only")
+        client.plan.side_effect = [
+            {"mode": "change_summary", "document_ids": ["ST1126-2_AC", "ST1126-2_AD"], "change_ids": ["CHG-11"],
+             "query": "Summarize CHG-11.", "clarification": ""},
+            {"mode": "impact_analysis", "document_ids": ["RQIDC001_AY"], "change_ids": ["CHG-11"],
+             "query": "How does CHG-11 affect RQIDC001_AY?", "clarification": ""},
+        ]
+        client.complete.side_effect = lambda context, history, question: answer_for(context)
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            first = service.ask(session["id"], "What changed in CHG-11?")
+            self.assertEqual(first["turns"][-1]["revision_changes"],
+                             [change for change in self.data["changes"] if change["id"] == "CHG-11"])
+            result = service.ask(session["id"], "How does that affect RQIDC001?")
+            self.assertEqual(client.plan.call_args.args[2][-1]["plan"]["change_ids"], ["CHG-11"])
+            turn = result["turns"][-1]
+            self.assertEqual(turn["mode"], "impact_analysis")
+            self.assertEqual({pair["change_id"] for pair in turn["change_evidence"]}, {"CHG-11"})
+            self.assertEqual({pair["document_id"] for pair in turn["change_evidence"]}, {"RQIDC001_AY"})
+            self.assertEqual(turn["revision_changes"], [])
+
+    def test_router_transport_failure_is_saved_without_answer_call(self) -> None:
+        client = mock_model_client()
+        client.config = ModelConfig("test-only")
+        client.plan.side_effect = ChatError("Routing endpoint unavailable.")
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            with self.assertRaisesRegex(ChatError, "Routing endpoint"):
+                service.ask(session["id"], "What changed?")
+            turn = service.store.load(session["id"])["turns"][-1]
+            self.assertEqual(turn["status"], "error")
+            self.assertIsNone(turn["answer"])
+            client.complete.assert_not_called()
+
+    def test_planned_qa_supports_multiple_versions_without_old_scope(self) -> None:
+        plan = {"mode": "document_qa", "document_ids": ["ST1126-2_AC", "ST1126-2_AD"],
+                "change_ids": [], "query": "Explain Cloud System exceptions.", "clarification": ""}
+        context = EvidenceIndex(self.data).context(
+            "What are the parent exceptions?", "Review RQIDC001", "impact_analysis", plan=plan,
+        )
+        self.assertEqual(context["mode"], "document_qa")
+        self.assertEqual({doc["id"] for doc in context["retrieved_documents"]},
+                         {"ST1126-2_AC", "ST1126-2_AD"})
+
     def test_conversations_persist_and_keep_model_secrets_out(self) -> None:
-        client = Mock(spec=ModelClient)
+        client = mock_model_client()
         client.config = ModelConfig("sample-secret")
         client.complete.side_effect = lambda context, history, question: answer_for(context)
         with tempfile.TemporaryDirectory() as directory:
@@ -443,7 +595,7 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(len(client.complete.call_args.args[1]), 2)
 
     def test_model_failure_saved_without_fake_success(self) -> None:
-        client = Mock(spec=ModelClient)
+        client = mock_model_client()
         client.config = ModelConfig("sample-secret")
         client.complete.side_effect = ChatError("Rate limit reached.")
         with tempfile.TemporaryDirectory() as directory:
@@ -457,7 +609,7 @@ class SessionTests(unittest.TestCase):
             client.complete.assert_called_once()
 
     def test_query_embedding_failure_is_saved_and_does_not_call_chat_model(self) -> None:
-        client = Mock(spec=ModelClient)
+        client = mock_model_client()
         client.config = ModelConfig("test-only")
         ranker = Mock(spec=HybridEvidenceIndex)
         ranker.embed_queries.side_effect = ChatError("Embedding quota unavailable.")
@@ -474,7 +626,7 @@ class SessionTests(unittest.TestCase):
         context = EvidenceIndex(self.data).context(question)
         invalid = answer_for(context)
         invalid["citations"] = ["FAKE:P9999"]
-        client = Mock(spec=ModelClient)
+        client = mock_model_client()
         client.config = ModelConfig("sample-secret")
         client.complete.side_effect = [invalid, answer_for(context)]
         with tempfile.TemporaryDirectory() as directory:
@@ -493,7 +645,7 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(service.store.load(session["id"]), result)
 
     def test_invalid_correction_still_fails_without_a_substituted_answer(self) -> None:
-        client = Mock(spec=ModelClient)
+        client = mock_model_client()
         client.config = ModelConfig("sample-secret")
 
         def invalid_answer(context, history, question):
@@ -517,7 +669,7 @@ class SessionTests(unittest.TestCase):
         context = EvidenceIndex(self.data).context("Review RQIDC001")
         invalid = answer_for(context)
         invalid["citations"] = ["FAKE:P9999"]
-        client = Mock(spec=ModelClient)
+        client = mock_model_client()
         client.config = ModelConfig("sample-secret")
         client.complete.side_effect = [invalid, ChatError("Rate limit reached.")]
         with tempfile.TemporaryDirectory() as directory:
@@ -551,7 +703,7 @@ class SessionTests(unittest.TestCase):
                 store.list()
 
     def test_same_conversation_cannot_send_concurrently(self) -> None:
-        client = Mock(spec=ModelClient)
+        client = mock_model_client()
         client.config = ModelConfig("sample-secret")
         with tempfile.TemporaryDirectory() as directory:
             service = ChatService(self.data, Path(directory), client)
@@ -926,7 +1078,7 @@ class HttpTests(unittest.TestCase):
 def serve_browser_fixture() -> None:
     """Explicit test-only server; never loaded by the production application."""
     data = build(DEMO.parent, DEMO)
-    client = Mock(spec=ModelClient)
+    client = mock_model_client()
     client.config = ModelConfig("test-fixture-not-a-key", model="deepseek-chat (UI TEST ONLY)")
 
     def respond(context: dict, history: list[dict], question: str) -> dict:
