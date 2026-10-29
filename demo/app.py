@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from analysis import build
 from chat import ChatService
 from llm import ChatError, ModelClient, ModelConfig
+from retrieval import HybridEvidenceIndex
 
 DEMO = Path(__file__).resolve().parent
 ROOT = DEMO.parent
@@ -115,7 +116,10 @@ class LocalHandler(SimpleHTTPRequestHandler):
                 session_id = payload.get("session_id")
                 if not isinstance(session_id, str):
                     raise ChatError("A conversation ID is required.", 400)
-                self.json_response(self.service.ask(session_id, payload.get("question", "")))
+                self.json_response(self.service.ask(
+                    session_id, payload.get("question", ""),
+                    payload.get("mode", "auto"), payload.get("document_id", ""),
+                ))
             else:
                 raise ChatError("Not found.", 404)
         except ChatError as error:
@@ -136,12 +140,28 @@ def main() -> None:
         return
     config_error = ""
     client = None
+    ranker = None
+    retrieval_error = ""
     try:
         client = ModelClient(ModelConfig.load(DEMO / ".env"))
     except ChatError as error:
         config_error = str(error)
         print(f"Model unavailable: {config_error}", flush=True)
-    LocalHandler.service = ChatService(data, DEMO / "state" / "sessions", client, config_error)
+    if client and client.config.embedding_model:
+        try:
+            ranker = HybridEvidenceIndex(data, client, DEMO / "state" / "embeddings")
+            ranker.refresh_review_pairs()
+            print("Hybrid semantic index ready.", flush=True)
+        except ChatError as error:
+            retrieval_error = str(error)
+            ranker = None
+            print(
+                f"Hybrid retrieval unavailable; using explicit lexical-only mode: {retrieval_error}",
+                flush=True,
+            )
+    LocalHandler.service = ChatService(
+        data, DEMO / "state" / "sessions", client, config_error, ranker, retrieval_error,
+    )
     with ThreadingHTTPServer(("127.0.0.1", args.port), LocalHandler) as server:
         print(f"Open http://127.0.0.1:{args.port} (Ctrl+C to stop)", flush=True)
         try:

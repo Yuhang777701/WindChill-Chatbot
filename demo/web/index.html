@@ -59,6 +59,7 @@
           <button class="starter" data-prompt="Analyze the impact of ST1126-2 revision AC to AD on all seven downstream documents. Explain relevant areas, potential impacts, recommended actions and a conclusion for each document."><span class="starter-icon purple"><svg><use href="#i-grid"/></svg></span><strong>Assess the downstream impact</strong><span>Review all seven documents and what may need to change.</span><span class="starter-arrow">↗</span></button>
           <button class="starter" data-prompt="What changed between ST1126-2 AC and AD? Summarize the substantive changes, distinguish editorial updates, and cite both revisions."><span class="starter-icon blue"><svg><use href="#i-compare"/></svg></span><strong>Explain the revision changes</strong><span>See the key differences, with evidence from both revisions.</span><span class="starter-arrow">↗</span></button>
           <button class="starter" data-prompt="How does the new Cloud System exception in ST1126-2 AD affect the 60-day default and extensions up to 365 days in RQIDC001_AY? Is there a confirmed conflict?"><span class="starter-icon teal"><svg><use href="#i-info"/></svg></span><strong>Review the 60-day exception</strong><span>Separate a possible inconsistency from a confirmed conflict.</span><span class="starter-arrow">↗</span></button>
+          <button class="starter" data-prompt="What does ST1126-2 AD say about temporary change duration? Summarize the applicable rule and cite the source paragraphs."><span class="starter-icon blue"><svg><use href="#i-file"/></svg></span><strong>Ask a document question</strong><span>Get a source-linked answer about document content, separate from impact analysis.</span><span class="starter-arrow">↗</span></button>
         </div>
         <div class="welcome-footnote"><svg><use href="#i-check"/></svg>Version-aware evidence<span>·</span>Source citations<span>·</span>Human review first</div>
       </section>
@@ -66,8 +67,12 @@
       <section class="composer-area">
         <p id="model-setup-note" class="model-setup-note" hidden>Model setup is pending. Explore Sources and Revision changes now, or draft a question for later.</p>
         <form id="chat-form" class="composer">
+          <div class="retrieval-controls">
+            <label for="question-mode">Task<select id="question-mode"><option value="auto">Auto-detect</option><option value="document_qa">Document Q&amp;A</option><option value="impact_analysis">Change impact</option><option value="change_summary">Revision summary</option></select></label>
+            <label for="question-document">Document / version<select id="question-document"><option value="">All files (Q&amp;A) / all downstream (impact)</option></select></label>
+          </div>
           <label class="sr-only" for="question">Ask about your documents</label>
-          <textarea id="question" rows="2" maxlength="6000" placeholder="Ask about changes, document impact, or a specific requirement…"></textarea>
+          <textarea id="question" rows="2" maxlength="6000" placeholder="Ask about document content or analyze the impact of a parent change…"></textarea>
           <div class="composer-bottom"><button type="button" class="scope-button" data-view="documents"><svg><use href="#i-file"/></svg><span>9 source files</span></button><span class="composer-hint">Enter to send · Shift + Enter for a new line</span><button type="submit" class="send-button" id="send" aria-label="Send message" disabled><svg><use href="#i-arrow"/></svg></button></div>
         </form>
         <p class="composer-disclaimer">AI can make mistakes. Verify cited evidence before changing a controlled document. <span>Selected excerpts are sent to the configured model.</span></p>

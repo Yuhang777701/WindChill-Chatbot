@@ -35,7 +35,7 @@
   }
   async function api(path, body) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), path === "/api/chat" ? 225000 : 15000);
+    const timer = setTimeout(() => controller.abort(), path === "/api/chat" ? 250000 : 15000);
     try {
       const response = await fetch(path, {
         method: body === undefined ? "GET" : "POST",
@@ -64,6 +64,8 @@
   function updateSend() {
     $("#send").disabled = busy || !data || !status?.ready || !$("#question").value.trim();
     $("#new-chat").disabled = busy;
+    $("#question-mode").disabled = busy;
+    $("#question-document").disabled = busy;
     $("#export-chat").disabled = !active?.turns?.length || busy;
     document.querySelectorAll(".starter,.follow-up,.recent-chat").forEach((button) => { button.disabled = busy; });
   }
@@ -98,6 +100,9 @@
     if (busy) return;
     try {
       active = await api(`/api/sessions/${id}`);
+      const lastTurn = active.turns.at(-1);
+      $("#question-mode").value = lastTurn?.requested_mode || "auto";
+      $("#question-document").value = lastTurn?.selected_document_id || "";
       saveActiveId(id);
       pending = null;
       showView("chat"); renderChat(); renderRecent();
@@ -107,6 +112,8 @@
     if (busy) return;
     active = null; pending = null; saveActiveId(null);
     $("#question").value = "";
+    $("#question-mode").value = "auto";
+    $("#question-document").value = "";
     $("#notice").hidden = true;
     showView("chat"); renderChat(); renderRecent();
     $("#question").focus();
@@ -141,7 +148,7 @@
     ).join("")}` : "";
     const docs = answer.documents.map((doc) =>
       `<details class="impact-document" open><summary><span class="doc-symbol">${icon("file")}</span><span class="impact-document-title"><strong>Impact on ${esc(doc.document_id)}</strong><small>Supplied downstream revision · evidence-based review</small></span><span class="assessment-tag ${esc(doc.assessment)}">${esc(assessments[doc.assessment])}</span>${icon("chevron", "doc-chevron")}</summary><div class="document-detail"><p class="document-overview">${esc(doc.overview)}${citations(doc.citations)}</p><h4 class="document-section-title"><span class="tiny-square"></span>Relevant areas</h4>${doc.relevant_areas.length ? `<ul class="grounded-list">${doc.relevant_areas.map((area) => `<li>${esc(area.text)}${citations(area.citations)}</li>`).join("")}</ul>` : '<p class="document-overview">No sufficiently relevant clause was established in the selected excerpts.</p>'}<h4 class="document-section-title"><span class="tiny-square amber"></span>Potential impacts</h4>${doc.potential_impacts.length ? doc.potential_impacts.map((impact, index) =>
-        `<section class="potential-impact"><h4>${index + 1}. ${esc(impact.title)}</h4><p>${esc(impact.reason)}${citations(impact.citations)}</p><p class="action-line"><strong>Recommended action:</strong> ${esc(impact.recommended_action)}</p></section>`
+        `<section class="potential-impact"><h4>${index + 1}. ${esc(impact.title)} <span class="change-code">${esc(impact.change_id)}</span></h4><p>${esc(impact.reason)}${citations(impact.citations)}</p><p class="action-line"><strong>Recommended action:</strong> ${esc(impact.recommended_action)}</p></section>`
       ).join("") : '<p class="document-overview">No specific impact is asserted from the available evidence. This is not an exhaustive clearance.</p>'}<div class="conclusion"><strong>Conclusion</strong>${esc(doc.conclusion)}${citations(doc.citations)}</div></div></details>`
     ).join("");
     const actions = answer.recommended_actions.length ? `<h3 class="section-heading">${icon("check")}Recommended next steps</h3><ol class="grounded-list">${answer.recommended_actions.map((action) => `<li>${esc(action.text)}${citations(action.citations)}</li>`).join("")}</ol>` : "";
@@ -150,7 +157,20 @@
     const sourceSummary = sourceList();
     const correctionNote = turn.validation_errors?.length ? "<span>Evidence check corrected on retry</span>" : "";
     const body = `<h2>${esc(answer.title)}</h2><p class="answer-summary">${esc(answer.summary)}${summaryCitations}</p>${changes}${docs}${actions}${limitations}${sourceSummary}<div class="answer-tools"><span>Generated with ${esc(turn.model)} · ${(turn.duration_ms / 1000).toFixed(1)}s</span>${correctionNote}<span>Saved locally</span><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div>`;
-    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">${sourceSummary ? "Grounded in your files" : "Conversation"}</span></div><div class="answer-body">${body}</div></article>`;
+    const modeLabel = {
+      document_qa: "Document Q&A",
+      impact_analysis: "Impact analysis",
+      change_summary: "Revision summary",
+      conversation: "Conversation"
+    }[turn.mode] || "Document answer";
+    const retrievalLabel = turn.mode === "change_summary" ? "Deterministic diff" :
+      turn.retrieval_method?.toLowerCase().includes("hybrid") ? "Hybrid retrieval" :
+        turn.mode === "conversation" ? "" : "Lexical retrieval";
+    const evidenceLabel = turn.mode === "conversation" ? "Conversation" :
+      `${modeLabel}${retrievalLabel ? ` · ${retrievalLabel}` : ""}`;
+    const scope = turn.retrieved_documents?.length
+      ? `<details class="retrieval-details"><summary>Search scope: ${turn.retrieved_documents.length} document versions</summary>${turn.retrieved_documents.map((doc) => esc(doc.filename)).join(" · ")}<p>${esc(turn.retrieval_method)}</p></details>` : "";
+    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">${esc(evidenceLabel)}</span></div><div class="answer-body">${body}${scope}</div></article>`;
   }
   function renderChat() {
     const turns = active?.turns || [];
@@ -187,7 +207,10 @@
         active = await api("/api/sessions", {case_id: data.case_id});
         saveActiveId(active.id);
       }
-      active = await api("/api/chat", {case_id: data.case_id, session_id: active.id, question});
+      active = await api("/api/chat", {
+        case_id: data.case_id, session_id: active.id, question,
+        mode: $("#question-mode").value, document_id: $("#question-document").value
+      });
       pending = null;
       await refreshSessions();
       $("#model-dot").className = "status-dot ready";
@@ -317,7 +340,13 @@
   document.addEventListener("click", (event) => {
     const button = event.target.closest("button"); if (!button) return;
     if (button.dataset.view) showView(button.dataset.view);
-    if (button.dataset.prompt) sendQuestion(button.dataset.prompt);
+    if (button.dataset.prompt) {
+      if (button.classList.contains("starter")) {
+        $("#question-mode").value = "auto";
+        $("#question-document").value = "";
+      }
+      sendQuestion(button.dataset.prompt);
+    }
     if (button.dataset.session) loadSession(button.dataset.session);
     if (button.dataset.source) openSource(button.dataset.source, button.dataset.anchor || "");
     if (button.dataset.showChange) {
@@ -357,17 +386,21 @@
       [status, data] = await Promise.all([api("/api/status"), api("/api/case")]);
       documents = [data.parents.old, data.parents.new, ...data.children];
       documentsById = new Map(documents.map((doc) => [doc.id, doc]));
+      $("#question-document").innerHTML = '<option value="">All files (Q&amp;A) / all downstream (impact)</option>' +
+        documents.map((doc) => `<option value="${esc(doc.id)}">${esc(doc.filename)}</option>`).join("");
       reviewStorageKey = `windchill-impact-${data.case_id}`;
       try {
         const saved = localStorage.getItem(reviewStorageKey);
         if (saved) reviews = validateReviews(JSON.parse(saved));
       } catch (error) { notice(`Could not read human review records: ${error.message}`, true); }
-      $("#model-name").textContent = status.ready ? `${status.model} · configured` : "Model not configured";
+      const retrievalLabel = status.retrieval_mode === "hybrid" ? "hybrid retrieval" : "lexical retrieval";
+      $("#model-name").textContent = status.ready ? `${status.model} · ${retrievalLabel}` : "Model not configured";
       $("#model-setup-note").hidden = status.ready;
       $("#model-dot").className = `status-dot ${status.ready ? "ready" : "error"}`;
       $("#source-count").textContent = documents.length;
       $("#change-count").textContent = data.changes.length;
       if (!status.ready) notice(status.error, true);
+      else if (status.retrieval_error) notice(`Hybrid retrieval unavailable; using lexical-only retrieval. ${status.retrieval_error}`, true);
       await refreshSessions();
       let previousId;
       try { previousId = localStorage.getItem(activeKey); }

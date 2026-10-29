@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import socket
@@ -46,7 +47,7 @@ ANSWER_SCHEMA = object_schema({
         "overview": TEXT,
         "relevant_areas": {"type": "array", "items": GROUNDED_ITEM},
         "potential_impacts": {"type": "array", "items": object_schema({
-            "title": TEXT, "reason": TEXT, "recommended_action": TEXT,
+            "change_id": TEXT, "title": TEXT, "reason": TEXT, "recommended_action": TEXT,
             "citations": CITATIONS,
         })},
         "conclusion": TEXT,
@@ -100,8 +101,9 @@ Do not ask the user to upload files or warn about missing evidence for a greetin
 Set citations, parent_changes, documents, recommended_actions and limitations to
 empty arrays. Put optional
 example questions in follow_up_questions, not in evidence-based recommended_actions.
-When sources is empty and no documents are required, use this same evidence-free
-structure. Never invent or attach an unrelated citation just to satisfy the schema.
+When sources is empty for a document question, explain that no supporting excerpts
+were retrieved and that this does not prove the requirement or impact is absent.
+Never invent or attach an unrelated citation just to satisfy the schema.
 recommended_actions is only for source-supported document work; each item needs
 at least one relevant supplied source ID. General conversation guidance belongs
 in the summary or follow_up_questions instead.
@@ -120,6 +122,7 @@ def response_schema(context: dict) -> dict:
                 for name, child in rule["properties"].items():
                     if name == "citations":
                         child["items"] = {"$ref": "#/$defs/source_id"}
+                        child["maxItems"] = 40
                     else:
                         bind_citations(child)
             elif rule["type"] == "array":
@@ -130,6 +133,9 @@ def response_schema(context: dict) -> dict:
         for index, document in enumerate(context.get("documents", [])):
             document_schema = deepcopy(schema["properties"]["documents"]["items"])
             properties = document_schema["properties"]
+            if len(context.get("required_document_ids", [])) >= 4:
+                properties["potential_impacts"]["maxItems"] = 3
+                properties["relevant_areas"]["maxItems"] = 3
             properties["document_id"] = {**properties["document_id"], "enum": [document["id"]]}
             own_sources = [
                 source["id"] for source in context["sources"]
@@ -142,6 +148,40 @@ def response_schema(context: dict) -> dict:
                 properties["citations"] = {**properties["citations"], "items": source_ref, "minItems": 1}
                 areas = properties["relevant_areas"]["items"]["properties"]
                 areas["citations"] = {**areas["citations"], "items": source_ref}
+                impact_schemas = []
+                for change_index, change in enumerate(context.get("changes", [])):
+                    parent_sources = change["old_sources"] + change["new_sources"]
+                    if not parent_sources:
+                        continue
+                    pair_sources = [
+                        source_id for evidence in context.get("change_evidence", [])
+                        if evidence["change_id"] == change["id"]
+                        and evidence["document_id"] == document["id"]
+                        for source_id in evidence["source_ids"]
+                    ]
+                    allowed_child_sources = pair_sources or (
+                        own_sources if "change_evidence" not in context else []
+                    )
+                    if not allowed_child_sources:
+                        continue
+                    impact_schema = deepcopy(properties["potential_impacts"]["items"])
+                    impact_properties = impact_schema["properties"]
+                    impact_properties["change_id"] = {
+                        **impact_properties["change_id"], "enum": [change["id"]],
+                    }
+                    citation_sources = list(dict.fromkeys([*parent_sources, *allowed_child_sources]))
+                    definition = f"impact_source_{index}_{change_index}"
+                    schema["$defs"][definition] = {"type": "string", "enum": citation_sources}
+                    impact_properties["citations"] = {
+                        **impact_properties["citations"],
+                        "items": {"$ref": f"#/$defs/{definition}"},
+                        "minItems": 2,
+                    }
+                    impact_schemas.append(impact_schema)
+                if impact_schemas:
+                    properties["potential_impacts"]["items"] = {"anyOf": impact_schemas}
+                else:
+                    properties["potential_impacts"]["maxItems"] = 0
             else:
                 properties["assessment"] = {**properties["assessment"], "enum": ["insufficient_evidence"]}
                 for name in ("citations", "relevant_areas", "potential_impacts"):
@@ -155,7 +195,16 @@ def response_schema(context: dict) -> dict:
                 documents["maxItems"] = len(document_schemas)
     elif not context.get("required_document_ids"):
         for name in ("citations", "parent_changes", "documents", "recommended_actions", "limitations"):
+            if name == "limitations" and context.get("mode") == "document_qa":
+                continue
             schema["properties"][name]["maxItems"] = 0
+    if context.get("mode") == "document_qa":
+        schema["properties"]["documents"]["maxItems"] = 0
+        schema["properties"]["parent_changes"]["maxItems"] = 0
+        if source_ids:
+            schema["properties"]["citations"]["minItems"] = 1
+    elif context.get("mode") == "change_summary":
+        schema["properties"]["documents"]["maxItems"] = 0
     return schema
 
 
@@ -191,6 +240,8 @@ class ModelConfig:
     base_url: str = "https://api.deepseek.com"
     timeout: float = 100
     provider: str = "deepseek"
+    embedding_model: str = ""
+    embedding_dimensions: int = 512
 
     @classmethod
     def load(cls, path: Path) -> ModelConfig:
@@ -208,6 +259,11 @@ class ModelConfig:
         key = value(f"{prefix}_API_KEY")
         base = value(f"{prefix}_BASE_URL", default_base).rstrip("/")
         parsed = urlsplit(base)
+        default_embedding = (
+            "azure/text-embedding-3-small"
+            if parsed.hostname == "models.agents.seagate.com" else ""
+        )
+        embedding_model = value("OPENAI_EMBEDDING_MODEL", default_embedding) if provider == "openai" else ""
         if parsed.scheme != "https" and not (
             parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
         ):
@@ -218,6 +274,8 @@ class ModelConfig:
             raise ChatError("DEEPSEEK_BASE_URL cannot point to OpenAI. Choose the correct provider and matching key.", 503)
         if provider == "openai" and parsed.hostname in {"api.deepseek.com"}:
             raise ChatError("For api.deepseek.com use MODEL_PROVIDER=deepseek and DEEPSEEK_API_KEY.", 503)
+        if embedding_model and not re.fullmatch(r"[A-Za-z0-9._/-]{1,120}", embedding_model):
+            raise ChatError("OPENAI_EMBEDDING_MODEL contains unsupported characters.", 503)
         if not key or key in {"replace_with_your_key", "your_deepseek_api_key", "your-key-here"}:
             raise ChatError(
                 f"Set {prefix}_API_KEY in demo/.env and restart the server. "
@@ -226,7 +284,7 @@ class ModelConfig:
             )
         return cls(
             api_key=key, model=value(f"{prefix}_MODEL", default_model),
-            base_url=base, provider=provider,
+            base_url=base, provider=provider, embedding_model=embedding_model,
         )
 
 
@@ -239,8 +297,120 @@ class ModelClient:
     def __init__(self, config: ModelConfig):
         self.config = config
 
+    def embed(self, inputs: list[str]) -> list[list[float]]:
+        if self.config.provider != "openai" or not self.config.embedding_model:
+            raise ChatError("An OpenAI-compatible embeddings model is not configured.")
+        if not 1 <= len(inputs) <= 192 or any(
+            not isinstance(text, str) or not text.strip() or len(text) > 20000
+            for text in inputs
+        ):
+            raise ChatError("The embedding request contains an invalid input batch.")
+        payload = {
+            "model": self.config.embedding_model,
+            "input": inputs,
+            "dimensions": self.config.embedding_dimensions,
+        }
+        request = Request(
+            self.config.base_url + "/embeddings",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Authorization": "Bearer " + self.config.api_key,
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with build_opener(RejectRedirect).open(request, timeout=min(self.config.timeout, 30)) as response:
+                body = response.read(8_000_001)
+            if len(body) > 8_000_000:
+                raise ChatError("The embedding provider response exceeded the size limit.")
+            result = json.loads(body)
+        except HTTPError as error:
+            messages_by_code = {
+                401: "The embedding provider rejected the API key. Check demo/.env and restart.",
+                403: "The embedding provider denied access to this model or region.",
+                404: "The configured embedding model or API endpoint was not found.",
+                429: "The embedding provider reported a rate or quota limit.",
+                400: "The embedding endpoint rejected the configured model or request dimensions.",
+            }
+            raise ChatError(messages_by_code.get(
+                error.code, f"The embedding provider returned HTTP {error.code}."
+            )) from None
+        except URLError as error:
+            if isinstance(error.reason, ssl.SSLCertVerificationError):
+                raise ChatError("Embedding TLS certificate verification failed. Certificate checks remain enabled.") from None
+            if isinstance(error.reason, socket.gaierror):
+                raise ChatError("The embedding endpoint hostname could not be resolved.") from None
+            raise ChatError(
+                f"Could not connect to the embedding endpoint ({type(error.reason).__name__})."
+            ) from None
+        except (TimeoutError, socket.timeout):
+            raise ChatError("The embedding request timed out. Check network access and try again.") from None
+        except (ConnectionError, ssl.SSLError, HTTPException):
+            raise ChatError("The embedding connection was interrupted.") from None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ChatError("The embedding provider returned invalid JSON.") from None
+        if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+            raise ChatError("The embedding provider returned an invalid response envelope.")
+        rows = result["data"]
+        if len(rows) != len(inputs):
+            raise ChatError("The embedding provider returned a different number of vectors than requested.")
+        ordered: list[list[float] | None] = [None] * len(inputs)
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ChatError("The embedding provider returned a malformed vector.")
+            index = row.get("index")
+            vector = row.get("embedding")
+            if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(inputs):
+                raise ChatError("The embedding provider returned an invalid vector index.")
+            if ordered[index] is not None or not isinstance(vector, list) or len(vector) != self.config.embedding_dimensions:
+                raise ChatError("The embedding provider returned duplicate or incorrectly sized vectors.")
+            if any(
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                for value in vector
+            ):
+                raise ChatError("The embedding provider returned a non-finite vector value.")
+            magnitude = math.sqrt(sum(value * value for value in vector))
+            if not magnitude:
+                raise ChatError("The embedding provider returned a zero-length vector.")
+            ordered[index] = [value / magnitude for value in vector]
+        if any(vector is None for vector in ordered):
+            raise ChatError("The embedding provider omitted one or more requested vectors.")
+        return [vector for vector in ordered if vector is not None]
+
     def complete(self, context: dict, history: list[dict[str, str]], question: str) -> dict:
         system_prompt = SYSTEM_PROMPT
+        if context.get("mode") == "document_qa":
+            system_prompt += (
+                "\nThis is DOCUMENT QUESTION ANSWERING, not a parent-change impact assessment. "
+                "Answer only the user's question from retrieved excerpts. Keep documents and "
+                "parent_changes empty, cite every factual claim with source IDs, and clearly state "
+                "when selected excerpts are insufficient. Do not invent an impact conclusion.\n"
+            )
+        elif context.get("mode") == "change_summary":
+            system_prompt += (
+                "\nThis is a deterministic parent revision comparison. Summarize only the "
+                "provided AC-to-AD diff entries and cite their exact old/new source IDs. Keep "
+                "downstream documents and potential impacts empty.\n"
+            )
+        elif context.get("mode") == "impact_analysis":
+            system_prompt += (
+                "\nThis is a downstream change-impact analysis. Assess each retrieved change-to-document "
+                "evidence mapping independently. Every potential impact must identify exactly one "
+                "provided change_id and cite both that change's parent source and its own downstream "
+                "clause from that exact mapping's source_ids. If a change/document mapping has no "
+                "source_ids, do not claim a specific impact for that pair. Retrieval similarity is "
+                "candidate evidence, not proof of impact or conflict. Include every change referenced "
+                "by a potential impact in parent_changes with its own supporting citations.\n"
+            )
+            if len(context.get("required_document_ids", [])) >= 4:
+                system_prompt += (
+                    "\nFor this multi-document overview, prioritize up to three strongest supported "
+                    "impacts per document. Keep each card to 80-120 words; do not repeat the same "
+                    "explanation across fields. State that lower-ranked candidate mappings are not "
+                    "exhaustively assessed. Offer focused follow-up questions for deeper analysis.\n"
+                )
         schema = response_schema(context)
         if self.config.provider == "deepseek":
             system_prompt += (
@@ -257,7 +427,10 @@ class ModelClient:
         ]
         payload = {
             "model": self.config.model, "messages": messages, "temperature": 0.2,
-            "max_completion_tokens" if self.config.provider == "openai" else "max_tokens": 6500,
+            "max_completion_tokens" if self.config.provider == "openai" else "max_tokens": (
+                10000 if len(context.get("required_document_ids", [])) >= 4
+                or len(context.get("changes", [])) > 12 else 6500
+            ),
             "response_format": {"type": "json_object"} if self.config.provider == "deepseek" else {
                 "type": "json_schema",
                 "json_schema": {"name": "document_impact", "strict": True, "schema": schema},

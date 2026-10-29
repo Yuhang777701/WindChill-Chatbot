@@ -11,8 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from analysis import query_for, tokens
+from analysis import tokens
 from llm import ANSWER_SCHEMA, ChatError, ModelClient, response_schema
+from retrieval import HybridEvidenceIndex, change_neighbors, change_query
 
 
 def now() -> str:
@@ -44,6 +45,11 @@ def validate_shape(value: Any, schema: dict, path: str = "answer") -> None:
 
 def validate_answer(answer: dict, context: dict) -> None:
     validate_shape(answer, ANSWER_SCHEMA)
+    if context.get("mode") == "document_qa":
+        if answer["documents"] or answer["parent_changes"]:
+            raise ChatError("Document Q&A must not invent parent changes or downstream impact cards.")
+        if context["sources"] and not answer["citations"]:
+            raise ChatError("A document answer must cite supporting source evidence.")
     source_by_id = {source["id"]: source for source in context["sources"]}
 
     def check_citations(value: Any) -> None:
@@ -74,6 +80,7 @@ def validate_answer(answer: dict, context: dict) -> None:
         raise ChatError("The model returned a duplicate or out-of-scope document.")
     if not set(context["required_document_ids"]).issubset(returned):
         raise ChatError("The model omitted a requested downstream document. Try a narrower scope.")
+    reported_changes = {item["change_id"] for item in answer["parent_changes"]}
     for doc in answer["documents"]:
         own = {key for key, source in source_by_id.items() if source["document_id"] == doc["document_id"]}
         if own and not own.intersection(doc["citations"]):
@@ -88,9 +95,27 @@ def validate_answer(answer: dict, context: dict) -> None:
                 )
         for impact in doc["potential_impacts"]:
             cited = set(impact["citations"])
-            parent = any(source_by_id[key]["role"].startswith("parent") for key in cited)
-            if not parent or not own.intersection(cited):
-                raise ChatError("A potential impact must cite both parent and child evidence.")
+            change = changes.get(impact["change_id"])
+            if not change:
+                raise ChatError("A potential impact references an unavailable parent change.")
+            if impact["change_id"] not in reported_changes:
+                raise ChatError("A potential impact's parent change must also appear in the key changes.")
+            parent_sources = set(change["old_sources"] + change["new_sources"])
+            pair_sources = {
+                source_id for evidence in context.get("change_evidence", [])
+                if evidence["change_id"] == impact["change_id"]
+                and evidence["document_id"] == doc["document_id"]
+                for source_id in evidence["source_ids"]
+            }
+            child_sources = pair_sources if "change_evidence" in context else own
+            if (
+                not parent_sources.intersection(cited) or not child_sources.intersection(cited)
+                or not cited.issubset(parent_sources | child_sources)
+            ):
+                raise ChatError(
+                    "A potential impact must cite its identified parent change and the matching "
+                    "change-to-document retrieval evidence."
+                )
         if doc["assessment"] == "insufficient_evidence" and doc["potential_impacts"]:
             raise ChatError("An insufficient-evidence assessment cannot claim specific potential impacts.")
     for action in answer["recommended_actions"]:
@@ -101,8 +126,9 @@ def validate_answer(answer: dict, context: dict) -> None:
 
 
 class EvidenceIndex:
-    def __init__(self, data: dict):
+    def __init__(self, data: dict, ranker: HybridEvidenceIndex | None = None):
         self.data = data
+        self.ranker = ranker
         self.documents = {
             doc["id"]: doc for doc in [*data["parents"].values(), *data["children"]]
         }
@@ -113,36 +139,154 @@ class EvidenceIndex:
             for token, count in counts.items()
         }
 
-    def context(self, question: str, previous_question: str = "") -> dict:
+    @property
+    def retrieval_method(self) -> str:
+        if self.ranker:
+            return "Hybrid retrieval: lexical ranking + semantic embeddings, merged by reciprocal rank fusion."
+        return "Lexical-only fallback: semantic embeddings are unavailable; matches are candidates, not proof."
+
+    def _rank(
+        self, query: str, documents: list[dict], query_vector: list[float] | None, limit: int,
+    ) -> list[dict]:
+        if self.ranker and query_vector:
+            return self.ranker.rank(query, documents, query_vector, limit)
+        terms = set(tokens(query))
+        scored = []
+        for document in documents:
+            for block in document["blocks"]:
+                frequency = Counter(tokens(block["text"]))
+                hits = sorted(terms & frequency.keys())
+                if not hits or (
+                    len(hits) < 2
+                    and not any(term.startswith("d2000") or term == "effectivity" for term in hits)
+                ):
+                    continue
+                score = sum(
+                    self.idf.get(term, 0) * min(frequency[term], 2)
+                    for term in hits
+                ) / (1 + len(frequency) / 180)
+                scored.append({
+                    **block, "document_id": document["id"],
+                    "score": round(score, 3), "matched_terms": hits,
+                    "retrieval_method": "lexical",
+                })
+        return sorted(scored, key=lambda item: (-item["score"], item["id"]))[:limit]
+
+    def context(
+        self, question: str, previous_question: str = "", previous_mode: str = "",
+        mode: str = "auto", document_id: str = "",
+    ) -> dict:
+        if mode not in {"auto", "document_qa", "impact_analysis", "change_summary"}:
+            raise ChatError("Choose a supported question mode.", 400)
+        if document_id and document_id not in self.documents:
+            raise ChatError("The selected document version is not in this snapshot.", 400)
+        requested_mode = mode
         if re.fullmatch(r"\s*(?:hi|hello|hey|good (?:morning|afternoon|evening)|thanks|thank you)[!.,\s]*", question, re.I):
             return {
+                "mode": "conversation",
                 "case_id": self.data["case_id"], "changes": [], "documents": [],
                 "required_document_ids": [], "coverage": [], "sources": [],
                 "missing_references": self.data["missing_references"],
+                "retrieval_method": "No document retrieval for a greeting.",
             }
 
         def mentioned(text: str) -> list[dict]:
-            return [
-            doc for doc in self.data["children"]
-            if re.search(r"(?<![A-Z0-9])" + re.escape(doc["id"].rsplit("_", 1)[0]) +
-                         r"(?:_[A-Z]+)?(?![A-Z0-9])", text, re.I)
-            ]
+            found = []
+            for child in self.data["children"]:
+                base = child["id"].rsplit("_", 1)[0]
+                requested = re.findall(r"(?<![A-Z0-9])" + re.escape(base) + r"_([A-Z]+)\b", text, re.I)
+                if any(revision.upper() != child["id"].rsplit("_", 1)[1] for revision in requested):
+                    raise ChatError("The requested downstream version is not supplied. Select an available version.", 400)
+                if re.search(
+                    r"(?<![A-Z0-9])" + re.escape(base) + r"(?:_[A-Z]+)?(?![A-Z0-9])",
+                    text, re.I,
+                ):
+                    found.append(child)
+            parent_id = self.data["parents"]["old"]["id"].rsplit("_", 1)[0]
+            parent_revisions = re.findall(
+                r"(?<![A-Z0-9])" + re.escape(parent_id) + r"(?:_|\s+revision\s+)([A-Z]{2})\b",
+                text, re.I,
+            )
+            if any(revision.upper() not in {"AC", "AD"} for revision in parent_revisions):
+                raise ChatError("Only parent versions AC and AD are supplied for this case.", 400)
+            if re.search(r"(?<![A-Z0-9])" + re.escape(parent_id) + r"(?:_[A-Z]+)?(?![A-Z0-9])", text, re.I):
+                mentions_old = bool(re.search(r"(?:\b|_)AC\b|\bprevious\b|\bold\b", text, re.I))
+                mentions_new = bool(re.search(r"(?:\b|_)AD\b|\bupdated\b|\bnew\b", text, re.I))
+                parents = self.data["parents"]
+                if mentions_old and not mentions_new:
+                    found.append(parents["old"])
+                elif mentions_new and not mentions_old:
+                    found.append(parents["new"])
+                else:
+                    found.extend(parents.values())
+            unique = {doc["id"]: doc for doc in found}
+            return list(unique.values())
 
         explicit = mentioned(question)
-        if not explicit and not re.search(r"\ball\b|\bseven\b|全部|所有", question, re.I) and re.search(
-            r"\bit\b|\bthis\b|\bthat\b|\bthere\b|该文档|这个", question, re.I
-        ):
-            explicit = mentioned(previous_question)
-        selected = explicit or self.data["children"]
-        impact_question = bool(explicit) or bool(re.search(
-            r"impact|downstream|child|children|complying|affected|all seven|影响|下游|分析",
+        if document_id:
+            if explicit and document_id not in {doc["id"] for doc in explicit}:
+                raise ChatError("The question names a different file than the selected version. Update the scope selection.", 400)
+            explicit = [self.documents[document_id]]
+        all_requested = bool(re.search(r"\ball\b|\bseven\b|全部|所有", question, re.I))
+        if document_id:
+            all_requested = False
+        follow_up = bool(re.search(
+            r"\bit\b|\bthis\b|\bthat\b|\bthere\b|\bthey\b|what about|how about|^\s*(?:and|also)\b|该文档|这个|那",
             question, re.I,
         ))
-        changes = [
-            change for change in self.data["changes"]
-            if change["category"] in {"requirement", "reference", "terminology"}
-            or re.search(r"all changes|approval|editorial|history|全部|审批", question, re.I)
-        ]
+        if not explicit and not all_requested and follow_up:
+            explicit = mentioned(previous_question)
+        impact_requested = bool(re.search(
+            r"\bimpact\b|\baffected\b|\baffect(?:s|ed|ing)?\b|"
+            r"\bconflict\b|\balign(?:ment|ed)?\b|\bshould change\b|\bneed(?:s)? to change\b|"
+            r"\b(?:assess|analyze|review)\b.*\bdownstream\b|"
+            r"^\s*review\s+[A-Z0-9_-]+(?:\s|$)|"
+            r"\bchange[- ]impact\b|影响|下游|冲突|受影响|影响分析",
+            question, re.I,
+        ))
+        summary_requested = bool(re.search(
+            r"\bwhat changed\b|\bchanges? between\b|\bdiff\b|"
+            r"\bcompare\b.*(?:\bAC\b|\bAD\b|\brevisions?\b)|"
+            r"\brevision changes?\b|\bhow did\b.*\bchange\b|差异|区别|改了什么|变化",
+            question, re.I,
+        ))
+        if requested_mode != "auto":
+            mode = requested_mode
+        elif impact_requested:
+            mode = "impact_analysis"
+        elif summary_requested:
+            mode = "change_summary"
+        elif follow_up and previous_mode in {"impact_analysis", "change_summary", "document_qa"}:
+            mode = previous_mode
+        else:
+            mode = "document_qa"
+
+        children = self.data["children"]
+        if mode == "impact_analysis":
+            if document_id and self.documents[document_id]["role"] != "child":
+                raise ChatError("For impact analysis, select a downstream document or all downstream documents.", 400)
+            selected = (
+                [doc for doc in explicit if doc["role"] == "child"]
+                if explicit and not all_requested else []
+            ) or children
+            selected_changes = [
+                change for change in self.data["changes"]
+                if change["category"] in {"requirement", "reference", "terminology"}
+                or re.search(r"all changes|approval|editorial|history|全部|审批", question, re.I)
+            ]
+            requested_changes = set(re.findall(r"\bCHG-\d+\b", question.upper()))
+            if requested_changes:
+                available = {change["id"] for change in self.data["changes"]}
+                if not requested_changes.issubset(available):
+                    raise ChatError("A requested parent change ID is not in this snapshot.", 400)
+                selected_changes = [change for change in self.data["changes"] if change["id"] in requested_changes]
+        elif mode == "change_summary":
+            selected = []
+            selected_changes = list(self.data["changes"])
+        else:
+            selected = explicit or list(self.documents.values())
+            selected_changes = []
+
         sources: dict[str, dict] = {}
 
         def add(doc: dict, block: dict) -> str:
@@ -155,52 +299,117 @@ class EvidenceIndex:
             return key
 
         parent_changes = []
-        for change in changes:
+        for change in selected_changes:
             parent_changes.append({
                 "id": change["id"], "title": change["title"], "category": change["category"],
+                "action": change["action"], "operation": change["operation"],
+                "old_text": change["old_text"], "new_text": change["new_text"],
                 "old_sources": [add(self.data["parents"]["old"], block) for block in change["old_blocks"]],
                 "new_sources": [add(self.data["parents"]["new"], block) for block in change["new_blocks"]],
+                "context_sources": [add(doc, block) for doc, block in change_neighbors(self.data, change)],
             })
-        query = set(tokens(question + " " + previous_question))
-        for change in changes:
-            query.update(query_for(change))
+
+        if mode == "change_summary":
+            return {
+                "mode": mode, "case_id": self.data["case_id"],
+                "version_source": self.data["scenario"]["version_source"],
+                "relationship_source": self.data["scenario"]["relationship_source"],
+                "missing_references": self.data["missing_references"],
+                "changes": parent_changes, "documents": [], "required_document_ids": [],
+                "coverage": [], "change_evidence": [], "sources": list(sources.values()),
+                "retrieval_method": "Deterministic paragraph and word diff; model summarizes supplied changes.",
+            }
+
         coverage = []
-        for doc in selected:
-            scored = []
-            for position, block in enumerate(doc["blocks"]):
-                words = Counter(tokens(block["text"]))
-                score = sum(
-                    self.idf.get(token, 0) * min(words[token], 2)
-                    for token in query.intersection(words)
-                ) / (1 + len(words) / 180)
-                if score > 0:
-                    scored.append((score, position))
-            ranked = sorted(scored, key=lambda pair: (-pair[0], pair[1]))
-            positions = set()
-            # A focused document question can use more context than a seven-document scan.
-            limit = 14 if explicit else 5
-            for _, position in ranked[:limit]:
-                positions.add(position)
-                if position + 1 < len(doc["blocks"]):
-                    positions.add(position + 1)
-                if position > 0:
-                    positions.add(position - 1)
-            if not positions:
-                positions.update(range(min(3, len(doc["blocks"]))))
-            retained = []
-            remaining = 23000 if explicit else 6500
-            for position in sorted(positions):
-                block = doc["blocks"][position]
+        change_evidence = []
+        if mode == "document_qa":
+            query = question + ("\nFollow-up context: " + previous_question if follow_up else "")
+            query_vector = self.ranker.embed_queries([query])[0] if self.ranker else None
+            ranked = self._rank(query, selected, query_vector, 8)
+            retained: list[tuple[dict, dict]] = []
+            for result in ranked:
+                document = self.documents[result["document_id"]]
+                retained.append((document, result))
+            selected_keys = {(doc["id"], block["id"]) for doc, block in retained}
+            expanded = list(retained)
+            for doc, block in retained:
+                position = next(i for i, candidate in enumerate(doc["blocks"]) if candidate["id"] == block["id"])
+                for neighbor_position in (position - 1, position + 1):
+                    if 0 <= neighbor_position < len(doc["blocks"]):
+                        neighbor = doc["blocks"][neighbor_position]
+                        key = (doc["id"], neighbor["id"])
+                        if key not in selected_keys:
+                            selected_keys.add(key)
+                            expanded.append((doc, neighbor))
+            remaining = 23000
+            retained_ids_by_doc: dict[str, list[str]] = {}
+            for doc, block in expanded[:24]:
                 if len(block["text"]) > remaining:
                     continue
-                retained.append(add(doc, block))
+                source_id = add(doc, block)
+                retained_ids_by_doc.setdefault(doc["id"], []).append(source_id)
                 remaining -= len(block["text"])
-            coverage.append({
+            coverage = [{
                 "document_id": doc["id"], "total_paragraphs": len(doc["blocks"]),
-                "retrieved_paragraphs": len(retained), "source_ids": retained,
-                "text_review": "Retrieved excerpts only, not an exhaustive semantic review.",
-            })
+                "retrieved_paragraphs": len(retained_ids_by_doc.get(doc["id"], [])),
+                "source_ids": retained_ids_by_doc.get(doc["id"], []),
+                "text_review": "Retrieved excerpts only; not an exhaustive document review.",
+            } for doc in selected if retained_ids_by_doc.get(doc["id"])]
+        else:
+            query_texts = [
+                "\n".join((
+                    question,
+                    "Previous follow-up: " + previous_question if follow_up else "",
+                    change_query(self.data, change),
+                ))
+                for change in selected_changes
+            ]
+            query_vectors = self.ranker.embed_queries(query_texts) if self.ranker else [None] * len(query_texts)
+            ranked_by_change: list[list[list[dict]]] = []
+            per_change_limit = 3 if explicit and not all_requested else 2
+            for query, vector in zip(query_texts, query_vectors):
+                ranked_by_change.append([
+                    self._rank(query, [doc], vector, per_change_limit)
+                    for doc in selected
+                ])
+            retained_by_doc: dict[str, list[str]] = {doc["id"]: [] for doc in selected}
+            remaining_by_doc = {
+                doc["id"]: (23000 if explicit and not all_requested else 6500)
+                for doc in selected
+            }
+            chosen_by_pair: dict[tuple[str, str], list[str]] = {}
+            for rank in range(per_change_limit):
+                for change_index, change in enumerate(selected_changes):
+                    for document_index, doc in enumerate(selected):
+                        results = ranked_by_change[change_index][document_index]
+                        if rank >= len(results):
+                            continue
+                        block = results[rank]
+                        key = (change["id"], doc["id"])
+                        source_id = f"{doc['id']}:{block['id']}"
+                        already_retained = source_id in retained_by_doc[doc["id"]]
+                        if not already_retained and len(block["text"]) > remaining_by_doc[doc["id"]]:
+                            continue
+                        add(doc, block)
+                        if not already_retained:
+                            retained_by_doc[doc["id"]].append(source_id)
+                            remaining_by_doc[doc["id"]] -= len(block["text"])
+                        chosen_by_pair.setdefault(key, []).append(source_id)
+            for change in selected_changes:
+                for doc in selected:
+                    change_evidence.append({
+                        "change_id": change["id"], "document_id": doc["id"],
+                        "source_ids": chosen_by_pair.get((change["id"], doc["id"]), []),
+                    })
+            coverage = [{
+                "document_id": doc["id"], "total_paragraphs": len(doc["blocks"]),
+                "retrieved_paragraphs": len(retained_by_doc[doc["id"]]),
+                "source_ids": retained_by_doc[doc["id"]],
+                "text_review": "Retrieved per-change excerpts only; not an exhaustive impact clearance.",
+            } for doc in selected]
+
         return {
+            "mode": mode,
             "case_id": self.data["case_id"],
             "version_source": self.data["scenario"]["version_source"],
             "relationship_source": self.data["scenario"]["relationship_source"],
@@ -209,10 +418,14 @@ class EvidenceIndex:
             "documents": [{
                 "id": doc["id"], "filename": doc["filename"], "sha256": doc["sha256"],
                 "warnings": doc["warnings"],
+            } for doc in selected] if mode == "impact_analysis" else [],
+            "retrieved_documents": [{
+                "id": doc["id"], "filename": doc["filename"], "role": doc["role"],
             } for doc in selected],
-            "required_document_ids": [doc["id"] for doc in selected] if impact_question else [],
-            "coverage": coverage, "sources": list(sources.values()),
-            "retrieval_method": "Local lexical ranking plus neighboring paragraphs, with a per-document budget. No embeddings.",
+            "required_document_ids": [doc["id"] for doc in selected] if mode == "impact_analysis" else [],
+            "coverage": coverage, "change_evidence": change_evidence,
+            "sources": list(sources.values()),
+            "retrieval_method": self.retrieval_method,
         }
 
 
@@ -273,12 +486,17 @@ class SessionStore:
 
 
 class ChatService:
-    def __init__(self, data: dict, directory: Path, client: ModelClient | None, config_error: str = ""):
+    def __init__(
+        self, data: dict, directory: Path, client: ModelClient | None,
+        config_error: str = "", ranker: HybridEvidenceIndex | None = None, retrieval_error: str = "",
+    ):
         self.data = data
-        self.index = EvidenceIndex(data)
+        self.index = EvidenceIndex(data, ranker)
         self.store = SessionStore(directory, data["case_id"])
         self.client = client
         self.config_error = config_error
+        self.retrieval_error = retrieval_error
+        self.retrieval_mode = "hybrid" if ranker else "lexical_only"
         self._active: set[str] = set()
         self._lock = threading.Lock()
 
@@ -287,14 +505,22 @@ class ChatService:
             "ready": self.client is not None, "error": self.config_error,
             "model": self.client.config.model if self.client else "Not configured",
             "provider": self.client.config.provider if self.client else "deepseek",
+            "retrieval_mode": self.retrieval_mode,
+            "retrieval_error": self.retrieval_error,
             "case_id": self.data["case_id"], "document_count": len(self.data["children"]) + 2,
             "storage": "Local files", "api_connected": False,
             "model_processing": "Selected text excerpts and chat history are sent to the configured model endpoint when you send a message.",
         }
 
-    def ask(self, session_id: str, question: str) -> dict:
+    def ask(
+        self, session_id: str, question: str, mode: str = "auto", document_id: str = "",
+    ) -> dict:
         if not isinstance(question, str) or not question.strip() or len(question) > 6000:
             raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
+        if not isinstance(mode, str) or mode not in {"auto", "document_qa", "impact_analysis", "change_summary"}:
+            raise ChatError("Choose a supported question mode.", 400)
+        if not isinstance(document_id, str) or (document_id and document_id not in self.index.documents):
+            raise ChatError("Choose a document version from the current snapshot.", 400)
         if not self.client:
             raise ChatError(self.config_error or "The model is not configured.", 503)
         with self._lock:
@@ -316,15 +542,25 @@ class ChatService:
                         {"role": "assistant", "content": digest[:3500]},
                     ])
             previous = session["turns"][-1]["question"] if session["turns"] else ""
-            context = self.index.context(question.strip(), previous)
+            previous_mode = session["turns"][-1].get("mode", "") if session["turns"] else ""
             turn = {
                 "id": uuid.uuid4().hex, "question": question.strip(), "created_at": now(),
                 "model": self.client.config.model, "status": "complete",
-                "coverage": context["coverage"], "sources": context["sources"],
+                "mode": "retrieval", "retrieval_method": self.index.retrieval_method,
+                "coverage": [], "sources": [],
                 "answer": None, "error": None, "validation_errors": [],
             }
             failure: ChatError | None = None
             try:
+                context = self.index.context(question.strip(), previous, previous_mode, mode, document_id)
+                turn["mode"] = context["mode"]
+                turn["requested_mode"] = mode
+                turn["selected_document_id"] = document_id
+                turn["retrieved_documents"] = context.get("retrieved_documents", [])
+                turn["change_evidence"] = context.get("change_evidence", [])
+                turn["retrieval_method"] = context["retrieval_method"]
+                turn["coverage"] = context["coverage"]
+                turn["sources"] = context["sources"]
                 answer = self.client.complete(context, history, question.strip())
                 try:
                     validate_answer(answer, context)

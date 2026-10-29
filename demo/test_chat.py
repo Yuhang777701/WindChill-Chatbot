@@ -18,7 +18,8 @@ from analysis import build
 from app import LocalHandler
 from chat import ChatService, EvidenceIndex, SessionStore, validate_answer
 from http.server import ThreadingHTTPServer
-from llm import ChatError, ModelClient, ModelConfig, read_env
+from llm import ChatError, ModelClient, ModelConfig, read_env, response_schema
+from retrieval import HybridEvidenceIndex
 
 DEMO = Path(__file__).resolve().parent
 
@@ -80,6 +81,8 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(config.provider, "openai")
         self.assertEqual(config.base_url, "https://models.agents.seagate.com/v1")
         self.assertEqual(config.model, "azure/gpt-4.1-mini")
+        self.assertEqual(config.embedding_model, "azure/text-embedding-3-small")
+        self.assertEqual(config.embedding_dimensions, 512)
         self.assertEqual(config.api_key, "test-only-genai-token")
         self.assertNotIn("test-only-genai-token", repr(config))
 
@@ -156,7 +159,73 @@ class GroundingTests(unittest.TestCase):
     def test_nonimpact_question_does_not_require_downstream_cards(self) -> None:
         context = self.index.context("Summarize what changed between AC and AD.")
         self.assertEqual(context["required_document_ids"], [])
-        self.assertEqual(len(context["changes"]), 8)
+        self.assertEqual(context["mode"], "change_summary")
+        self.assertEqual(len(context["changes"]), 24)
+        self.assertEqual(context["documents"], [])
+
+    def test_document_qa_retrieves_sources_without_impact_cards(self) -> None:
+        context = self.index.context("What does RQIDC001_AY say about extensions up to 365 days?")
+        self.assertEqual(context["mode"], "document_qa")
+        self.assertEqual(context["required_document_ids"], [])
+        self.assertEqual(context["documents"], [])
+        self.assertTrue(context["sources"])
+        self.assertTrue(any("365 days" in source["text"] for source in context["sources"]))
+
+    def test_exact_parent_version_is_not_mixed_with_other_revision(self) -> None:
+        for document_id in ("ST1126-2_AC", "ST1126-2_AD"):
+            context = self.index.context(f"What is the temporary change duration in {document_id}?")
+            self.assertEqual(context["mode"], "document_qa")
+            self.assertEqual([doc["id"] for doc in context["retrieved_documents"]], [document_id])
+            self.assertTrue(context["sources"])
+            self.assertEqual({source["document_id"] for source in context["sources"]}, {document_id})
+
+    def test_explicit_mode_and_scope_override_auto_detection(self) -> None:
+        context = self.index.context(
+            "Explain the impact section.", mode="document_qa", document_id="RQIDC001_AY",
+        )
+        self.assertEqual(context["mode"], "document_qa")
+        self.assertEqual(context["changes"], [])
+        self.assertEqual(context["documents"], [])
+        self.assertEqual([doc["id"] for doc in context["retrieved_documents"]], ["RQIDC001_AY"])
+
+    def test_specific_parent_change_and_unique_coverage(self) -> None:
+        context = self.index.context("Analyze CHG-11 impact on all seven documents.")
+        self.assertEqual([change["id"] for change in context["changes"]], ["CHG-11"])
+        self.assertEqual(len(context["change_evidence"]), 7)
+        broad = self.index.context("Analyze impact on all downstream documents.")
+        for coverage in broad["coverage"]:
+            self.assertEqual(len(coverage["source_ids"]), len(set(coverage["source_ids"])))
+            self.assertEqual(coverage["retrieved_paragraphs"], len(coverage["source_ids"]))
+            texts = {source["id"]: source["text"] for source in broad["sources"]}
+            self.assertLessEqual(sum(len(texts[key]) for key in coverage["source_ids"]), 6500)
+
+    def test_missing_versions_and_conflicting_selection_are_explicit_errors(self) -> None:
+        for question in ("Explain ST1126-2_AE duration", "Explain RQIDC001_AZ duration"):
+            with self.subTest(question=question), self.assertRaises(ChatError):
+                self.index.context(question)
+        with self.assertRaisesRegex(ChatError, "different file"):
+            self.index.context("Explain RQIDC001_AY duration", document_id="ST1126-2_AD")
+        with self.assertRaises(ChatError):
+            self.index.context("Analyze CHG-99 impact")
+
+    def test_content_applicability_question_is_not_automatically_an_impact(self) -> None:
+        context = self.index.context("What rules apply to temporary ECN duration in ST1126-2 AD?")
+        self.assertEqual(context["mode"], "document_qa")
+
+    def test_document_qa_rejects_an_uncited_summary(self) -> None:
+        context = self.index.context("Explain temporary ECN duration in ST1126-2 AD")
+        answer = answer_for(context)
+        answer["citations"] = []
+        with self.assertRaisesRegex(ChatError, "must cite"):
+            validate_answer(answer, context)
+
+    def test_impact_retrieval_is_mapped_per_parent_change_and_child(self) -> None:
+        context = self.index.context("Analyze downstream impact on all seven documents.")
+        expected = len(context["changes"]) * len(context["required_document_ids"])
+        self.assertEqual(len(context["change_evidence"]), expected)
+        self.assertTrue(all(entry["change_id"] for entry in context["change_evidence"]))
+        self.assertTrue(any(entry["source_ids"] for entry in context["change_evidence"]))
+        self.assertIn("lexical", context["retrieval_method"].lower())
 
     def test_greeting_does_not_send_document_text(self) -> None:
         context = self.index.context("Hello!")
@@ -199,14 +268,25 @@ class GroundingTests(unittest.TestCase):
         context = self.index.context("Review RQIDC001")
         answer = answer_for(context)
         doc = answer["documents"][0]
+        evidence = next(
+            item for item in context["change_evidence"]
+            if item["document_id"] == doc["document_id"] and item["source_ids"]
+        )
+        change = next(item for item in context["changes"] if item["id"] == evidence["change_id"])
+        parent = (change["old_sources"] + change["new_sources"])[0]
+        child_source = evidence["source_ids"][0]
+        answer["parent_changes"] = [{
+            "change_id": change["id"], "summary": "Supported test change.",
+            "citations": [parent],
+        }]
         doc["assessment"] = "review_required"
         doc["potential_impacts"] = [{
+            "change_id": change["id"],
             "title": "Test", "reason": "Test", "recommended_action": "Test",
-            "citations": doc["citations"],
+            "citations": [child_source],
         }]
-        with self.assertRaisesRegex(ChatError, "both parent and child"):
+        with self.assertRaisesRegex(ChatError, "matching change-to-document"):
             validate_answer(answer, context)
-        parent = next(source["id"] for source in context["sources"] if source["role"] == "parent_new")
         doc["potential_impacts"][0]["citations"].append(parent)
         validate_answer(answer, context)
 
@@ -221,10 +301,125 @@ class GroundingTests(unittest.TestCase):
         context = self.index.context("What changed?")
         answer = answer_for(context)
         change = context["changes"][0]
-        child_source = next(source["id"] for source in context["sources"] if source["role"] == "child")
-        answer["parent_changes"] = [{"change_id": change["id"], "summary": "Test", "citations": [child_source]}]
+        other_change_source = context["changes"][1]["new_sources"][0]
+        answer["parent_changes"] = [{
+            "change_id": change["id"], "summary": "Test",
+            "citations": [other_change_source],
+        }]
         with self.assertRaisesRegex(ChatError, "do not belong"):
             validate_answer(answer, context)
+
+
+class HybridRetrievalTests(unittest.TestCase):
+    class FakeEmbeddingClient:
+        def __init__(self) -> None:
+            self.config = ModelConfig(
+                "test-only", provider="openai", embedding_model="fake-embedding-model",
+                embedding_dimensions=3,
+            )
+            self.calls = []
+
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            self.calls.append(list(texts))
+            vectors = []
+            for text in texts:
+                lowered = text.lower()
+                if any(term in lowered for term in ("duration", "extension", "length", "period")):
+                    vectors.append([1.0, 0.0, 0.0])
+                elif any(term in lowered for term in ("gasket", "blue", "color")):
+                    vectors.append([0.0, 1.0, 0.0])
+                else:
+                    vectors.append([0.0, 0.0, 1.0])
+            return vectors
+
+    @staticmethod
+    def synthetic_data() -> dict:
+        def document(document_id: str, role: str, texts: list[str]) -> dict:
+            return {
+                "id": document_id, "filename": document_id + ".docx", "role": role,
+                "blocks": [
+                    {"id": f"P{index:04d}", "text": text, "location": f"paragraph {index}"}
+                    for index, text in enumerate(texts, 1)
+                ],
+            }
+
+        old = document("PARENT_AC", "parent_old", ["Old duration rule."])
+        new = document("PARENT_AD", "parent_new", ["New duration rule."])
+        child = document(
+            "CHILD_A", "child",
+            ["A maximum extension length applies in exceptional cases.", "The blue gasket uses a narrow specification."],
+        )
+        change = {
+            "id": "CHG-01", "title": "Duration rule updated", "category": "requirement",
+            "action": "Check the extension period.", "operation": "replace",
+            "old_text": "The old duration rule.", "new_text": "The updated duration rule.",
+            "old_blocks": old["blocks"], "new_blocks": new["blocks"],
+        }
+        return {
+            "case_id": "test-case", "parents": {"old": old, "new": new},
+            "children": [child], "changes": [change],
+            "pairs": [{
+                "id": "CHG-01::CHILD_A", "change_id": "CHG-01",
+                "document_id": "CHILD_A", "status": "candidate", "evidence": [],
+            }],
+        }
+
+    def test_semantic_search_finds_paraphrase_and_reuses_local_cache(self) -> None:
+        data = self.synthetic_data()
+        with tempfile.TemporaryDirectory() as directory:
+            first_client = self.FakeEmbeddingClient()
+            index = HybridEvidenceIndex(data, first_client, Path(directory))
+            query = "duration"
+            vector = index.embed_queries([query])[0]
+            ranked = index.rank(query, data["children"], vector, 2)
+            self.assertEqual(ranked[0]["id"], "P0001")
+            self.assertEqual(ranked[0]["matched_terms"], [])
+            self.assertEqual(ranked[0]["retrieval_method"], "hybrid")
+            cache = next(Path(directory).glob("*.bin")).read_bytes()
+            self.assertNotIn(b"maximum extension length", cache)
+
+            second_client = self.FakeEmbeddingClient()
+            cached = HybridEvidenceIndex(data, second_client, Path(directory))
+            self.assertEqual(second_client.calls, [])
+            self.assertEqual(cached.vector_bytes, index.vector_bytes)
+
+    def test_review_ledger_is_refreshed_per_change_child_pair(self) -> None:
+        data = self.synthetic_data()
+        with tempfile.TemporaryDirectory() as directory:
+            index = HybridEvidenceIndex(data, self.FakeEmbeddingClient(), Path(directory))
+            index.refresh_review_pairs()
+        pair = data["pairs"][0]
+        self.assertEqual(pair["retrieval_method"], "hybrid")
+        self.assertEqual(pair["status"], "candidate")
+        self.assertEqual(pair["evidence"][0]["id"], "P0001")
+
+    def test_corrupt_vector_cache_is_not_silently_used(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            data = self.synthetic_data()
+            client = self.FakeEmbeddingClient()
+            index = HybridEvidenceIndex(data, client, Path(directory))
+            raw = bytearray(index.cache_path.read_bytes())
+            raw[-1] ^= 1
+            index.cache_path.write_bytes(raw)
+            with self.assertRaisesRegex(ChatError, "checksum"):
+                HybridEvidenceIndex(data, client, Path(directory))
+
+    def test_changed_text_invalidates_same_case_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            data = self.synthetic_data()
+            HybridEvidenceIndex(data, self.FakeEmbeddingClient(), Path(directory))
+            data["children"][0]["blocks"][0]["text"] = "A revised extension period."
+            client = self.FakeEmbeddingClient()
+            HybridEvidenceIndex(data, client, Path(directory))
+            self.assertTrue(client.calls)
+
+    def test_semantic_candidate_cannot_escape_selected_document(self) -> None:
+        data = self.synthetic_data()
+        with tempfile.TemporaryDirectory() as directory:
+            index = HybridEvidenceIndex(data, self.FakeEmbeddingClient(), Path(directory))
+            results = index.rank("duration", data["children"], [1.0, 0.0, 0.0], 8)
+        self.assertTrue(results)
+        self.assertEqual({row["document_id"] for row in results}, {"CHILD_A"})
 
 
 class SessionTests(unittest.TestCase):
@@ -260,6 +455,19 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(turn["status"], "error")
             self.assertIsNone(turn["answer"])
             client.complete.assert_called_once()
+
+    def test_query_embedding_failure_is_saved_and_does_not_call_chat_model(self) -> None:
+        client = Mock(spec=ModelClient)
+        client.config = ModelConfig("test-only")
+        ranker = Mock(spec=HybridEvidenceIndex)
+        ranker.embed_queries.side_effect = ChatError("Embedding quota unavailable.")
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client, ranker=ranker)
+            session = service.store.create()
+            with self.assertRaisesRegex(ChatError, "Embedding quota"):
+                service.ask(session["id"], "Explain temporary duration.", mode="document_qa")
+            self.assertEqual(service.store.load(session["id"])["turns"][-1]["status"], "error")
+            client.complete.assert_not_called()
 
     def test_invalid_evidence_gets_one_validated_correction(self) -> None:
         question = "Review RQIDC001"
@@ -355,6 +563,47 @@ class SessionTests(unittest.TestCase):
 
 
 class ProviderTests(unittest.TestCase):
+    def test_company_embedding_request_normalizes_and_orders_vectors(self) -> None:
+        vectors = [[3.0, 4.0] + [0.0] * 510, [0.0, 2.0] + [0.0] * 510]
+        body = {"data": [
+            {"index": 1, "embedding": vectors[1]},
+            {"index": 0, "embedding": vectors[0]},
+        ]}
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(body).encode())
+        config = ModelConfig(
+            "test-only-genai-token", provider="openai", model="azure/gpt-4.1-mini",
+            base_url="https://models.agents.seagate.com/v1",
+            embedding_model="azure/text-embedding-3-small",
+        )
+        with patch("llm.build_opener", return_value=opener):
+            embeddings = ModelClient(config).embed(["first synthetic input", "second synthetic input"])
+        request = opener.open.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(request.full_url, "https://models.agents.seagate.com/v1/embeddings")
+        self.assertEqual(payload["model"], "azure/text-embedding-3-small")
+        self.assertEqual(payload["dimensions"], 512)
+        self.assertEqual(payload["input"], ["first synthetic input", "second synthetic input"])
+        self.assertAlmostEqual(embeddings[0][0], 0.6)
+        self.assertAlmostEqual(embeddings[0][1], 0.8)
+        self.assertAlmostEqual(embeddings[1][1], 1.0)
+
+    def test_malformed_embedding_batches_fail_closed(self) -> None:
+        for result in (
+            {"data": [{"index": 0, "embedding": [1.0] * 511}]},
+            {"data": [{"index": 0, "embedding": [float("nan")] * 512}]},
+            {"data": [{"index": 1, "embedding": [1.0] * 512}]},
+        ):
+            with self.subTest(result="malformed"):
+                opener = Mock()
+                opener.open.return_value = io.BytesIO(json.dumps(result).encode())
+                config = ModelConfig(
+                    "test-only", provider="openai", base_url="https://example.test/v1",
+                    embedding_model="test-embedding-model",
+                )
+                with patch("llm.build_opener", return_value=opener), self.assertRaises(ChatError):
+                    ModelClient(config).embed(["synthetic input"])
+
     def test_document_schema_keeps_relevant_areas_with_their_own_sources(self) -> None:
         answer = answer_for({"sources": [], "required_document_ids": []})
         body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
@@ -384,10 +633,34 @@ class ProviderTests(unittest.TestCase):
             own_ref = {"$ref": f"#/$defs/{definition}"}
             self.assertEqual(properties["citations"]["items"], own_ref)
             self.assertEqual(properties["relevant_areas"]["items"]["properties"]["citations"]["items"], own_ref)
-            self.assertEqual(
-                properties["potential_impacts"]["items"]["properties"]["citations"]["items"],
-                {"$ref": "#/$defs/source_id"},
-            )
+            self.assertEqual(properties["potential_impacts"]["maxItems"], 0)
+
+    def test_impact_schema_binds_change_and_child_citations(self) -> None:
+        context = {
+            "sources": [
+                {"id": "PARENT:P0001", "document_id": "PARENT"},
+                {"id": "CHILD:P0002", "document_id": "CHILD"},
+                {"id": "OTHER:P0003", "document_id": "OTHER"},
+            ],
+            "changes": [{
+                "id": "CHG-01", "old_sources": ["PARENT:P0001"], "new_sources": [],
+            }],
+            "change_evidence": [{
+                "change_id": "CHG-01", "document_id": "CHILD",
+                "source_ids": ["CHILD:P0002"],
+            }],
+            "documents": [{"id": "CHILD"}], "required_document_ids": ["CHILD"],
+        }
+        schema = response_schema(context)
+        impact = schema["properties"]["documents"]["items"]["anyOf"][0]["properties"]["potential_impacts"]["items"]["anyOf"][0]
+        properties = impact["properties"]
+        self.assertEqual(properties["change_id"]["enum"], ["CHG-01"])
+        source_ref = properties["citations"]["items"]["$ref"]
+        self.assertEqual(
+            schema["$defs"][source_ref.rsplit("/", 1)[-1]]["enum"],
+            ["PARENT:P0001", "CHILD:P0002"],
+        )
+        self.assertEqual(properties["citations"]["minItems"], 2)
 
     def test_document_without_excerpts_can_only_report_insufficient_evidence(self) -> None:
         answer = answer_for({"sources": [], "required_document_ids": []})
@@ -662,14 +935,27 @@ def serve_browser_fixture() -> None:
         answer = answer_for(context)
         answer["title"] = "UI TEST ONLY — not a model response"
         answer["summary"] += " <img src=x onerror=alert(1)>"
-        parent = next((source["id"] for source in context["sources"] if source["role"] == "parent_new"), "")
         for doc in answer["documents"]:
+            evidence = next((
+                item for item in context["change_evidence"]
+                if item["document_id"] == doc["document_id"] and item["source_ids"]
+            ), None)
+            if not evidence:
+                continue
+            change = next(item for item in context["changes"] if item["id"] == evidence["change_id"])
+            parent = (change["old_sources"] + change["new_sources"])[0]
+            if not any(item["change_id"] == change["id"] for item in answer["parent_changes"]):
+                answer["parent_changes"].append({
+                    "change_id": change["id"], "summary": "Synthetic change linkage.",
+                    "citations": [parent],
+                })
             doc["assessment"] = "review_required"
             doc["potential_impacts"] = [{
+                "change_id": change["id"],
                 "title": "Synthetic layout check",
                 "reason": "This fixture checks presentation and citations, not business impact.",
                 "recommended_action": "Replace this fixture with a verified live model response.",
-                "citations": [parent, *doc["citations"]],
+                "citations": [parent, evidence["source_ids"][0]],
             }]
         answer["follow_up_questions"] = ["What should I review next in this document?"]
         return answer

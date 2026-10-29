@@ -31,6 +31,7 @@ Create a GenAI Tier1/Tier2 token yourself in [Seagate Copilot Profile](https://c
 MODEL_PROVIDER=openai
 OPENAI_BASE_URL=https://models.agents.seagate.com/v1
 OPENAI_MODEL=azure/gpt-4.1-mini
+OPENAI_EMBEDDING_MODEL=azure/text-embedding-3-small
 OPENAI_API_KEY=replace_with_your_key
 ```
 
@@ -38,13 +39,15 @@ OPENAI_API_KEY=replace_with_your_key
 
 See [`.env.example`](./.env.example). **Keep your actual key private. Do not copy it into chat, frontend code, screenshots or a commit.** Follow the current company [authentication guidance](https://devdocs.agents.seagate.com/genai-models/getting-started/authentication/) and approved application uses. Run live checks only with authorization; the token stays server-side and never enters model prompts. Automated unit tests use synthetic tokens with mocked model transport.
 
-Restart the Python server after editing `.env`. Environment variables take precedence over `.env`; remove any old provider/base URL overrides before starting the application. The server does not contact the model during startup. Remote endpoints must use HTTPS and TLS certificate verification stays enabled. Redirects are rejected.
+The first application startup with `OPENAI_EMBEDDING_MODEL` enabled sends the extracted paragraphs from all nine supplied documents to the configured embeddings endpoint. This builds a local binary vector cache under `demo/state/embeddings`; the cache contains vectors and identifiers, not paragraph text. Each question also sends its retrieval query to that endpoint. If company policy or model access does not permit embeddings, set `OPENAI_EMBEDDING_MODEL=` to disable them; the interface reports that it is using lexical-only retrieval instead. Restart the server after changing `.env`. Environment variables take precedence over `.env`; remove old provider/base URL overrides before starting. Remote endpoints must use HTTPS and TLS certificate verification stays enabled. Redirects are rejected.
 
 Requests follow the [Chat Completions contract](https://devdocs.agents.seagate.com/genai-models/api/chat-completions/): `/v1/chat/completions`, bearer authentication, `max_completion_tokens` and strict JSON-schema output. Python also validates response shape, source IDs, requested document coverage, and parent/child citation linkage before saving a successful turn. Errors never trigger an automatic switch to another endpoint or a canned success answer.
 
 Greetings deliberately send no document excerpts. Their schema leaves evidence-backed sections empty, so a welcome message does not need invented citations. General suggestions belong in follow-up questions. The UI labels these replies **Conversation**, not grounded analysis, and hides empty source lists.
 
-For document questions, the response schema restricts citations to the current evidence bundle and each downstream document's relevant areas to that document's own excerpts. Document recommendations require nonempty citations. If an answer fails local validation, the same model can receive **one** correction request containing the validation feedback and unchanged evidence. The replacement must pass all checks; otherwise the turn remains an explicit error. Authentication, quota and connection failures are not automatically retried. Correction diagnostics are saved in `validation_errors` and successful corrections are labeled in the UI. A turn can therefore use at most two model requests; the browser allows 225 seconds for completion.
+Document questions and change-impact analyses use separate retrieval paths. Document Q&A searches the selected file(s), or all nine files when none are specified, and returns cited answers without impact cards. Impact analysis keeps the deterministic AC → AD diff, embeds each substantive parent change as its own search query, and retrieves candidate excerpts from the user-confirmed downstream set. Lexical and semantic rankings are merged; each generated impact must name a `CHG-xx` and cite both that change's parent text and its own child document. Similarity identifies candidates only; it is not proof of impact or conflict. Change-summary questions use the deterministic diff directly. The review matrix is refreshed with per-change hybrid candidates when the vector cache is ready.
+
+The response schema restricts citations to the current evidence bundle and each downstream document's relevant areas to that document's own excerpts. Document recommendations require nonempty citations. If an answer fails local validation, the same model can receive **one** correction request containing the validation feedback and unchanged evidence. The replacement must pass all checks; otherwise the turn remains an explicit error. Authentication, quota and connection failures are not automatically retried. Correction diagnostics are saved in `validation_errors` and successful corrections are labeled in the UI. A turn can therefore use at most two chat-completion requests; the browser allows 250 seconds for retrieval and completion. Embedding requests have a 30-second timeout. Multi-document overviews use a larger output budget and prioritize at most three supported impacts per document; this is not exhaustive clearance.
 
 ### Optional direct providers
 
@@ -65,11 +68,13 @@ python .\demo\probe_model.py --live
 
 A missing key, authentication failure, insufficient balance, unreachable endpoint, timeout, malformed answer, unavailable source citation or omitted requested document is shown as an error. It is not replaced with a canned impact assessment. A configured model indicator does not establish that the endpoint has been contacted successfully.
 
-**Framework-only use:** you can start the server without a key and browse sources, compare revisions, draft questions and record human reviews. Sending a model question stays disabled until credentials are configured.
+**Framework-only use:** you can start the server without a key and browse sources, compare revisions, draft questions and record human reviews. Sending a model question stays disabled until credentials are configured. Without embeddings, available text retrieval is explicitly lexical-only.
 
 With explicit user authorization, real calls through the Seagate gateway using `azure/gpt-4.1-mini` verified greetings, the RQIDC001_AY 60/365-day question, and a seven-document follow-up. The final targeted and broad answers passed source validation without correction in approximately 11 and 25 seconds respectively. Seven document cards rendered, citations opened actual source paragraphs, and successful turns persisted locally. This verifies connectivity, response structure and source linkage, **not the semantic correctness of every recommendation or a confirmed business conflict**. Process-owner review is still required. Offline tests remain synthetic and do not load the real token.
 
 ## Suggested demo flow
+
+Use the **Task** selector to choose Document Q&A, Change impact, Revision summary, or automatic routing. Use **Document / version** to constrain the search to an exact supplied version; the answer's search-scope section lists the versions searched. For change impact, select a child document or leave the scope at all downstream documents. You can request a particular change such as `CHG-11`. Automatic routing is heuristic; use the selector when a question is ambiguous.
 
 1. Select **Review the 60-day exception** or ask:
 
@@ -98,6 +103,7 @@ For this single-user, nine-file prototype, folders and JSON are sufficient:
 | Original Word files | Parent and child document folders outside the demo |
 | Scope and explicit file versions | [scenario.json](./scenario.json) |
 | Extracted paragraphs, hashes, diffs and retrieval coverage | Generated `web/report.json` and `web/data.js` |
+| Embedding vectors | Private local binary cache at `state/embeddings/`; rebuilt if the case or model changes |
 | Conversations, evidence snapshots, generated answers and failures | Private `state/sessions/*.json` |
 | Human review decisions | Browser local storage; JSON export/import for durable handover |
 | Model credentials | Server-only `.env` or process environment |
@@ -110,7 +116,7 @@ Consider PostgreSQL later for multiple users, concurrent edits, production permi
 
 - AC → AD order and the seven downstream relationships come from the user. Link types, depth, lifecycle state, version selection and completeness outside that set have not been verified through an API.
 - Paragraph-level diff is deterministic; change categories are case-specific, not a universal workflow classifier.
-- Chat evidence retrieval is local lexical ranking with neighboring paragraphs and a per-document character budget. It is **not embedding retrieval** and can miss paraphrases or relevant excerpts.
+- Chat evidence retrieval uses lexical ranking plus embeddings when the configured model is available. The first run indexes all extracted paragraphs locally; an explicit lexical-only mode remains available. Retrieval can still miss relevant excerpts, and no-match is not proof of no impact.
 - A targeted question can include more context for that document. Broad impact questions require a separate result for all seven documents. Greetings send no document excerpts.
 - Model answers concern selected excerpts. The 168-pair ledger covers **24 text differences × 7 files**, not exhaustive semantic review of every paragraph.
 - No matching excerpt does not mean no impact. A cited source does not prove that the interpretation is correct; a business owner must review it.
@@ -128,9 +134,19 @@ python -m unittest discover -s .\demo -p 'test*.py' -v
 
 Focused tests cover real document extraction, parent diffs, citation integrity, complete requested coverage, provider-specific configuration, DeepSeek JSON mode, conversation persistence, explicit error handling, and local API restrictions. They do not measure business accuracy of a live model.
 
+To compare lexical and hybrid top-eight seed retrieval using five source-checked developer smoke cases:
+
+```powershell
+python .\demo\evaluate_retrieval.py --live
+```
+
+This command makes real embedding requests, not chat-generation requests. In the initial check, lexical retrieval found the expected seed in 2/5 cases and hybrid retrieval in 4/5. One miss is intentionally retained. This small, developer-curated set is **not** a human-labelled evaluation of precision, false positives, or business impact correctness; expand it with process-owner labels before making quality claims.
+
 Provider tests cover the Seagate gateway's exact request URL, model, authentication header, token-limit parameter, schema mode, and explicit failures without endpoint fallback. They do not use the real `.env` token. Browser checks also exercised all seven document cards, follow-up messages, conversation restoration, citation navigation, escaped model text, failure display, JSON export, required human-review fields, and a narrow-screen layout using an explicitly labeled test-only model fixture. These checks are not a claim that a real model response was obtained.
 
 The citation fix passed **36 targeted grounding, provider, session and HTTP tests**. Regressions cover evidence-free greeting schemas, source-ID constraints, document-specific citations, one validated correction, rejection after a second invalid answer, and no retry on transport errors. The authorized live checks described above are separate from fixture-based tests.
+
+The hybrid feature adds cache checksums/invalidation, semantic paraphrase retrieval, exact-version scope, task routing, unique coverage accounting, per-change citation constraints and saved embedding failures. The full suite passed **75 tests**. Real calls verified scoped Q&A, a single-change impact, seven-document impact and a revision summary. The final broad impact and summary required the bounded validation correction and then passed; this verifies the validation workflow, not business correctness.
 
 VS Code command palette → **Tasks: Run Task**:
 
@@ -144,6 +160,8 @@ The chat UI needs the running Python server; opening the HTML through `file://` 
 
 - [documents.py](./documents.py): read-only DOCX/DOC extraction.
 - [analysis.py](./analysis.py): parent diff and baseline evidence ledger.
+- [retrieval.py](./retrieval.py): local binary embedding cache, lexical/semantic rank fusion and per-change candidates.
+- [evaluate_retrieval.py](./evaluate_retrieval.py): explicit live retrieval smoke comparison.
 - [chat.py](./chat.py): query context, citation validation and local conversation files.
 - [llm.py](./llm.py): server-only configuration and model requests.
 - [app.py](./app.py): localhost HTTP API and static UI.
