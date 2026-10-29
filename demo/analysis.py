@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+import math
+import re
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from documents import extract
+
+STOP = set(
+    "the and for are this that with from will shall have has was were been "
+    "not can may must into other their these those all any each its per "
+    "when then than which who how use used using new old also only within "
+    "document documents change changes ecn ecr".split()
+)
+
+
+def tokens(text: str) -> list[str]:
+    return [
+        word for word in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", text.lower())
+        if word not in STOP and (len(word) > 2 or word.isdigit())
+    ]
+
+
+def word_diff(old: str, new: str) -> dict[str, list[dict[str, str]]]:
+    before = re.findall(r"\s+|[^\s]+", old)
+    after = re.findall(r"\s+|[^\s]+", new)
+    result: dict[str, list[dict[str, str]]] = {"old": [], "new": []}
+    for tag, i, j, k, l in difflib.SequenceMatcher(
+        None, before, after, autojunk=False
+    ).get_opcodes():
+        if i != j:
+            result["old"].append({
+                "kind": "equal" if tag == "equal" else "delete",
+                "text": "".join(before[i:j]),
+            })
+        if k != l:
+            result["new"].append({
+                "kind": "equal" if tag == "equal" else "insert",
+                "text": "".join(after[k:l]),
+            })
+    return result
+
+
+def categorize(old: str, new: str, offset: int) -> tuple[str, str, str]:
+    if offset < 145:
+        return "administrative", "Approval page / revision history", "Do not treat historical change descriptions as new body requirements."
+    if re.sub(r"\W", "", old).lower() == re.sub(r"\W", "", new).lower():
+        return "editorial", "Punctuation, spacing or spelling", "Text-level editorial classification; verify manually."
+    if "9.5 Resolve ECN" in new:
+        return "editorial", "Table of contents page number", "Not classified as a process requirement change."
+    if "D2000034046" in new and "PRE-DRAFT" in new:
+        return "reference", "Two work instruction references added", "Obtain the referenced instructions to establish exceptions and applicability."
+    if "All temporary changes shall" in new:
+        return "requirement", "Temporary ECN: Cloud System exception", "Do not apply the 60-day limit unconditionally to every scope."
+    if "*Days Duration:" in new:
+        return "requirement", "Days Duration: Cloud System exception", "Review downstream default duration, limits and applicability."
+    if "*Effectivity End Date:" in new:
+        return "requirement", "End date: maximum allowable period", "Distinguish default values, allowable limits and actual configuration."
+    if "For Temporary changes the EC Admin" in new:
+        return "requirement", "Admin verification: selected duration", "Fixed 60-day wording is replaced with the selected duration."
+    if "Review the Factory CRB members" in new:
+        return "requirement", "Factory DA / CRB: Cloud System exception", "Review factory process applicability and responsibilities."
+    if "ECR" in old and "ECN" in new:
+        return "terminology", "Relationship operation: ECR to ECN", "Check the same operation context; do not globally replace every ECR."
+    return "unclassified", "Other text change: manual classification", "May include shape text or extraction differences; not automatically a requirement change."
+
+
+def compare(old: dict, new: dict) -> list[dict]:
+    before, after = old["blocks"], new["blocks"]
+    changes = []
+    matcher = difflib.SequenceMatcher(
+        None, [b["text"] for b in before], [b["text"] for b in after], autojunk=False
+    )
+    for tag, i, j, k, l in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        old_text = "\n".join(b["text"] for b in before[i:j])
+        new_text = "\n".join(b["text"] for b in after[k:l])
+        category, title, action = categorize(old_text, new_text, i)
+        changes.append({
+            "id": f"CHG-{len(changes) + 1:02d}", "operation": tag,
+            "category": category, "title": title, "action": action,
+            "old_blocks": before[i:j], "new_blocks": after[k:l],
+            "old_text": old_text, "new_text": new_text,
+            "diff": word_diff(old_text, new_text),
+        })
+    return changes
+
+
+def query_for(change: dict) -> list[str]:
+    text = change["new_text"] + " " + change["old_text"]
+    if change["category"] == "requirement":
+        extra = "temporary effectivity duration calendar maximum default deviation"
+        if "CRB" in text:
+            extra += " factory analyst crb"
+        return tokens(extra)
+    if change["category"] == "reference":
+        return tokens("D2000034047 D2000034046 temporary pre-draft")
+    if change["category"] == "terminology":
+        return tokens("relationships reference parts related relationship")
+    return []
+
+
+def rank_evidence(query: list[str], document: dict, corpus: list[dict]) -> list[dict]:
+    if not query:
+        return []
+    terms = set(query)
+    counts = Counter(term for block in corpus for term in set(tokens(block["text"])))
+    size = len(corpus)
+    results = []
+    for block in document["blocks"]:
+        frequency = Counter(tokens(block["text"]))
+        hits = sorted(terms & frequency.keys())
+        if not hits:
+            continue
+        score = sum(
+            (math.log(1 + (size + 1) / (counts[term] + 1)))
+            * (frequency[term] / (frequency[term] + 0.6 + len(frequency) / 160))
+            for term in hits
+        )
+        if len(hits) < 2 and not any(
+            term.startswith("d2000") or term == "effectivity" for term in hits
+        ):
+            continue
+        if len(block["text"]) > 1800:
+            score *= 0.6
+        results.append({**block, "score": round(score, 3), "matched_terms": hits})
+    return sorted(results, key=lambda item: (-item["score"], item["id"]))[:3]
+
+
+def scope_note(change: dict) -> str:
+    if change["category"] == "terminology":
+        return "Relationship/reference terms matched. Check the same operation context; do not replace all ECR occurrences with ECN."
+    if change["category"] == "reference":
+        return "Newly referenced instructions were not supplied. Matching temporary or pre-draft wording does not establish that a reference must be added."
+    return "Topic candidate only. Verify product/factory scope, the Cloud System exception, ECN versus PCA, and effective applicability before judging a conflict."
+
+
+def make_insights(changes: list[dict], children: list[dict]) -> list[dict]:
+    insights = []
+    parent_change = next(
+        (change for change in changes if "All temporary changes shall" in change["new_text"]),
+        None,
+    )
+    child = next((doc for doc in children if doc["id"] == "RQIDC001_AY"), None)
+    if parent_change and child:
+        evidence = next(
+            (block for block in child["blocks"]
+             if "365 days" in block["text"] and "ECN" in block["text"]),
+            None,
+        )
+        if evidence:
+            insights.append({
+                "title": "Review priority: 60-day default versus extensions up to 365 days",
+                "change_id": parent_change["id"], "document_id": child["id"],
+                "block_id": evidence["id"],
+                "text": "Parent AD adds a Cloud System exception; the child states a 60-day default "
+                        "with case-by-case extensions up to 365 days. Applicability to that exception "
+                        "is not established. This is not a confirmed conflict and does not justify "
+                        "changing all limits to 60 days. Obtain D2000034047 and ask the process owner to confirm scope.",
+                "source": "Case-specific review hint verified against source text; not a live model assessment.",
+            })
+    return insights
+
+
+def build(root: Path, demo_dir: Path) -> dict[str, Any]:
+    scenario = json.loads((demo_dir / "scenario.json").read_text(encoding="utf-8"))
+    old = extract(root / "parent_document" / scenario["parent_old"], "parent_old")
+    new = extract(root / "parent_document" / scenario["parent_new"], "parent_new")
+    children = [
+        extract(root / "child_document" / name, "child")
+        for name in scenario["children"]
+    ]
+    changes = compare(old, new)
+    corpus = [block for doc in children for block in doc["blocks"]]
+    pairs = []
+    for change in changes:
+        for child in children:
+            candidates = rank_evidence(query_for(change), child, corpus)
+            searchable = change["category"] in {"requirement", "reference", "terminology"}
+            pairs.append({
+                "id": f"{change['id']}::{child['id']}",
+                "change_id": change["id"], "document_id": child["id"],
+                "status": "candidate" if candidates else "no_match" if searchable else "manual",
+                "evidence": candidates, "note": scope_note(change) if searchable
+                else "Editorial, approval or unclassified change retained for manual review; no automatic business impact conclusion.",
+            })
+    supplied_ids = {doc["id"].rsplit("_", 1)[0].upper() for doc in [old, new, *children]}
+    missing = [
+        ref for ref in scenario["required_references"] if ref.upper() not in supplied_ids
+        and any(ref in block["text"] for block in new["blocks"])
+    ]
+    identity = "|".join(doc["sha256"] for doc in [old, new, *children])
+    identity += json.dumps(scenario, sort_keys=True, ensure_ascii=False)
+    case_id = hashlib.sha256(("offline-impact-v1|" + identity).encode()).hexdigest()[:20]
+    return {
+        "schema_version": 1, "case_id": case_id, "scenario": scenario,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "method": "Local paragraph diff and lexical evidence retrieval. Chat adds model-assisted interpretation; citations and coverage remain explicit.",
+        "parents": {"old": old, "new": new}, "children": children,
+        "changes": changes, "pairs": pairs, "missing_references": missing,
+        "insights": make_insights(changes, children),
+    }

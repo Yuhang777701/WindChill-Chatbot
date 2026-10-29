@@ -1,0 +1,35 @@
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+.ssh/
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# Python environments and caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Private runtime data and generated source-text snapshots
+/demo/state/
+/demo/web/report.json
+/demo/web/data.js
+
+# Business inputs and reference attachments are provided separately
+/parent_document/
+/child_document/
+/target_file/
+/chatbot_output1.png
+/chatbot_output2.png
+/WINDCHILL-RAG-PROPOSAL.md
+/WINDCHILL-DOCUMENT-IMPACT-CLARIFICATION.md
+
+# Machine-specific editor settings
+/.vscode/settings.json

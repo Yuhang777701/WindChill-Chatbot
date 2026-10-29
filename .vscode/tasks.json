@@ -1,0 +1,27 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Windchill demo: start",
+      "type": "shell",
+      "command": "& 'C:\\Program Files\\Python313\\python.exe' '${workspaceFolder}\\demo\\app.py'",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Windchill demo: validate",
+      "type": "shell",
+      "command": "& 'C:\\Program Files\\Python313\\python.exe' '${workspaceFolder}\\demo\\app.py' --build-only; if ($LASTEXITCODE -eq 0) { & 'C:\\Program Files\\Python313\\python.exe' -m unittest discover -s '${workspaceFolder}\\demo' -p 'test*.py' -v }",
+      "isBackground": false,
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "Windchill chatbot: model smoke test",
+      "type": "shell",
+      "command": "& 'C:\\Program Files\\Python313\\python.exe' '${workspaceFolder}\\demo\\probe_model.py' --live",
+      "isBackground": false,
+      "problemMatcher": []
+    }
+  ]
+}

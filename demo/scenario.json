@@ -1,0 +1,17 @@
+{
+  "title": "ST1126-2 Document Change Impact Analysis",
+  "parent_old": "ST1126-2_AC.docx",
+  "parent_new": "ST1126-2_AD.docx",
+  "children": [
+    "10404100_V.docx",
+    "CC0302_AE.docx",
+    "D0000153955_AH.docx",
+    "FMITW015_D.doc",
+    "QPR00029_N.docx",
+    "RPSGL001_AC.docx",
+    "RQIDC001_AY.docx"
+  ],
+  "relationship_source": "User-confirmed downstream set of seven Windchill documents. Link types, direct depth, version selection and lifecycle states have not been verified through an API.",
+  "version_source": "User confirmed AD is the updated parent revision and AC is the previous revision. Child revisions are fixed to the supplied files.",
+  "required_references": ["D2000034047", "D2000034046"]
+}

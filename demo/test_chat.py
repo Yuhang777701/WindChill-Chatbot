@@ -1,0 +1,697 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from analysis import build
+from app import LocalHandler
+from chat import ChatService, EvidenceIndex, SessionStore, validate_answer
+from http.server import ThreadingHTTPServer
+from llm import ChatError, ModelClient, ModelConfig, read_env
+
+DEMO = Path(__file__).resolve().parent
+
+
+def answer_for(context: dict) -> dict:
+    sources = context["sources"]
+    parent = next((source["id"] for source in sources if source["role"] == "parent_new"), "")
+    docs = []
+    for doc_id in context["required_document_ids"]:
+        own = next((source["id"] for source in sources if source["document_id"] == doc_id), "")
+        docs.append({
+            "document_id": doc_id, "assessment": "insufficient_evidence",
+            "overview": "This is a test response, not a business conclusion.",
+            "relevant_areas": [{"text": "Test-only evidence linkage.", "citations": [own]}] if own else [],
+            "potential_impacts": [], "conclusion": "Applicability needs human review.",
+            "citations": [own] if own else [],
+        })
+    return {
+        "title": "Synthetic test response",
+        "summary": "Evidence-linked test response, not an actual impact assessment.",
+        "citations": [parent] if parent else [],
+        "parent_changes": [], "documents": docs,
+        "recommended_actions": [], "limitations": ["Test fixture only."] if sources else [],
+        "follow_up_questions": [],
+    }
+
+
+class EnvironmentTests(unittest.TestCase):
+    def test_dotenv_quotes_comments_and_no_secret_repr(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            path.write_text(
+                "\ufeff# local\nMODEL_PROVIDER=openai\nOPENAI_API_KEY='sample-secret' # comment\n"
+                'OPENAI_MODEL="gpt-4.1-mini"\n', encoding="utf-8"
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                config = ModelConfig.load(path)
+        self.assertEqual(config.api_key, "sample-secret")
+        self.assertNotIn("sample-secret", repr(config))
+
+    def test_environment_overrides_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            path.write_text("MODEL_PROVIDER=openai\nOPENAI_API_KEY=file-key\n", encoding="utf-8")
+            with patch.dict(os.environ, {"OPENAI_API_KEY": "env-key"}, clear=True):
+                self.assertEqual(ModelConfig.load(path).api_key, "env-key")
+
+    def test_company_gateway_uses_explicit_endpoint_and_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            path.write_text(
+                "MODEL_PROVIDER=openai\n"
+                "OPENAI_BASE_URL=https://models.agents.seagate.com/v1\n"
+                "OPENAI_MODEL=azure/gpt-4.1-mini\n"
+                "OPENAI_API_KEY=test-only-genai-token\n", encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                config = ModelConfig.load(path)
+        self.assertEqual(config.provider, "openai")
+        self.assertEqual(config.base_url, "https://models.agents.seagate.com/v1")
+        self.assertEqual(config.model, "azure/gpt-4.1-mini")
+        self.assertEqual(config.api_key, "test-only-genai-token")
+        self.assertNotIn("test-only-genai-token", repr(config))
+
+    def test_missing_key_and_invalid_endpoints_are_explicit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            with patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(ChatError, "DEEPSEEK_API_KEY"):
+                    ModelConfig.load(path)
+            for url in ["http://external.example/v1", "https://user:pass@example.com/v1", "https://example.com/v1?key=value"]:
+                path.write_text(f"MODEL_PROVIDER=openai\nOPENAI_API_KEY=fake\nOPENAI_BASE_URL={url}", encoding="utf-8")
+                with patch.dict(os.environ, {}, clear=True), self.assertRaises(ChatError):
+                    ModelConfig.load(path)
+
+    def test_invalid_assignment_does_not_echo_value(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            path.write_text("secret-without-assignment", encoding="utf-8")
+            with self.assertRaises(ChatError) as raised:
+                read_env(path)
+            self.assertNotIn("secret-without", str(raised.exception))
+
+    def test_deepseek_is_default_and_never_uses_an_openai_key(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            path.write_text("OPENAI_API_KEY=openai-only", encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(ChatError, "not reused"):
+                ModelConfig.load(path)
+            path.write_text("DEEPSEEK_API_KEY=deepseek-only\nOPENAI_API_KEY=openai-only", encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=True):
+                config = ModelConfig.load(path)
+        self.assertEqual(config.provider, "deepseek")
+        self.assertEqual(config.model, "deepseek-chat")
+        self.assertEqual(config.base_url, "https://api.deepseek.com")
+        self.assertEqual(config.api_key, "deepseek-only")
+
+    def test_unknown_provider_and_placeholder_keys_fail_clearly(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            path.write_text("MODEL_PROVIDER=unknown", encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(ChatError, "MODEL_PROVIDER"):
+                ModelConfig.load(path)
+            path.write_text("DEEPSEEK_API_KEY=your_deepseek_api_key", encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(ChatError, "DEEPSEEK_API_KEY"):
+                ModelConfig.load(path)
+
+
+class GroundingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.data = build(DEMO.parent, DEMO)
+        cls.index = EvidenceIndex(cls.data)
+
+    def test_broad_impact_covers_all_seven_without_claiming_full_review(self) -> None:
+        context = self.index.context("Analyze downstream impact on all seven documents.")
+        self.assertEqual(len(context["required_document_ids"]), 7)
+        self.assertEqual(len(context["coverage"]), 7)
+        for coverage in context["coverage"]:
+            self.assertGreater(coverage["retrieved_paragraphs"], 0)
+            self.assertLess(coverage["retrieved_paragraphs"], coverage["total_paragraphs"])
+        self.assertIn("D2000034047", context["missing_references"])
+        validate_answer(answer_for(context), context)
+
+    def test_focused_scope_and_actual_365_day_evidence(self) -> None:
+        context = self.index.context("Does the Cloud System exception affect RQIDC001_AY and its 365 days extension?")
+        self.assertEqual(context["required_document_ids"], ["RQIDC001_AY"])
+        self.assertTrue(any("365 days" in source["text"] for source in context["sources"] if source["document_id"] == "RQIDC001_AY"))
+        for source in context["sources"]:
+            document = self.index.documents[source["document_id"]]
+            block = next(block for block in document["blocks"] if block["id"] == source["anchor"])
+            self.assertEqual(source["text"], block["text"])
+            self.assertEqual(source["sha256"], document["sha256"])
+
+    def test_nonimpact_question_does_not_require_downstream_cards(self) -> None:
+        context = self.index.context("Summarize what changed between AC and AD.")
+        self.assertEqual(context["required_document_ids"], [])
+        self.assertEqual(len(context["changes"]), 8)
+
+    def test_greeting_does_not_send_document_text(self) -> None:
+        context = self.index.context("Hello!")
+        self.assertEqual(context["sources"], [])
+        self.assertEqual(context["required_document_ids"], [])
+        validate_answer(answer_for(context), context)
+
+    def test_uncited_actions_are_not_accepted_as_document_recommendations(self) -> None:
+        for question in ("Hello!", "Review RQIDC001"):
+            with self.subTest(question=question):
+                context = self.index.context(question)
+                answer = answer_for(context)
+                answer["recommended_actions"] = [{
+                    "text": "Change a controlled requirement without evidence.", "citations": [],
+                }]
+                with self.assertRaises(ChatError):
+                    validate_answer(answer, context)
+
+    def test_followup_keeps_the_explicit_document_scope(self) -> None:
+        context = self.index.context("What should change in this document?", "Review RQIDC001_AY")
+        self.assertEqual(context["required_document_ids"], ["RQIDC001_AY"])
+        context = self.index.context("Now assess all seven downstream documents.", "Review RQIDC001_AY")
+        self.assertEqual(len(context["required_document_ids"]), 7)
+
+    def test_unknown_citation_rejected(self) -> None:
+        context = self.index.context("Review RQIDC001")
+        answer = answer_for(context)
+        answer["citations"] = ["FAKE:P9999"]
+        with self.assertRaisesRegex(ChatError, "unavailable source"):
+            validate_answer(answer, context)
+
+    def test_omitted_document_rejected(self) -> None:
+        context = self.index.context("Analyze all downstream impact.")
+        answer = answer_for(context)
+        answer["documents"].pop()
+        with self.assertRaisesRegex(ChatError, "omitted"):
+            validate_answer(answer, context)
+
+    def test_impact_requires_parent_and_same_child(self) -> None:
+        context = self.index.context("Review RQIDC001")
+        answer = answer_for(context)
+        doc = answer["documents"][0]
+        doc["assessment"] = "review_required"
+        doc["potential_impacts"] = [{
+            "title": "Test", "reason": "Test", "recommended_action": "Test",
+            "citations": doc["citations"],
+        }]
+        with self.assertRaisesRegex(ChatError, "both parent and child"):
+            validate_answer(answer, context)
+        parent = next(source["id"] for source in context["sources"] if source["role"] == "parent_new")
+        doc["potential_impacts"][0]["citations"].append(parent)
+        validate_answer(answer, context)
+
+    def test_incomplete_or_extra_schema_fields_rejected(self) -> None:
+        context = self.index.context("Hello")
+        answer = answer_for(context)
+        answer["invented"] = True
+        with self.assertRaisesRegex(ChatError, "unexpected fields"):
+            validate_answer(answer, context)
+
+    def test_change_citations_belong_to_that_change(self) -> None:
+        context = self.index.context("What changed?")
+        answer = answer_for(context)
+        change = context["changes"][0]
+        child_source = next(source["id"] for source in context["sources"] if source["role"] == "child")
+        answer["parent_changes"] = [{"change_id": change["id"], "summary": "Test", "citations": [child_source]}]
+        with self.assertRaisesRegex(ChatError, "do not belong"):
+            validate_answer(answer, context)
+
+
+class SessionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.data = build(DEMO.parent, DEMO)
+
+    def test_conversations_persist_and_keep_model_secrets_out(self) -> None:
+        client = Mock(spec=ModelClient)
+        client.config = ModelConfig("sample-secret")
+        client.complete.side_effect = lambda context, history, question: answer_for(context)
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            result = service.ask(session["id"], "Review the impact on RQIDC001")
+            self.assertEqual(result["turns"][0]["status"], "complete")
+            self.assertEqual(service.store.load(session["id"]), result)
+            text = service.store.path(session["id"]).read_text(encoding="utf-8")
+            self.assertNotIn("sample-secret", text)
+            service.ask(session["id"], "What should I review next?")
+            self.assertEqual(len(client.complete.call_args.args[1]), 2)
+
+    def test_model_failure_saved_without_fake_success(self) -> None:
+        client = Mock(spec=ModelClient)
+        client.config = ModelConfig("sample-secret")
+        client.complete.side_effect = ChatError("Rate limit reached.")
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            with self.assertRaisesRegex(ChatError, "Rate limit"):
+                service.ask(session["id"], "Review RQIDC001")
+            turn = service.store.load(session["id"])["turns"][0]
+            self.assertEqual(turn["status"], "error")
+            self.assertIsNone(turn["answer"])
+            client.complete.assert_called_once()
+
+    def test_invalid_evidence_gets_one_validated_correction(self) -> None:
+        question = "Review RQIDC001"
+        context = EvidenceIndex(self.data).context(question)
+        invalid = answer_for(context)
+        invalid["citations"] = ["FAKE:P9999"]
+        client = Mock(spec=ModelClient)
+        client.config = ModelConfig("sample-secret")
+        client.complete.side_effect = [invalid, answer_for(context)]
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            result = service.ask(session["id"], question)
+            turn = result["turns"][0]
+            self.assertEqual(turn["status"], "complete")
+            self.assertEqual(len(turn["validation_errors"]), 1)
+            self.assertEqual(client.complete.call_count, 2)
+            first, correction = client.complete.call_args_list
+            self.assertEqual(first.args[0], correction.args[0])
+            self.assertIn(question, correction.args[2])
+            self.assertIn("unavailable source", correction.args[2])
+            self.assertEqual(json.loads(correction.args[1][-1]["content"]), invalid)
+            self.assertEqual(service.store.load(session["id"]), result)
+
+    def test_invalid_correction_still_fails_without_a_substituted_answer(self) -> None:
+        client = Mock(spec=ModelClient)
+        client.config = ModelConfig("sample-secret")
+
+        def invalid_answer(context, history, question):
+            answer = answer_for(context)
+            answer["citations"] = ["FAKE:P9999"]
+            return answer
+
+        client.complete.side_effect = invalid_answer
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            with self.assertRaisesRegex(ChatError, "unavailable source"):
+                service.ask(session["id"], "Review RQIDC001")
+            turn = service.store.load(session["id"])["turns"][0]
+            self.assertEqual(client.complete.call_count, 2)
+            self.assertEqual(turn["status"], "error")
+            self.assertIsNone(turn["answer"])
+            self.assertEqual(len(turn["validation_errors"]), 2)
+
+    def test_transport_error_during_correction_is_not_retried(self) -> None:
+        context = EvidenceIndex(self.data).context("Review RQIDC001")
+        invalid = answer_for(context)
+        invalid["citations"] = ["FAKE:P9999"]
+        client = Mock(spec=ModelClient)
+        client.config = ModelConfig("sample-secret")
+        client.complete.side_effect = [invalid, ChatError("Rate limit reached.")]
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            with self.assertRaisesRegex(ChatError, "Rate limit"):
+                service.ask(session["id"], "Review RQIDC001")
+            turn = service.store.load(session["id"])["turns"][0]
+            self.assertEqual(client.complete.call_count, 2)
+            self.assertEqual(turn["status"], "error")
+            self.assertIsNone(turn["answer"])
+            self.assertEqual(len(turn["validation_errors"]), 1)
+
+    def test_stale_case_hidden_and_path_traversal_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            old = SessionStore(Path(directory), "old-case")
+            session = old.create()
+            current = SessionStore(Path(directory), "new-case")
+            self.assertEqual(current.list(), [])
+            with self.assertRaisesRegex(ChatError, "different source snapshot"):
+                current.load(session["id"])
+            with self.assertRaisesRegex(ChatError, "Invalid"):
+                current.load("..\\secrets")
+
+    def test_corrupt_storage_is_not_silently_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = SessionStore(Path(directory), "test")
+            session = store.create()
+            store.path(session["id"]).write_text("not JSON", encoding="utf-8")
+            with self.assertRaisesRegex(ChatError, "could not be read"):
+                store.list()
+
+    def test_same_conversation_cannot_send_concurrently(self) -> None:
+        client = Mock(spec=ModelClient)
+        client.config = ModelConfig("sample-secret")
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            service._active.add(session["id"])
+            with self.assertRaisesRegex(ChatError, "in progress"):
+                service.ask(session["id"], "Review RQIDC001")
+            client.complete.assert_not_called()
+
+
+class ProviderTests(unittest.TestCase):
+    def test_document_schema_keeps_relevant_areas_with_their_own_sources(self) -> None:
+        answer = answer_for({"sources": [], "required_document_ids": []})
+        body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(body).encode())
+        context = {
+            "sources": [
+                {"id": "PARENT:P0001", "document_id": "PARENT"},
+                {"id": "CHILD_A:P0002", "document_id": "CHILD_A"},
+                {"id": "CHILD_B:P0003", "document_id": "CHILD_B"},
+            ],
+            "documents": [{"id": "CHILD_A"}, {"id": "CHILD_B"}],
+            "required_document_ids": ["CHILD_A", "CHILD_B"],
+        }
+        with patch("llm.build_opener", return_value=opener):
+            ModelClient(ModelConfig("test-only", provider="openai")).complete(context, [], "test")
+        payload = json.loads(opener.open.call_args.args[0].data)
+        schema = payload["response_format"]["json_schema"]["schema"]
+        documents = schema["properties"]["documents"]
+        self.assertEqual(documents["minItems"], 2)
+        self.assertEqual(documents["maxItems"], 2)
+        for index, name in enumerate(("CHILD_A", "CHILD_B")):
+            properties = documents["items"]["anyOf"][index]["properties"]
+            self.assertEqual(properties["document_id"]["enum"], [name])
+            definition = f"document_source_{index}"
+            self.assertEqual(schema["$defs"][definition]["enum"], [context["sources"][index + 1]["id"]])
+            own_ref = {"$ref": f"#/$defs/{definition}"}
+            self.assertEqual(properties["citations"]["items"], own_ref)
+            self.assertEqual(properties["relevant_areas"]["items"]["properties"]["citations"]["items"], own_ref)
+            self.assertEqual(
+                properties["potential_impacts"]["items"]["properties"]["citations"]["items"],
+                {"$ref": "#/$defs/source_id"},
+            )
+
+    def test_document_without_excerpts_can_only_report_insufficient_evidence(self) -> None:
+        answer = answer_for({"sources": [], "required_document_ids": []})
+        body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(body).encode())
+        context = {
+            "sources": [{"id": "PARENT:P0001", "document_id": "PARENT"}],
+            "documents": [{"id": "CHILD"}], "required_document_ids": ["CHILD"],
+        }
+        with patch("llm.build_opener", return_value=opener):
+            ModelClient(ModelConfig("test-only", provider="openai")).complete(context, [], "test")
+        payload = json.loads(opener.open.call_args.args[0].data)
+        properties = payload["response_format"]["json_schema"]["schema"]["properties"]["documents"]["items"]["anyOf"][0]["properties"]
+        self.assertEqual(properties["assessment"]["enum"], ["insufficient_evidence"])
+        for name in ("citations", "relevant_areas", "potential_impacts"):
+            self.assertEqual(properties[name]["maxItems"], 0)
+
+    def test_source_citations_are_constrained_without_mutating_other_requests(self) -> None:
+        answer = answer_for({"sources": [], "required_document_ids": []})
+        body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        schemas = []
+        source_ids = ["ST1126-2_AD:P0001", "RQIDC001_AY:P0002"]
+        for sources in ([{"id": source_id} for source_id in source_ids], []):
+            opener = Mock()
+            opener.open.return_value = io.BytesIO(json.dumps(body).encode())
+            with patch("llm.build_opener", return_value=opener):
+                ModelClient(ModelConfig("test-only", provider="openai")).complete(
+                    {"sources": sources, "required_document_ids": []}, [], "test",
+                )
+            payload = json.loads(opener.open.call_args.args[0].data)
+            schemas.append(payload["response_format"]["json_schema"]["schema"])
+        self.assertEqual(schemas[0]["$defs"]["source_id"]["enum"], source_ids)
+        properties = schemas[0]["properties"]
+        for rule in (
+            properties,
+            properties["parent_changes"]["items"]["properties"],
+            properties["documents"]["items"]["properties"],
+            properties["recommended_actions"]["items"]["properties"],
+            properties["documents"]["items"]["properties"]["relevant_areas"]["items"]["properties"],
+            properties["documents"]["items"]["properties"]["potential_impacts"]["items"]["properties"],
+        ):
+            self.assertEqual(rule["citations"]["items"], {"$ref": "#/$defs/source_id"})
+        self.assertNotIn("$defs", schemas[1])
+        self.assertEqual(schemas[1]["properties"]["recommended_actions"]["maxItems"], 0)
+
+    def test_greeting_schema_excludes_grounded_sections_for_both_providers(self) -> None:
+        answer = answer_for({"sources": [], "required_document_ids": []})
+        body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        for provider in ("openai", "deepseek"):
+            with self.subTest(provider=provider):
+                opener = Mock()
+                opener.open.return_value = io.BytesIO(json.dumps(body).encode())
+                with patch("llm.build_opener", return_value=opener):
+                    ModelClient(ModelConfig("test-only", provider=provider)).complete(
+                        {"sources": [], "required_document_ids": []}, [], "hello",
+                    )
+                payload = json.loads(opener.open.call_args.args[0].data)
+                if provider == "openai":
+                    schema = payload["response_format"]["json_schema"]["schema"]
+                else:
+                    schema = json.loads(payload["messages"][0]["content"].split("fields:\n", 1)[1])
+                for name in ("citations", "parent_changes", "documents", "recommended_actions", "limitations"):
+                    self.assertEqual(schema["properties"][name]["maxItems"], 0)
+
+    def test_evidence_schema_requires_action_citations_after_a_greeting(self) -> None:
+        answer = answer_for({"sources": [], "required_document_ids": []})
+        body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        requests = []
+        for sources in ([], [{"id": "test:P0001"}]):
+            opener = Mock()
+            opener.open.return_value = io.BytesIO(json.dumps(body).encode())
+            with patch("llm.build_opener", return_value=opener):
+                ModelClient(ModelConfig("test-only", provider="openai")).complete(
+                    {"sources": sources, "required_document_ids": []}, [], "test",
+                )
+            requests.append(json.loads(opener.open.call_args.args[0].data))
+        schema = requests[-1]["response_format"]["json_schema"]["schema"]
+        actions = schema["properties"]["recommended_actions"]
+        self.assertNotIn("maxItems", actions)
+        self.assertEqual(actions["items"]["properties"]["citations"]["minItems"], 1)
+
+    def test_strict_schema_request_and_valid_response(self) -> None:
+        answer = answer_for({"sources": [], "required_document_ids": []})
+        body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(body).encode())
+        with patch("llm.build_opener", return_value=opener):
+            returned = ModelClient(ModelConfig(
+                "test-only", provider="openai", model="gpt-4.1-mini",
+                base_url="https://api.openai.com/v1",
+            )).complete({}, [], "Hello")
+        self.assertEqual(returned, answer)
+        request = opener.open.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertTrue(payload["response_format"]["json_schema"]["strict"])
+        self.assertEqual(payload["model"], "gpt-4.1-mini")
+        self.assertEqual(payload["max_completion_tokens"], 6500)
+        self.assertNotIn("max_tokens", payload)
+
+    def test_company_gateway_request_matches_documented_contract(self) -> None:
+        answer = answer_for({"sources": [], "required_document_ids": []})
+        body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(body).encode())
+        with patch("llm.build_opener", return_value=opener):
+            returned = ModelClient(ModelConfig(
+                "test-only-genai-token", provider="openai", model="azure/gpt-4.1-mini",
+                base_url="https://models.agents.seagate.com/v1",
+            )).complete({}, [], "Hello")
+        self.assertEqual(returned, answer)
+        opener.open.assert_called_once()
+        request = opener.open.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(request.full_url, "https://models.agents.seagate.com/v1/chat/completions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-only-genai-token")
+        self.assertEqual(payload["model"], "azure/gpt-4.1-mini")
+        self.assertEqual(payload["max_completion_tokens"], 6500)
+        self.assertNotIn("max_tokens", payload)
+        self.assertTrue(payload["response_format"]["json_schema"]["strict"])
+
+    def test_company_gateway_errors_do_not_retry_another_endpoint(self) -> None:
+        for status in (401, 403, 429):
+            with self.subTest(status=status):
+                opener = Mock()
+                opener.open.side_effect = HTTPError(
+                    "https://models.agents.seagate.com/v1/chat/completions",
+                    status, "test-only", {}, io.BytesIO(b"test-only-genai-token"),
+                )
+                with patch("llm.build_opener", return_value=opener), self.assertRaises(ChatError) as raised:
+                    ModelClient(ModelConfig(
+                        "test-only-genai-token", provider="openai", model="azure/gpt-4.1-mini",
+                        base_url="https://models.agents.seagate.com/v1",
+                    )).complete({}, [], "Hello")
+                opener.open.assert_called_once()
+                self.assertEqual(
+                    opener.open.call_args.args[0].full_url,
+                    "https://models.agents.seagate.com/v1/chat/completions",
+                )
+                self.assertNotIn("test-only-genai-token", str(raised.exception))
+
+    def test_deepseek_uses_json_mode_and_a_prompt_schema(self) -> None:
+        answer = answer_for({"sources": [], "required_document_ids": []})
+        body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(body).encode())
+        with patch("llm.build_opener", return_value=opener):
+            ModelClient(ModelConfig("test-only-deepseek")).complete({}, [], "Hello")
+        request = opener.open.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(request.full_url, "https://api.deepseek.com/chat/completions")
+        self.assertEqual(payload["model"], "deepseek-chat")
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertIn('"additionalProperties": false', payload["messages"][0]["content"])
+        self.assertEqual(payload["max_tokens"], 6500)
+        self.assertNotIn("max_completion_tokens", payload)
+
+    def test_provider_errors_never_echo_body_or_key(self) -> None:
+        opener = Mock()
+        opener.open.side_effect = HTTPError(
+            "https://example.test", 401, "bad", {}, io.BytesIO(b"secret-value")
+        )
+        with patch("llm.build_opener", return_value=opener), self.assertRaises(ChatError) as raised:
+            ModelClient(ModelConfig("secret-value")).complete({}, [], "Hello")
+        self.assertIn("rejected", str(raised.exception))
+        self.assertNotIn("secret-value", str(raised.exception))
+
+    def test_network_and_incomplete_responses_are_explicit(self) -> None:
+        opener = Mock()
+        opener.open.side_effect = URLError(TimeoutError())
+        with patch("llm.build_opener", return_value=opener), self.assertRaisesRegex(ChatError, "connect"):
+            ModelClient(ModelConfig("fake")).complete({}, [], "Hello")
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps({
+            "choices": [{"finish_reason": "length", "message": {"content": "{}"}}],
+        }).encode())
+        with patch("llm.build_opener", return_value=opener), self.assertRaisesRegex(ChatError, "incomplete"):
+            ModelClient(ModelConfig("fake")).complete({}, [], "Hello")
+
+    def test_interrupted_response_is_a_model_error_not_a_storage_error(self) -> None:
+        opener = Mock()
+        opener.open.side_effect = ConnectionResetError("test reset")
+        with patch("llm.build_opener", return_value=opener), self.assertRaisesRegex(ChatError, "interrupted"):
+            ModelClient(ModelConfig("fake")).complete({}, [], "Hello")
+
+    def test_malformed_provider_envelopes_fail_explicitly(self) -> None:
+        for body in [
+            [], {"choices": []}, {"choices": [None]}, {"choices": ["text"]},
+            {"choices": [{"finish_reason": "stop", "message": None}]},
+            {"choices": [{"finish_reason": "stop", "message": {"content": None}}]},
+        ]:
+            with self.subTest(body=body):
+                opener = Mock()
+                opener.open.return_value = io.BytesIO(json.dumps(body).encode())
+                with patch("llm.build_opener", return_value=opener), self.assertRaises(ChatError):
+                    ModelClient(ModelConfig("fake")).complete({}, [], "Hello")
+
+
+class HttpTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.directory = tempfile.TemporaryDirectory()
+        data = build(DEMO.parent, DEMO)
+        cls.service = ChatService(data, Path(cls.directory.name), None, "Test configuration missing.")
+
+        class TestHandler(LocalHandler):
+            service = cls.service
+
+            def log_message(self, format, *args):
+                pass
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), TestHandler)
+        cls.url = f"http://127.0.0.1:{cls.server.server_port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+        cls.directory.cleanup()
+
+    def test_status_does_not_contain_secrets(self) -> None:
+        with urlopen(self.url + "/api/status") as response:
+            status = json.load(response)
+        self.assertFalse(status["ready"])
+        self.assertNotIn("api_key", status)
+
+    def test_env_and_state_are_not_static_assets(self) -> None:
+        for path in ["/.env", "/../.env", "/state/sessions", "/data.js"]:
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(self.url + path)
+            self.assertEqual(raised.exception.code, 404)
+
+    def test_cross_origin_and_old_source_snapshot_are_rejected(self) -> None:
+        body = json.dumps({"case_id": self.service.data["case_id"]}).encode()
+        request = Request(self.url + "/api/sessions", data=body, headers={
+            "Content-Type": "application/json", "Origin": "https://unrelated.example",
+        })
+        with self.assertRaises(HTTPError) as raised:
+            urlopen(request)
+        self.assertEqual(raised.exception.code, 403)
+        request = Request(self.url + "/api/sessions", data=b'{"case_id":"stale"}',
+                          headers={"Content-Type": "application/json"})
+        with self.assertRaises(HTTPError) as raised:
+            urlopen(request)
+        self.assertEqual(raised.exception.code, 409)
+
+    def test_session_creation_and_explicit_configuration_failure(self) -> None:
+        body = json.dumps({"case_id": self.service.data["case_id"]}).encode()
+        with urlopen(Request(self.url + "/api/sessions", data=body,
+                            headers={"Content-Type": "application/json"})) as response:
+            session = json.load(response)
+        body = json.dumps({
+            "case_id": self.service.data["case_id"], "session_id": session["id"], "question": "Hello",
+        }).encode()
+        with self.assertRaises(HTTPError) as raised:
+            urlopen(Request(self.url + "/api/chat", data=body, headers={"Content-Type": "application/json"}))
+        self.assertEqual(raised.exception.code, 503)
+
+
+def serve_browser_fixture() -> None:
+    """Explicit test-only server; never loaded by the production application."""
+    data = build(DEMO.parent, DEMO)
+    client = Mock(spec=ModelClient)
+    client.config = ModelConfig("test-fixture-not-a-key", model="deepseek-chat (UI TEST ONLY)")
+
+    def respond(context: dict, history: list[dict], question: str) -> dict:
+        if question == "simulate model failure":
+            raise ChatError("UI TEST ONLY: simulated model connection failure.")
+        answer = answer_for(context)
+        answer["title"] = "UI TEST ONLY — not a model response"
+        answer["summary"] += " <img src=x onerror=alert(1)>"
+        parent = next((source["id"] for source in context["sources"] if source["role"] == "parent_new"), "")
+        for doc in answer["documents"]:
+            doc["assessment"] = "review_required"
+            doc["potential_impacts"] = [{
+                "title": "Synthetic layout check",
+                "reason": "This fixture checks presentation and citations, not business impact.",
+                "recommended_action": "Replace this fixture with a verified live model response.",
+                "citations": [parent, *doc["citations"]],
+            }]
+        answer["follow_up_questions"] = ["What should I review next in this document?"]
+        return answer
+
+    client.complete.side_effect = respond
+    with tempfile.TemporaryDirectory(prefix="windchill-ui-test-") as directory:
+        service = ChatService(data, Path(directory), client)
+
+        class BrowserFixtureHandler(LocalHandler):
+            pass
+
+        BrowserFixtureHandler.service = service
+        with ThreadingHTTPServer(("127.0.0.1", 8766), BrowserFixtureHandler) as server:
+            print("UI TEST ONLY at http://127.0.0.1:8766 — no live model calls.", flush=True)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                print("UI test fixture stopped.", flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--browser-fixture"]:
+        serve_browser_fixture()
+    else:
+        unittest.main()
