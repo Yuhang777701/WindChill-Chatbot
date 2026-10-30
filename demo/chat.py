@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from analysis import tokens
-from llm import ANSWER_SCHEMA, ChatError, ModelClient, response_schema
+from llm import ANSWER_SCHEMA, COMPARISON_SCHEMA, ChatError, ModelClient, response_schema
 from retrieval import HybridEvidenceIndex, change_neighbors, change_query
 
 
@@ -68,11 +68,83 @@ def validate_shape(value: Any, schema: dict, path: str = "answer") -> None:
             raise ChatError(f"Invalid model answer: missing supporting source evidence at {path}.")
         for index, item in enumerate(value):
             validate_shape(item, schema["items"], f"{path}[{index}]")
-    elif len(value) > 12000:
-        raise ChatError(f"Invalid model answer: text is too long at {path}.")
+    elif len(value.strip()) < schema.get("minLength", 0) or len(value) > schema.get("maxLength", 12000):
+        raise ChatError(f"Invalid model answer: text length is out of bounds at {path}.")
+
+
+def validate_comparison(answer: dict, context: dict) -> None:
+    validate_shape(answer, COMPARISON_SCHEMA)
+    changes = {change["id"]: change for change in context["changes"]}
+    accounted: set[str] = set()
+    counts: Counter[str] = Counter()
+    for group in answer["change_groups"]:
+        ids = group["change_ids"]
+        if len(set(ids)) != len(ids) or accounted.intersection(ids) or not set(ids).issubset(changes):
+            raise ChatError("Each supplied change must appear in exactly one comparison group; no unknown or duplicate IDs.")
+        expected: set[str] = set()
+        cited = set(group["citations"])
+        if len(cited) != len(group["citations"]):
+            raise ChatError("Comparison citations must not contain duplicates.")
+        for change_id in ids:
+            change = changes[change_id]
+            if group["kind"] != change["kind"]:
+                raise ChatError("Comparison groups must preserve substantive, administrative, editorial and uncertain kinds.")
+            for side in ("old", "new"):
+                own = set(change[f"{side}_sources"])
+                expected.update(own)
+                if own and not own.intersection(cited):
+                    raise ChatError(
+                        f"Comparison group for {change_id} must cite its {side} wording; "
+                        "replacements require both old and new evidence."
+                    )
+        if group["kind"] == "substantive":
+            if len({changes[change_id]["category"] for change_id in ids}) > 1:
+                raise ChatError("Keep reference additions, terminology edits and requirement edits in separate comparison themes.")
+            if any(len(group[side].split()) > 60 for side in ("before", "after")):
+                raise ChatError("Each comparison side must stay within 60 words; split independent subjects into separate themes.")
+        if not cited.issubset(expected):
+            raise ChatError("Comparison citations must belong to that group's own changes.")
+        accounted.update(ids)
+        counts[group["kind"]] += 1
+    if accounted != set(changes):
+        raise ChatError("Comparison omitted changes: " + ", ".join(sorted(set(changes) - accounted)) + ".")
+    if counts["substantive"] > 6 or any(counts[kind] > 1 for kind in ("administrative", "editorial", "uncertain")):
+        raise ChatError("Group related changes: at most six main themes and one group per secondary kind.")
+
+
+def bind_comparison_sources(answer: dict, context: dict) -> dict:
+    validate_shape(answer, response_schema(context))
+    changes = {change["id"]: change for change in context["changes"]}
+    groups = [{**group, "kind": "substantive"} for group in answer["change_groups"]]
+    for kind, title in (
+        ("administrative", "Approval / revision-history text differences"),
+        ("editorial", "Editorial / contents text differences"),
+        ("uncertain", "Unclassified text differences requiring verification"),
+    ):
+        ids = [change["id"] for change in context["changes"] if change["kind"] == kind]
+        if ids:
+            groups.append({
+                "kind": kind, "title": f"{title} ({len(ids)})", "change_ids": ids,
+                "before": "Original extracted text is retained in the full comparison below.",
+                "after": "Updated extracted text is retained in the full comparison below. "
+                         "This presentation category does not establish business significance.",
+            })
+    return {
+        **answer,
+        "change_groups": [{
+            **group,
+            "citations": list(dict.fromkeys(
+                source_id for change_id in group["change_ids"]
+                for source_id in changes[change_id]["old_sources"] + changes[change_id]["new_sources"]
+            )),
+        } for group in groups],
+    }
 
 
 def validate_answer(answer: dict, context: dict) -> None:
+    if context.get("mode") == "change_summary":
+        validate_comparison(answer, context)
+        return
     validate_shape(answer, ANSWER_SCHEMA)
     if context.get("mode") == "document_qa":
         if answer["documents"] or answer["parent_changes"]:
@@ -347,16 +419,31 @@ class EvidenceIndex:
         for change in selected_changes:
             parent_changes.append({
                 "id": change["id"], "title": change["title"], "category": change["category"],
+                "kind": {
+                    "requirement": "substantive", "reference": "substantive", "terminology": "substantive",
+                    "administrative": "administrative", "editorial": "editorial",
+                    "unclassified": "uncertain",
+                }[change["category"]],
                 "action": change["action"], "operation": change["operation"],
                 "old_text": change["old_text"], "new_text": change["new_text"],
                 "old_sources": [add(self.data["parents"]["old"], block) for block in change["old_blocks"]],
                 "new_sources": [add(self.data["parents"]["new"], block) for block in change["new_blocks"]],
-                "context_sources": [add(doc, block) for doc, block in change_neighbors(self.data, change)],
+                "context_sources": [] if mode == "change_summary" else [
+                    add(doc, block) for doc, block in change_neighbors(self.data, change)
+                ],
             })
 
         if mode == "change_summary":
             return {
                 "mode": mode, "case_id": self.data["case_id"],
+                "comparison": {
+                    side: {"id": self.data["parents"][side]["id"], "filename": self.data["parents"][side]["filename"]}
+                    for side in ("old", "new")
+                },
+                "comparison_notes": [
+                    "Referenced instructions were not supplied: " + ", ".join(self.data["missing_references"]) +
+                    ". Their detailed rules cannot be confirmed.",
+                ] if self.data["missing_references"] else [],
                 "version_source": self.data["scenario"]["version_source"],
                 "relationship_source": self.data["scenario"]["relationship_source"],
                 "missing_references": self.data["missing_references"],
@@ -576,16 +663,18 @@ class ChatService:
             session = self.store.load(session_id)
             started = time.monotonic()
             history = []
-            for turn in session["turns"][-3:]:
-                if turn["status"] == "complete":
-                    answer = turn["answer"]
-                    digest = answer["summary"] + "\n" + "\n".join(
-                        f"{doc['document_id']}: {doc['conclusion']}" for doc in answer["documents"]
-                    )
-                    history.extend([
-                        {"role": "user", "content": turn["question"]},
-                        {"role": "assistant", "content": digest[:3500]},
-                    ])
+            recent_turns = [saved for saved in session["turns"] if saved["status"] == "complete"][-3:]
+            for saved in recent_turns:
+                answer = saved["answer"]
+                digest = answer["summary"] + "\n" + "\n".join([
+                    *[f"{doc['document_id']}: {doc['conclusion']}" for doc in answer.get("documents", [])],
+                    *[f"{group['title']} ({', '.join(group['change_ids'])}): {group['after']}"
+                      for group in answer.get("change_groups", [])],
+                ])
+                history.extend([
+                    {"role": "user", "content": saved["question"]},
+                    {"role": "assistant", "content": digest[:3500]},
+                ])
             previous = session["turns"][-1]["question"] if session["turns"] else ""
             previous_mode = session["turns"][-1].get("mode", "") if session["turns"] else ""
             turn = {
@@ -616,7 +705,10 @@ class ChatService:
                         "plan": saved.get("plan"),
                         "document_ids": [doc["id"] for doc in saved.get("retrieved_documents", [])],
                         "answer_summary": saved["answer"]["summary"][:3500],
-                    } for saved in session["turns"] if saved["status"] == "complete"][-3:]
+                        "change_groups": [{
+                            "title": group["title"], "change_ids": group["change_ids"], "kind": group["kind"],
+                        } for group in saved["answer"].get("change_groups", [])],
+                    } for saved in recent_turns]
                     plan = self.client.plan(question.strip(), catalog, recent)
                     validate_plan(plan, self.data)
                     turn["plan"] = plan
@@ -629,6 +721,8 @@ class ChatService:
                 turn["retrieval_method"] = context["retrieval_method"]
                 turn["coverage"] = context["coverage"]
                 turn["sources"] = context["sources"]
+                turn["comparison"] = context.get("comparison")
+                turn["comparison_notes"] = context.get("comparison_notes", [])
                 turn["revision_changes"] = [
                     change for change in self.data["changes"]
                     if context["mode"] == "change_summary"
@@ -643,6 +737,8 @@ class ChatService:
                 else:
                     answer = self.client.complete(context, history, question.strip())
                 try:
+                    if context["mode"] == "change_summary":
+                        answer = bind_comparison_sources(answer, context)
                     validate_answer(answer, context)
                 except ChatError as error:
                     turn["validation_errors"].append(str(error))
@@ -658,12 +754,17 @@ class ChatService:
                         + "\nThe evidence validator rejected it:\n"
                         + str(error)
                         + "\nReturn a complete replacement answer using only the supplied evidence bundle. "
+                        + ("Group every supplied substantive change once. Sources and secondary groups "
+                           "are bound by the server; do not output citations or kind fields."
+                           if context["mode"] == "change_summary" else
                         "Each relevant area must cite its own downstream document. Each potential impact "
                         "must cite both parent and that child. Do not invent references or attach an "
                         "unrelated citation; remove unsupported claims instead. For greetings use the "
-                        "evidence-free response structure.",
+                        "evidence-free response structure."),
                     )
                     try:
+                        if context["mode"] == "change_summary":
+                            answer = bind_comparison_sources(answer, context)
                         validate_answer(answer, context)
                     except ChatError as final_error:
                         turn["validation_errors"].append(str(final_error))

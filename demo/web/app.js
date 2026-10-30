@@ -122,8 +122,42 @@
     }
     return {citations, sourceList};
   }
+  function renderComparison(turn) {
+    const answer = turn.answer;
+    const {citations, sourceList} = citationRenderer(turn);
+    const sourceById = new Map(turn.sources.map((source) => [source.id, source]));
+    const labels = {
+      old: turn.comparison?.old.id || "AC",
+      new: turn.comparison?.new.id || "AD",
+    };
+    function groupCard(group, index) {
+      const side = (name, role, text) => {
+        const ids = group.citations.filter((id) => sourceById.get(id)?.role === role);
+        return `<section><h4>${esc(labels[name])} · ${name === "old" ? "Before" : "After"}</h4><p>${esc(text)}${citations(ids)}</p></section>`;
+      };
+      return `<section class="comparison-group"><h3>${index ? `${index}. ` : ""}${esc(group.title)}</h3><div class="comparison-grid">${side("old", "parent_old", group.before)}${side("new", "parent_new", group.after)}</div><p class="comparison-anchors">Text changes: ${group.change_ids.map(esc).join(", ")}</p></section>`;
+    }
+    function secondaryCard(group) {
+      const ids = new Set(group.change_ids);
+      return `<section class="comparison-group"><h3>${esc(group.title)}</h3>${renderChanges((turn.revision_changes || []).filter((change) => ids.has(change.id)))}</section>`;
+    }
+    const primary = answer.change_groups.filter((group) => group.kind === "substantive");
+    const secondary = answer.change_groups.filter((group) => ["administrative", "editorial"].includes(group.kind));
+    const uncertain = answer.change_groups.filter((group) => group.kind === "uncertain");
+    const secondaryCount = secondary.reduce((count, group) => count + group.change_ids.length, 0);
+    const secondaryHtml = secondary.length ? `<details class="comparison-secondary"><summary>Other changes · ${secondaryCount} administrative / editorial text differences</summary>${secondary.map(secondaryCard).join("")}</details>` : "";
+    const uncertainHtml = uncertain.length ? `<aside class="comparison-verification"><strong>Original-document verification needed</strong><p>Unclassified text differences are retained below. No business meaning or lack of impact is assumed.</p><details><summary>Inspect uncertain text changes</summary>${uncertain.map(secondaryCard).join("")}</details></aside>` : "";
+    const rawCount = turn.revision_changes?.length || 0;
+    const raw = rawCount ? `<details class="chat-diff"><summary>Inspect all ${rawCount} text differences · ${esc(labels.old)} → ${esc(labels.new)}</summary>${renderChanges(turn.revision_changes)}</details>` : "";
+    const notes = [...(turn.comparison_notes || []), ...answer.limitations];
+    const limitations = notes.length ? `<aside class="limitations"><strong>Comparison boundaries</strong><ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul></aside>` : "";
+    const followUps = answer.follow_up_questions.slice(0, 3).map((question) => `<button class="follow-up" data-prompt="${esc(question)}">${esc(question)} ↗</button>`).join("");
+    const corrected = turn.validation_errors?.length ? "<span>Evidence check corrected on retry</span>" : "";
+    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">Revision comparison</span></div><div class="answer-body"><h2>${esc(answer.title)}</h2><p class="answer-summary">${esc(answer.summary)}</p><p class="comparison-anchors">${rawCount} text differences accounted for · ${primary.length} main themes. Presentation groups are not impact ratings.</p>${primary.map((group, index) => groupCard(group, index + 1)).join("")}${secondaryHtml}${uncertainHtml}${raw}${limitations}${sourceList()}<div class="answer-tools"><span>Generated with ${esc(turn.model)} · ${(turn.duration_ms / 1000).toFixed(1)}s</span>${corrected}<span>Saved locally</span><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div></div></article>`;
+  }
   function renderAnswer(turn) {
     const answer = turn.answer;
+    if (Array.isArray(answer.change_groups)) return renderComparison(turn);
     const {citations, sourceList} = citationRenderer(turn);
     const summaryCitations = citations(answer.citations);
     const changes = answer.parent_changes.length ? `<h3 class="section-heading">${icon("compare")}Key parent changes</h3>${answer.parent_changes.map((change) =>

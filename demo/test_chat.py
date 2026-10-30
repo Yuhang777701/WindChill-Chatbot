@@ -7,6 +7,8 @@ import sys
 import tempfile
 import threading
 import unittest
+from copy import deepcopy
+from collections import Counter
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
@@ -16,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from analysis import build
 from app import LocalHandler
-from chat import ChatService, EvidenceIndex, SessionStore, validate_answer
+from chat import ChatService, EvidenceIndex, SessionStore, bind_comparison_sources, validate_answer
 from http.server import ThreadingHTTPServer
 from llm import ChatError, ModelClient, ModelConfig, read_env, response_schema
 from retrieval import HybridEvidenceIndex
@@ -37,9 +39,24 @@ def mock_model_client() -> Mock:
     return Mock(spec=ModelClient, plan=Mock(side_effect=route))
 
 
-def answer_for(context: dict) -> dict:
+def answer_for(context: dict, *, model_response: bool = False) -> dict:
+    if context.get("mode") == "change_summary":
+        changes = [change for change in context["changes"] if change["kind"] == "substantive"]
+        categories = list(dict.fromkeys(change["category"] for change in changes))
+        groups = [{
+            "title": "Synthetic " + category + " comparison",
+            "before": "Original supplied wording.", "after": "Updated supplied wording.",
+            "change_ids": [change["id"] for change in changes if change["category"] == category],
+        } for category in categories]
+        answer = {
+            "title": "Synthetic revision comparison", "summary": "Test-only grouped comparison.",
+            "change_groups": groups, "limitations": [], "follow_up_questions": [],
+        }
+        return answer if model_response else bind_comparison_sources(answer, context)
     sources = context["sources"]
     parent = next((source["id"] for source in sources if source["role"] == "parent_new"), "")
+    if context.get("mode") == "document_qa" and sources and not parent:
+        parent = sources[0]["id"]
     docs = []
     for doc_id in context["required_document_ids"]:
         own = next((source["id"] for source in sources if source["document_id"] == doc_id), "")
@@ -347,7 +364,7 @@ class GroundingTests(unittest.TestCase):
             validate_answer(answer, context)
 
     def test_change_citations_belong_to_that_change(self) -> None:
-        context = self.index.context("What changed?")
+        context = self.index.context("Analyze downstream impact.")
         answer = answer_for(context)
         change = context["changes"][0]
         other_change_source = context["changes"][1]["new_sources"][0]
@@ -357,6 +374,190 @@ class GroundingTests(unittest.TestCase):
         }]
         with self.assertRaisesRegex(ChatError, "do not belong"):
             validate_answer(answer, context)
+
+
+class ComparisonTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.data = build(DEMO.parent, DEMO)
+        cls.index = EvidenceIndex(cls.data)
+        cls.context = cls.index.context(
+            "whats the differences about the 2 versions of parent document", mode="change_summary",
+        )
+
+    def test_all_changes_accounted_for_with_secondary_kinds_preserved(self) -> None:
+        answer = answer_for(self.context)
+        validate_answer(answer, self.context)
+        self.assertEqual(len(self.context["changes"]), 24)
+        self.assertEqual(Counter(change["kind"] for change in self.context["changes"]), {
+            "substantive": 8, "administrative": 8, "editorial": 7, "uncertain": 1,
+        })
+        self.assertEqual(len(answer["change_groups"]), 6)
+        self.assertNotIn("documents", answer)
+        self.assertNotIn("recommended_actions", answer)
+
+    def test_replacements_require_both_versions_for_every_change(self) -> None:
+        for side in ("old", "new"):
+            answer = answer_for(self.context)
+            group = next(group for group in answer["change_groups"] if "CHG-11" in group["change_ids"])
+            change = next(change for change in self.context["changes"] if change["id"] == "CHG-11")
+            group["citations"] = [source for source in group["citations"] if source not in change[f"{side}_sources"]]
+            with self.subTest(side=side), self.assertRaisesRegex(ChatError, f"CHG-11 must cite its {side}"):
+                validate_answer(answer, self.context)
+
+    def test_missing_and_duplicate_changes_are_rejected(self) -> None:
+        for kind in ("missing", "duplicate", "unknown"):
+            answer = answer_for(self.context)
+            if kind == "missing":
+                answer["change_groups"].pop()
+            elif kind == "duplicate":
+                answer["change_groups"].append(deepcopy(answer["change_groups"][0]))
+            else:
+                answer["change_groups"][0]["change_ids"].append("CHG-999")
+            with self.subTest(kind=kind), self.assertRaises(ChatError):
+                validate_answer(answer, self.context)
+
+    def test_unrelated_sources_and_reclassified_changes_are_rejected(self) -> None:
+        answer = answer_for(self.context)
+        answer["change_groups"][0]["citations"].append(answer["change_groups"][1]["citations"][0])
+        with self.assertRaisesRegex(ChatError, "own changes"):
+            validate_answer(answer, self.context)
+        answer = answer_for(self.context)
+        answer["change_groups"][-1]["kind"] = "editorial"
+        with self.assertRaisesRegex(ChatError, "preserve"):
+            validate_answer(answer, self.context)
+
+    def test_too_many_main_groups_and_repeated_secondary_kinds_are_rejected(self) -> None:
+        for kind in ("substantive", "editorial"):
+            context = {**self.context, "changes": [
+                change for change in self.context["changes"] if change["kind"] == kind
+            ]}
+            answer = answer_for(context)
+            answer["change_groups"] = [{
+                "kind": kind, "title": change["id"], "before": "Original wording.",
+                "after": "Updated wording.", "change_ids": [change["id"]],
+                "citations": change["old_sources"] + change["new_sources"],
+            } for change in context["changes"]]
+            with self.subTest(kind=kind), self.assertRaisesRegex(ChatError, "at most six"):
+                validate_answer(answer, context)
+
+    def test_insertions_and_deletions_only_require_the_existing_side(self) -> None:
+        for change_id in ("CHG-10", "CHG-24"):
+            context = self.index.context("Compare one change", plan={
+                "mode": "change_summary", "document_ids": [], "change_ids": [change_id],
+                "query": "Compare " + change_id, "clarification": "",
+            })
+            validate_answer(answer_for(context), context)
+            self.assertEqual(len(context["changes"]), 1)
+
+    def test_no_change_comparison_has_no_invented_groups(self) -> None:
+        data = deepcopy(self.data)
+        data["changes"] = []
+        context = EvidenceIndex(data).context("What changed between AC and AD?")
+        validate_answer(answer_for(context), context)
+        self.assertEqual(response_schema(context)["properties"]["change_groups"]["maxItems"], 0)
+
+    def test_blank_or_overlong_overviews_are_rejected(self) -> None:
+        for summary in (" ", "x" * 801):
+            answer = answer_for(self.context)
+            answer["summary"] = summary
+            with self.subTest(summary_length=len(summary)), self.assertRaises(ChatError):
+                validate_answer(answer, self.context)
+
+    def test_independent_categories_and_long_sides_cannot_be_merged_into_one_wall(self) -> None:
+        answer = answer_for(self.context)
+        target = answer["change_groups"][0]
+        extra = answer["change_groups"].pop(1)
+        target["change_ids"].extend(extra["change_ids"])
+        target["citations"].extend(extra["citations"])
+        with self.assertRaisesRegex(ChatError, "separate comparison themes"):
+            validate_answer(answer, self.context)
+        answer = answer_for(self.context)
+        answer["change_groups"][0]["after"] = "word " * 61
+        with self.assertRaisesRegex(ChatError, "60 words"):
+            validate_answer(answer, self.context)
+
+    def test_comparison_transport_has_its_own_schema_prompt_and_compact_evidence(self) -> None:
+        answer = answer_for(self.context, model_response=True)
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps({
+            "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}],
+        }).encode())
+        with patch("llm.build_opener", return_value=opener):
+            ModelClient(ModelConfig("test-only", provider="openai")).complete(self.context, [], "Compare the parents")
+        payload = json.loads(opener.open.call_args.args[0].data)
+        schema = payload["response_format"]["json_schema"]
+        self.assertEqual(schema["name"], "revision_comparison")
+        self.assertNotIn("documents", schema["schema"]["properties"])
+        self.assertNotIn("citations", schema["schema"]["properties"]["change_groups"]["items"]["properties"])
+        self.assertIn("at most SIX", payload["messages"][0]["content"])
+        evidence = json.loads(payload["messages"][1]["content"].split("\n", 1)[1])
+        self.assertTrue(all("old_text" not in change and "action" not in change for change in evidence["changes"]))
+        self.assertEqual(len(evidence["changes"]), 8)
+        self.assertEqual(evidence["secondary_counts"], {"administrative": 8, "editorial": 7, "uncertain": 1})
+        direct_sources = {source for change in self.context["changes"]
+                          if change["kind"] == "substantive"
+                          for source in change["old_sources"] + change["new_sources"]}
+        self.assertEqual({source["id"] for source in evidence["sources"]}, direct_sources)
+        self.assertLess(len(json.dumps(evidence)), 20000)
+
+    def test_server_binds_exact_sources_and_rejects_model_supplied_citations(self) -> None:
+        raw = answer_for(self.context, model_response=True)
+        bound = bind_comparison_sources(raw, self.context)
+        validate_answer(bound, self.context)
+        self.assertNotIn("citations", raw["change_groups"][0])
+        self.assertEqual(bound, answer_for(self.context))
+        raw["change_groups"][0]["citations"] = ["UNRELATED:P0001"]
+        with self.assertRaisesRegex(ChatError, "unexpected fields"):
+            bind_comparison_sources(raw, self.context)
+
+    def test_unwanted_welcome_cards_are_removed(self) -> None:
+        html = (DEMO / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("Review the 60-day exception", html)
+        self.assertNotIn("Ask a document question", html)
+        self.assertEqual(html.count('class="starter"'), 2)
+
+    def test_comparison_correction_is_bounded_and_persists_all_changes(self) -> None:
+        valid = answer_for(self.context, model_response=True)
+        invalid = deepcopy(valid)
+        next(group for group in invalid["change_groups"] if "CHG-11" in group["change_ids"])["change_ids"].remove("CHG-11")
+        client = mock_model_client()
+        client.config = ModelConfig("test-only")
+        client.plan.side_effect = None
+        client.plan.return_value = {
+            "mode": "change_summary", "document_ids": [], "change_ids": [],
+            "query": "Compare the supplied parent revisions.", "clarification": "",
+        }
+        client.complete.side_effect = [invalid, valid]
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            result = service.ask(session["id"], "What are the differences?")
+            turn = result["turns"][-1]
+            self.assertEqual(client.complete.call_count, 2)
+            self.assertEqual(len(turn["validation_errors"]), 1)
+            self.assertEqual(len(turn["revision_changes"]), 24)
+            self.assertEqual(turn["comparison"]["old"]["id"], "ST1126-2_AC")
+            self.assertIn("D2000034047", turn["comparison_notes"][0])
+            self.assertEqual(service.store.load(session["id"]), result)
+            self.assertIn("Group every supplied substantive change once", client.complete.call_args.args[2])
+
+    def test_legacy_comparison_history_can_be_followed_by_new_questions(self) -> None:
+        client = mock_model_client()
+        client.config = ModelConfig("test-only")
+        client.complete.side_effect = lambda context, history, question: answer_for(context, model_response=True)
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService(self.data, Path(directory), client)
+            session = service.store.create()
+            session["turns"].append({
+                "question": "What changed before the UI update?", "mode": "change_summary",
+                "status": "complete", "answer": answer_for({"sources": [], "required_document_ids": []}),
+            })
+            service.store.save(session)
+            result = service.ask(session["id"], "How does that affect RQIDC001?")
+            self.assertEqual(result["turns"][-1]["status"], "complete")
+            self.assertEqual(client.plan.call_args.args[2][0]["change_groups"], [])
+            self.assertEqual(client.complete.call_args.args[1][0]["content"], session["turns"][0]["question"])
 
 
 class HybridRetrievalTests(unittest.TestCase):
@@ -513,7 +714,7 @@ class SessionTests(unittest.TestCase):
             "query": "Explain the requirements in ST1126-2_AD.", "clarification": "",
         }
         client.plan.side_effect = [clarification, qa]
-        client.complete.side_effect = lambda context, history, question: answer_for(context)
+        client.complete.side_effect = lambda context, history, question: answer_for(context, model_response=True)
         with tempfile.TemporaryDirectory() as directory:
             service = ChatService(self.data, Path(directory), client)
             session = service.store.create()
@@ -540,7 +741,7 @@ class SessionTests(unittest.TestCase):
             {"mode": "impact_analysis", "document_ids": ["RQIDC001_AY"], "change_ids": ["CHG-11"],
              "query": "How does CHG-11 affect RQIDC001_AY?", "clarification": ""},
         ]
-        client.complete.side_effect = lambda context, history, question: answer_for(context)
+        client.complete.side_effect = lambda context, history, question: answer_for(context, model_response=True)
         with tempfile.TemporaryDirectory() as directory:
             service = ChatService(self.data, Path(directory), client)
             session = service.store.create()
@@ -549,6 +750,8 @@ class SessionTests(unittest.TestCase):
                              [change for change in self.data["changes"] if change["id"] == "CHG-11"])
             result = service.ask(session["id"], "How does that affect RQIDC001?")
             self.assertEqual(client.plan.call_args.args[2][-1]["plan"]["change_ids"], ["CHG-11"])
+            self.assertEqual(client.plan.call_args.args[2][-1]["change_groups"][0]["change_ids"], ["CHG-11"])
+            self.assertIn("CHG-11", client.complete.call_args.args[1][-1]["content"])
             turn = result["turns"][-1]
             self.assertEqual(turn["mode"], "impact_analysis")
             self.assertEqual({pair["change_id"] for pair in turn["change_evidence"]}, {"CHG-11"})
@@ -582,7 +785,7 @@ class SessionTests(unittest.TestCase):
     def test_conversations_persist_and_keep_model_secrets_out(self) -> None:
         client = mock_model_client()
         client.config = ModelConfig("sample-secret")
-        client.complete.side_effect = lambda context, history, question: answer_for(context)
+        client.complete.side_effect = lambda context, history, question: answer_for(context, model_response=True)
         with tempfile.TemporaryDirectory() as directory:
             service = ChatService(self.data, Path(directory), client)
             session = service.store.create()
@@ -1075,19 +1278,35 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 503)
 
 
-def serve_browser_fixture() -> None:
+def serve_browser_fixture(port: int = 8766) -> None:
     """Explicit test-only server; never loaded by the production application."""
     data = build(DEMO.parent, DEMO)
     client = mock_model_client()
     client.config = ModelConfig("test-fixture-not-a-key", model="deepseek-chat (UI TEST ONLY)")
+    original_route = client.plan.side_effect
+
+    def route(question, catalog, history):
+        if "differences" in question.lower():
+            return {
+                "mode": "change_summary", "document_ids": [], "change_ids": [],
+                "query": question, "clarification": "",
+            }
+        if "maximum duration" in question.lower():
+            return {
+                "mode": "document_qa", "document_ids": ["RQIDC001_AY"], "change_ids": [],
+                "query": question, "clarification": "",
+            }
+        return original_route(question, catalog, history)
+
+    client.plan.side_effect = route
 
     def respond(context: dict, history: list[dict], question: str) -> dict:
         if question == "simulate model failure":
             raise ChatError("UI TEST ONLY: simulated model connection failure.")
-        answer = answer_for(context)
+        answer = answer_for(context, model_response=True)
         answer["title"] = "UI TEST ONLY — not a model response"
         answer["summary"] += " <img src=x onerror=alert(1)>"
-        for doc in answer["documents"]:
+        for doc in answer.get("documents", []):
             evidence = next((
                 item for item in context["change_evidence"]
                 if item["document_id"] == doc["document_id"] and item["source_ids"]
@@ -1120,8 +1339,8 @@ def serve_browser_fixture() -> None:
             pass
 
         BrowserFixtureHandler.service = service
-        with ThreadingHTTPServer(("127.0.0.1", 8766), BrowserFixtureHandler) as server:
-            print("UI TEST ONLY at http://127.0.0.1:8766 — no live model calls.", flush=True)
+        with ThreadingHTTPServer(("127.0.0.1", port), BrowserFixtureHandler) as server:
+            print(f"UI TEST ONLY at http://127.0.0.1:{port} — no live model calls.", flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
