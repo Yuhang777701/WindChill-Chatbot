@@ -217,5 +217,5 @@ class HybridEvidenceIndex:
                 pair["evidence"] = evidence
                 pair["status"] = (
                     "candidate" if evidence else "no_match"
-                ) if change["category"] in {"requirement", "reference", "terminology"} else "manual"
+                ) if change["category"] in {"requirement", "reference", "terminology", "content"} else "manual"
                 pair["retrieval_method"] = "hybrid"

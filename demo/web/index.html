@@ -43,7 +43,7 @@
   <div class="main-shell">
     <header class="topbar">
       <div class="breadcrumb"><button class="icon-button mobile-menu" id="menu-button" aria-label="Toggle navigation"><svg><use href="#i-menu"/></svg></button><span>Engineering workspace</span><span class="slash">/</span><strong id="view-name">Chat</strong></div>
-      <div class="topbar-actions"><span class="case-pill"><span class="case-dot"></span>ST1126-2<span class="revision-pill">AC → AD</span></span><button class="icon-button" id="export-chat" title="Export conversation" aria-label="Export conversation" disabled><svg><use href="#i-download"/></svg></button><span class="avatar">You</span></div>
+      <div class="topbar-actions"><span class="windchill-status" id="windchill-status" role="status" hidden><span class="windchill-status-dot"></span><span id="windchill-status-text">未连接</span></span><span class="case-pill"><span class="case-dot"></span><span id="case-number">ST1126-2</span><span class="revision-pill" id="case-versions">AC → AD</span></span><button class="icon-button" id="export-chat" title="Export conversation" aria-label="Export conversation" disabled><svg><use href="#i-download"/></svg></button><span class="avatar">You</span></div>
     </header>
     <div id="notice" class="notice" role="status" hidden></div>
     <main id="chat-view" class="chat-view">
@@ -52,7 +52,7 @@
         <div class="eyebrow">YOUR DOCUMENTS. CLEARER DECISIONS.</div>
         <h1>What changed.<br><span>What matters.</span></h1>
         <p class="welcome-copy">Understand a parent revision. Trace the downstream impact.<br>Get clear recommendations, grounded in your documents.</p>
-        <div class="source-context"><div class="stacked-files"><svg><use href="#i-file"/></svg></div><div><strong>ST1126-2 <span>AC → AD</span></strong><small>2 parent revisions · 7 downstream documents</small></div><span class="ready-tag">Sources ready</span></div>
+        <div class="source-context"><div class="stacked-files"><svg><use href="#i-file"/></svg></div><div><strong id="source-context-title">ST1126-2 <span>AC → AD</span></strong><small id="source-context-count">2 parent revisions · 7 downstream documents</small></div><span class="ready-tag" id="sources-ready">Sources ready</span></div>
         <div class="starter-grid">
           <button class="starter" data-prompt="Analyze the impact of ST1126-2 revision AC to AD on all seven downstream documents. Explain relevant areas, potential impacts, recommended actions and a conclusion for each document."><span class="starter-icon purple"><svg><use href="#i-grid"/></svg></span><strong>Assess the downstream impact</strong><span>Review all seven documents and what may need to change.</span><span class="starter-arrow">↗</span></button>
           <button class="starter" data-prompt="What changed between ST1126-2 AC and AD? Summarize the substantive changes, distinguish editorial updates, and cite both revisions."><span class="starter-icon blue"><svg><use href="#i-compare"/></svg></span><strong>Explain the revision changes</strong><span>See the key differences, with evidence from both revisions.</span><span class="starter-arrow">↗</span></button>
@@ -65,7 +65,7 @@
         <form id="chat-form" class="composer">
           <label class="sr-only" for="question">Ask about your documents</label>
           <textarea id="question" rows="2" maxlength="6000" placeholder="Ask about document content or analyze the impact of a parent change…"></textarea>
-          <div class="composer-bottom"><button type="button" class="scope-button" data-view="documents"><svg><use href="#i-file"/></svg><span>9 source files</span></button><span class="composer-hint">Enter to send · Shift + Enter for a new line</span><button type="submit" class="send-button" id="send" aria-label="Send message" disabled><svg><use href="#i-arrow"/></svg></button></div>
+          <div class="composer-bottom"><button type="button" class="scope-button" data-view="documents"><svg><use href="#i-file"/></svg><span id="scope-count">9 source files</span></button><span class="composer-hint">Enter to send · Shift + Enter for a new line</span><button type="submit" class="send-button" id="send" aria-label="Send message" disabled><svg><use href="#i-arrow"/></svg></button></div>
         </form>
         <p class="composer-disclaimer">AI can make mistakes. Verify cited evidence before changing a controlled document. <span>Selected excerpts are sent to the configured model.</span></p>
       </section>

@@ -377,6 +377,8 @@ class EvidenceIndex:
 
         children = self.data["children"]
         if mode == "impact_analysis":
+            if not children:
+                raise ChatError("No downstream documents were supplied for this snapshot. Load an explicit downstream scope before requesting impact analysis.", 400)
             if document_id and self.documents[document_id]["role"] != "child":
                 raise ChatError("For impact analysis, select a downstream document or all downstream documents.", 400)
             selected = (
@@ -385,7 +387,7 @@ class EvidenceIndex:
             ) or children
             selected_changes = [
                 change for change in self.data["changes"]
-                if change["category"] in {"requirement", "reference", "terminology"}
+                if change["category"] in {"requirement", "reference", "terminology", "content"}
                 or re.search(r"all changes|approval|editorial|history|全部|审批", question, re.I)
             ]
             requested_changes = set(plan["change_ids"]) if plan else set(re.findall(r"\bCHG-\d+\b", question.upper()))
@@ -413,6 +415,8 @@ class EvidenceIndex:
                 "role": doc["role"], "anchor": block["id"], "location": block["location"],
                 "text": block["text"], "sha256": doc["sha256"],
             }
+            if "provenance" in doc:
+                sources[key]["provenance"] = doc["provenance"]
             return key
 
         parent_changes = []
@@ -421,6 +425,7 @@ class EvidenceIndex:
                 "id": change["id"], "title": change["title"], "category": change["category"],
                 "kind": {
                     "requirement": "substantive", "reference": "substantive", "terminology": "substantive",
+                    "content": "substantive",
                     "administrative": "administrative", "editorial": "editorial",
                     "unclassified": "uncertain",
                 }[change["category"]],
@@ -437,7 +442,10 @@ class EvidenceIndex:
             return {
                 "mode": mode, "case_id": self.data["case_id"],
                 "comparison": {
-                    side: {"id": self.data["parents"][side]["id"], "filename": self.data["parents"][side]["filename"]}
+                    side: {
+                        "id": self.data["parents"][side]["id"], "filename": self.data["parents"][side]["filename"],
+                        **({"provenance": self.data["parents"][side]["provenance"]} if "provenance" in self.data["parents"][side] else {}),
+                    }
                     for side in ("old", "new")
                 },
                 "comparison_notes": [
@@ -629,6 +637,9 @@ class ChatService:
         self.config_error = config_error
         self.retrieval_error = retrieval_error
         self.retrieval_mode = "hybrid" if ranker else "lexical_only"
+        self.answer_language = "English"
+        self.strict_comparison_coverage = False
+        self.bind_impact_citations = False
         self._active: set[str] = set()
         self._lock = threading.Lock()
 
@@ -639,13 +650,15 @@ class ChatService:
             "provider": self.client.config.provider if self.client else "deepseek",
             "retrieval_mode": self.retrieval_mode,
             "retrieval_error": self.retrieval_error,
-            "case_id": self.data["case_id"], "document_count": len(self.data["children"]) + 2,
+            "case_id": self.data["case_id"], "document_count": len(self.index.documents),
             "storage": "Local files", "api_connected": False,
             "model_processing": "Selected text excerpts and chat history are sent to the configured model endpoint when you send a message.",
         }
 
     def ask(
         self, session_id: str, question: str, mode: str = "auto", document_id: str = "",
+        *, plan: dict | None = None, evidence_turn: dict | None = None,
+        tool_result: dict | None = None,
     ) -> dict:
         if not isinstance(question, str) or not question.strip() or len(question) > 6000:
             raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
@@ -673,7 +686,7 @@ class ChatService:
                 ])
                 history.extend([
                     {"role": "user", "content": saved["question"]},
-                    {"role": "assistant", "content": digest[:3500]},
+                    {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)[:16000] if evidence_turn else digest[:3500]},
                 ])
             previous = session["turns"][-1]["question"] if session["turns"] else ""
             previous_mode = session["turns"][-1].get("mode", "") if session["turns"] else ""
@@ -686,8 +699,7 @@ class ChatService:
             }
             failure: ChatError | None = None
             try:
-                plan = None
-                if mode == "auto" and not document_id:
+                if mode == "auto" and not document_id and plan is None:
                     catalog = {
                         "documents": [{
                             "id": doc["id"], "filename": doc["filename"], "role": doc["role"],
@@ -710,9 +722,29 @@ class ChatService:
                         } for group in saved["answer"].get("change_groups", [])],
                     } for saved in recent_turns]
                     plan = self.client.plan(question.strip(), catalog, recent)
+                if plan is not None:
                     validate_plan(plan, self.data)
                     turn["plan"] = plan
-                context = self.index.context(question.strip(), previous, previous_mode, mode, document_id, plan)
+                if evidence_turn is not None:
+                    if not plan or plan["mode"] != "document_qa" or evidence_turn.get("status") != "complete":
+                        raise ChatError("Only a successful cited answer can supply follow-up evidence.")
+                    context = {
+                        "mode": "document_qa", "case_id": self.data["case_id"],
+                        "changes": [], "documents": [], "required_document_ids": [],
+                        "sources": evidence_turn["sources"], "coverage": evidence_turn.get("coverage", []),
+                        "retrieved_documents": evidence_turn.get("retrieved_documents", []),
+                        "missing_references": self.data["missing_references"],
+                        "retrieval_method": "Retained evidence from the previous verified answer; no live refresh.",
+                    }
+                else:
+                    context = self.index.context(question.strip(), previous, previous_mode, mode, document_id, plan)
+                if tool_result is not None:
+                    if context["mode"] != "conversation" or len(json.dumps(tool_result, ensure_ascii=False)) > 24000:
+                        raise ChatError("The read-only tool result is invalid or exceeds its response limit.")
+                    context["tool_result"] = tool_result
+                context["answer_language"] = self.answer_language
+                context["strict_comparison_coverage"] = self.strict_comparison_coverage
+                context["bind_impact_citations"] = self.bind_impact_citations
                 turn["mode"] = context["mode"]
                 turn["requested_mode"] = mode
                 turn["selected_document_id"] = document_id

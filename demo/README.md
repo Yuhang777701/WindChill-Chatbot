@@ -19,18 +19,48 @@ python .\demo\app.py
 
 Open <http://127.0.0.1:8765>. The server only listens on the local loopback interface. Stop it with Ctrl+C in its terminal. Use `--port 8766` if the default port is occupied.
 
-The model connection uses Python's standard library: no OpenAI SDK, new frontend package or CDN is required. The existing `olefile` dependency is only for the legacy `.doc` file.
+The model connection uses Python's standard library: no OpenAI SDK, new frontend package or CDN is required. `olefile` supports legacy `.doc` files. Playwright is used by browser-backed tests; `--wrs-chat` uses the already signed-in Windchill tab and does not launch a separate Edge window.
+
+## WRS chat (controlled-tool PoC)
+
+The original chat UI routes natural-language questions with a structured model plan. It supports ordinary conversation without Windchill access, WRS metadata, direct-child tree count/list, exact-version document Q&A, parent comparison, downstream impact, and follow-up transformations. Python validates the proposed operation and parameters before dispatch; tool results are returned to the model for natural-language composition.
+
+Compare the latest two distinct **letter revisions** (currently AC → AD), using the latest visible numeric iteration within each selected revision for file retrieval (currently AC.4 → AD.9). A numeric iteration change alone is not a new major revision. Show lifecycle states without silently replacing this rule with a latest-effective or released-only filter.
+
+Downstream scope uses Windchill's **Document Tree / Latest** view, not the generic reference list or a hard-coded relationship inferred from filenames. This implementation reads the authenticated UI's initial direct-child tree, checks row counts and versions, and retrieves each exact file through WRS. It is not a supported reverse-tree WRS API or recursive downstream discovery. See the [verified rules and UI observations](../WINDCHILL-WRS-API.md#18-用户确认的大版本规则与-document-tree-核对).
+
+```powershell
+python .\demo\app.py --wrs-chat --port 8767
+```
+
+Open <http://127.0.0.1:8767>. The header shows whether the signed-in Windchill page's temporary read-only bridge is connected. The status distinguishes an attached page that has not yet passed a WRS check from a bridge that has successfully read WRS. Starting Python does not attach it to an arbitrary browser page; connection is provided through the existing development/browser integration or approved manual browser tooling. No browser extension is required or installed by this project.
+
+The [in-page connector](./wrs_bridge.js) accepts read-only metadata, file and tree jobs from the local server. The bridge requires the exact configured Windchill origin and an in-memory capability token; no passwords or cookies are exported or stored. Keep the connected Windchill tab open while asking live questions. Closing or refreshing that page, or restarting the local server, requires reconnecting it through the approved browser integration. The UI status indicator reports current bridge state; it is not a login button.
+
+Examples: "你好，你能帮我做什么？" does not contact Windchill; "ST1126-2 下游有几个文件？" reads only the tree and counts direct children; "分别是哪几个？" reuses that tree; asking what a specific child says downloads only that child; comparison and impact operations acquire the parent pair only when needed. Explicit freshness requests re-read live metadata/tree rather than silently substituting versions. Files, hashes, object versions and conversations persist in Git-ignored `demo/state/wrs-chat`; citations retain their original snapshot.
+
+The model plan is a JSON-schema-constrained action selection, not native arbitrary function execution. The only operations are defined by the application; there is no model-supplied URL, shell command, or write operation. Tool results include their scope and query time. Document answers still use the existing retrieval and citation checks; metadata/tree facts remain program-computed and are not represented as paragraph citations.
+
+Only the exact SHA-256-verified ST1126-2 AC/AD parent pair reuses the original sample classifier. Its 24 raw differences remain visible: eight administrative, seven editorial, one reference, five requirement, two terminology and one unclassified. Other bytes or major revisions use generic text-change candidates. Dynamic children never receive the old sample's prefilled impact hints; absent referenced instructions remain explicit evidence gaps.
+
+Previous live testing retrieved AC.4, AD.9 and all seven tree children using `azure/gpt-4.1-mini`. That validated the earlier fixed-flow PoC, not this conversational tool router. The new router and natural-language tool-result synthesis are pending the user's web acceptance. The model is currently configured as `azure/gpt-6-luna`; changing the model does not itself guarantee better factual interpretation.
+
+This verifies acquisition, classification, coverage and source navigation, **not factual accuracy of every model sentence**. A generated comparison grouped a factory/CRB exception with a duration exception and overstated what an absent referenced instruction establishes. Process-owner review and the original paragraphs remain necessary; do not interpret an exception reference alone as proof of a particular permitted duration or a confirmed downstream conflict.
+
+The earlier `--browser-files`, `--wrs-bundle` and standalone `--wrs` experiments have been retired. The supported WRS path documented here is the conversational `--wrs-chat` mode above; the separate legacy modes are no longer available.
+
+For server-side authentication questions and verification limits, see the [WRS API reference](../WINDCHILL-WRS-API.md) and the [administrator authentication questions](../WINDCHILL-WRS-SERVER-AUTH-QUESTIONS.zh-CN.md).
 
 ## Seagate GenAI configuration
 
-The project configuration uses Seagate's GenAI Tier1/Tier2 gateway and the documented `azure/gpt-4.1-mini` model. `MODEL_PROVIDER=openai` selects the **OpenAI-compatible protocol**, not the company issuing the token. The explicit `OPENAI_BASE_URL` below sends requests to Seagate, not OpenAI's public endpoint.
+The project configuration uses Seagate's GenAI Tier1/Tier2 gateway and `azure/gpt-6-luna`. On 2026-11-02, this exact model ID was confirmed in the gateway catalog and passed a live strict JSON-schema check using the application's existing transport. Earlier validation results mentioning `azure/gpt-4.1-mini` are historical, not evidence of the new model's analysis quality. `MODEL_PROVIDER=openai` selects the **OpenAI-compatible protocol**, not the company issuing the token. The explicit `OPENAI_BASE_URL` below sends requests to Seagate, not OpenAI's public endpoint.
 
 Create a GenAI Tier1/Tier2 token yourself in [Seagate Copilot Profile](https://copilot.seagate.com/org/settings/profile) under **GenAI Models Tier1/Tier2 > API Management**. Configure [`.env`](./.env):
 
 ```dotenv
 MODEL_PROVIDER=openai
 OPENAI_BASE_URL=https://models.agents.seagate.com/v1
-OPENAI_MODEL=azure/gpt-4.1-mini
+OPENAI_MODEL=azure/gpt-6-luna
 OPENAI_EMBEDDING_MODEL=azure/text-embedding-3-small
 OPENAI_API_KEY=replace_with_your_key
 ```
@@ -39,7 +69,7 @@ OPENAI_API_KEY=replace_with_your_key
 
 See [`.env.example`](./.env.example). **Keep your actual key private. Do not copy it into chat, frontend code, screenshots or a commit.** Follow the current company [authentication guidance](https://devdocs.agents.seagate.com/genai-models/getting-started/authentication/) and approved application uses. Run live checks only with authorization; the token stays server-side and never enters model prompts. Automated unit tests use synthetic tokens with mocked model transport.
 
-The first application startup with `OPENAI_EMBEDDING_MODEL` enabled sends the extracted paragraphs from all nine supplied documents to the configured embeddings endpoint. This builds a local binary vector cache under `demo/state/embeddings`; the cache contains vectors and identifiers, not paragraph text. Each question also sends its retrieval query to that endpoint. If company policy or model access does not permit embeddings, set `OPENAI_EMBEDDING_MODEL=` to disable them; the interface reports that it is using lexical-only retrieval instead. Restart the server after changing `.env`. Environment variables take precedence over `.env`; remove old provider/base URL overrides before starting. Remote endpoints must use HTTPS and TLS certificate verification stays enabled. Redirects are rejected.
+The first application startup with `OPENAI_EMBEDDING_MODEL` enabled sends the extracted paragraphs from all nine supplied documents to the configured embeddings endpoint. This builds a local binary vector cache under `demo/state/embeddings`; the cache contains vectors and identifiers, not paragraph text. Each question also sends its retrieval query to that endpoint. If company policy or model access does not permit embeddings, set `OPENAI_EMBEDDING_MODEL=` to disable them; the interface reports that it is using lexical-only retrieval instead. Restart the server after changing `.env` in local-file mode. WRS chat constructs its analysis service per question and reads the model configuration then, so its next analysis uses the new setting without restarting the browser connection. Environment variables take precedence over `.env`; remove old provider/base URL overrides before starting. Remote endpoints must use HTTPS and TLS certificate verification stays enabled. Redirects are rejected.
 
 Requests follow the [Chat Completions contract](https://devdocs.agents.seagate.com/genai-models/api/chat-completions/): `/v1/chat/completions`, bearer authentication, `max_completion_tokens` and strict JSON-schema output. Python also validates response shape, source IDs, requested document coverage, and parent/child citation linkage before saving a successful turn. Errors never trigger an automatic switch to another endpoint or a canned success answer.
 

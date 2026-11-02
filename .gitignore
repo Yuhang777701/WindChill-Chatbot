@@ -21,6 +21,7 @@ venv/
 /demo/state/
 /demo/web/report.json
 /demo/web/data.js
+*.wrs.json
 
 # Business inputs and reference attachments are provided separately
 /parent_document/

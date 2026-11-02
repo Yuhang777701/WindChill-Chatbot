@@ -71,7 +71,22 @@ def categorize(old: str, new: str, offset: int) -> tuple[str, str, str]:
     return "unclassified", "Other text change: manual classification", "May include shape text or extraction differences; not automatically a requirement change."
 
 
-def compare(old: dict, new: dict) -> list[dict]:
+VERIFIED_PARENT_HASHES = (
+    "7a012bd5989d6f5d92310cc402eeb61029dfa175c044c6149675d119aede9651",
+    "1a4a426e372a0fda08ce7c74d16ff433593bd3b71e6c1485d1e6bd18a6e68c7a",
+)
+
+
+def verified_parent_sample(old: dict, new: dict) -> bool:
+    return all(
+        source.get("number") == "ST1126-2"
+        and source.get("revision") == revision
+        and source.get("sha256") == digest
+        for source, revision, digest in zip((old, new), ("AC", "AD"), VERIFIED_PARENT_HASHES)
+    )
+
+
+def compare(old: dict, new: dict, *, generic: bool = False) -> list[dict]:
     before, after = old["blocks"], new["blocks"]
     changes = []
     matcher = difflib.SequenceMatcher(
@@ -82,7 +97,13 @@ def compare(old: dict, new: dict) -> list[dict]:
             continue
         old_text = "\n".join(b["text"] for b in before[i:j])
         new_text = "\n".join(b["text"] for b in after[k:l])
-        category, title, action = categorize(old_text, new_text, i)
+        if generic:
+            editorial = re.sub(r"\W", "", old_text).lower() == re.sub(r"\W", "", new_text).lower()
+            category = "editorial" if editorial else "content"
+            title = "Formatting / punctuation change" if editorial else "Extracted text change"
+            action = "Verify the original text and business significance; no case-specific requirement classification was applied."
+        else:
+            category, title, action = categorize(old_text, new_text, i)
         changes.append({
             "id": f"CHG-{len(changes) + 1:02d}", "operation": tag,
             "category": category, "title": title, "action": action,
@@ -95,6 +116,8 @@ def compare(old: dict, new: dict) -> list[dict]:
 
 def query_for(change: dict) -> list[str]:
     text = change["new_text"] + " " + change["old_text"]
+    if change["category"] == "content":
+        return tokens(text)
     if change["category"] == "requirement":
         extra = "temporary effectivity duration calendar maximum default deviation"
         if "CRB" in text:
@@ -177,13 +200,17 @@ def build(root: Path, demo_dir: Path) -> dict[str, Any]:
         extract(root / "child_document" / name, "child")
         for name in scenario["children"]
     ]
-    changes = compare(old, new)
+    for doc in [old, new, *children]:
+        if doc["filename"] in scenario.get("wrs_sources", {}):
+            doc["provenance"] = scenario["wrs_sources"][doc["filename"]]
+    generic = scenario.get("analysis_profile") == "generic"
+    changes = compare(old, new, generic=generic)
     corpus = [block for doc in children for block in doc["blocks"]]
     pairs = []
     for change in changes:
         for child in children:
             candidates = rank_evidence(query_for(change), child, corpus)
-            searchable = change["category"] in {"requirement", "reference", "terminology"}
+            searchable = change["category"] in {"requirement", "reference", "terminology", "content"}
             pairs.append({
                 "id": f"{change['id']}::{child['id']}",
                 "change_id": change["id"], "document_id": child["id"],
@@ -205,5 +232,5 @@ def build(root: Path, demo_dir: Path) -> dict[str, Any]:
         "method": "Local paragraph diff and lexical evidence retrieval. Chat adds model-assisted interpretation; citations and coverage remain explicit.",
         "parents": {"old": old, "new": new}, "children": children,
         "changes": changes, "pairs": pairs, "missing_references": missing,
-        "insights": make_insights(changes, children),
+        "insights": [] if generic or scenario.get("analysis_profile") == "verified_st1126_ac_ad" else make_insights(changes, children),
     }
