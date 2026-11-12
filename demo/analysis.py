@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from documents import extract
+from content import extract_document
+from storage import DocumentStore
 
 STOP = set(
     "the and for are this that with from will shall have has was were been "
@@ -89,10 +91,25 @@ def verified_parent_sample(old: dict, new: dict) -> bool:
 def compare(old: dict, new: dict, *, generic: bool = False) -> list[dict]:
     before, after = old["blocks"], new["blocks"]
     changes = []
-    matcher = difflib.SequenceMatcher(
-        None, [b["text"] for b in before], [b["text"] for b in after], autojunk=False
-    )
-    for tag, i, j, k, l in matcher.get_opcodes():
+    if old.get("format") == new.get("format") == ".xlsx":
+        def row_key(block: dict) -> tuple[str, int]:
+            location = block["location_metadata"]
+            return location["sheet"], location["row"]
+
+        old_rows = {row_key(block): index for index, block in enumerate(before)}
+        new_rows = {row_key(block): index for index, block in enumerate(after)}
+        opcodes = []
+        for key in dict.fromkeys([*old_rows, *new_rows]):
+            i, k = old_rows.get(key), new_rows.get(key)
+            if i is not None and k is not None and before[i]["text"] == after[k]["text"]:
+                continue
+            tag = "insert" if i is None else "delete" if k is None else "replace"
+            opcodes.append((tag, i or 0, i + 1 if i is not None else 0, k or 0, k + 1 if k is not None else 0))
+    else:
+        opcodes = difflib.SequenceMatcher(
+            None, [b["text"] for b in before], [b["text"] for b in after], autojunk=False
+        ).get_opcodes()
+    for tag, i, j, k, l in opcodes:
         if tag == "equal":
             continue
         old_text = "\n".join(b["text"] for b in before[i:j])
@@ -192,11 +209,16 @@ def make_insights(changes: list[dict], children: list[dict]) -> list[dict]:
     return insights
 
 
-def build(root: Path, demo_dir: Path, *, extracted: dict[str, dict] | None = None) -> dict[str, Any]:
+def build(
+    root: Path, demo_dir: Path, *, extracted: dict[str, dict] | None = None,
+    document_store: DocumentStore | None = None,
+) -> dict[str, Any]:
     scenario = json.loads((demo_dir / "scenario.json").read_text(encoding="utf-8"))
     def document(folder: str, name: str, role: str) -> dict:
         if extracted is not None and name in extracted:
             return extracted[name]
+        if document_store is not None:
+            return extract_document(root / folder / name, role, document_store)
         return extract(root / folder / name, role)
 
     old = document("parent_document", scenario["parent_old"], "parent_old")

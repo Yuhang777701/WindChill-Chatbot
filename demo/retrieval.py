@@ -10,6 +10,7 @@ from typing import Any
 
 from analysis import tokens
 from llm import ChatError, ModelClient
+from storage import VectorKey, VectorStore, source_identity
 
 
 MAGIC = b"WCRAG1\n"
@@ -40,7 +41,9 @@ def change_query(data: dict, change: dict) -> str:
 
 
 class HybridEvidenceIndex:
-    def __init__(self, data: dict, client: ModelClient, cache_dir: Path):
+    def __init__(
+        self, data: dict, client: ModelClient, cache_dir: Path, *, vector_store: VectorStore | None = None,
+    ):
         if client.config.provider != "openai" or not client.config.embedding_model:
             raise ChatError("Configure an approved OpenAI-compatible embedding model to enable hybrid retrieval.")
         self.data = data
@@ -68,6 +71,11 @@ class HybridEvidenceIndex:
         }
         self.dimensions = client.config.embedding_dimensions
         identity = f"{client.config.base_url}|{client.config.embedding_model}|{self.dimensions}"
+        self.vector_store = vector_store
+        self.storage_keys = [
+            VectorKey(source_identity(self.documents[document_id]), identity, self.dimensions, block["id"], text_hash)
+            for (document_id, block), text_hash in zip(self.blocks, self.hashes)
+        ] if vector_store is not None else []
         model_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
         self.cache_path = cache_dir / f"{data['case_id']}-{model_key}.bin"
         self.vector_bytes = self._load_or_build_cache()
@@ -109,20 +117,34 @@ class HybridEvidenceIndex:
             if header == self._header():
                 if len(vectors) != expected_size or checksum != hashlib.sha256(vectors).hexdigest():
                     raise ChatError("The local embedding cache checksum failed. Remove that cache file and restart.")
+                if self.vector_store:
+                    stored = self.vector_store.get_vectors(self.storage_keys)
+                    self.vector_store.put_vectors({
+                        key: list(vector) for key, vector in zip(
+                            self.storage_keys, struct.iter_unpack(f"<{self.dimensions}f", vectors),
+                        ) if key not in stored
+                    })
                 return vectors
         return self._build_cache()
 
     def _build_cache(self) -> bytes:
-        vectors = bytearray()
-        texts = [block["text"] for _, block in self.blocks]
-        for offset in range(0, len(texts), BATCH_SIZE):
-            batch = self.client.embed(texts[offset:offset + BATCH_SIZE])
-            if len(batch) != len(texts[offset:offset + BATCH_SIZE]):
+        cached = self.vector_store.get_vectors(self.storage_keys) if self.vector_store else {}
+        stored = {position: cached[key] for position, key in enumerate(self.storage_keys) if key in cached}
+        missing = [position for position in range(len(self.blocks)) if position not in stored]
+        fresh = {}
+        for offset in range(0, len(missing), BATCH_SIZE):
+            positions = missing[offset:offset + BATCH_SIZE]
+            batch = self.client.embed([self.blocks[position][1]["text"] for position in positions])
+            if len(batch) != len(positions):
                 raise ChatError("The embedding provider returned an incomplete batch.")
-            for vector in batch:
+            for position, vector in zip(positions, batch):
                 if len(vector) != self.dimensions:
                     raise ChatError("The embedding provider returned an unexpected vector dimension.")
-                vectors.extend(struct.pack(f"<{self.dimensions}f", *vector))
+                fresh[position] = vector
+        if self.vector_store:
+            self.vector_store.put_vectors({self.storage_keys[position]: vector for position, vector in fresh.items()})
+        stored.update(fresh)
+        vectors = b"".join(struct.pack(f"<{self.dimensions}f", *stored[position]) for position in range(len(self.blocks)))
         metadata = {**self._header(), "vector_sha256": hashlib.sha256(vectors).hexdigest()}
         header = json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         payload = MAGIC + struct.pack(">I", len(header)) + header + vectors

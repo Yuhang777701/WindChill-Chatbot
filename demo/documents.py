@@ -187,12 +187,15 @@ class Extractor(Protocol):
     signature: bytes
     package_member: str
     media_type: str
+    @property
+    def cache_identity(self) -> str: ...
 
     def extract(self, path: Path) -> tuple[list[dict], list[str], dict[str, int]]: ...
 
 
 class DocxExtractor:
     version = "docx-1"
+    cache_identity = version
     signature = b"PK"
     package_member = "word/document.xml"
     media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -203,6 +206,7 @@ class DocxExtractor:
 
 class DocExtractor:
     version = "doc-1"
+    cache_identity = version
     signature = bytes.fromhex("d0cf11e0a1b11ae1")
     package_member = ""
     media_type = "application/msword"

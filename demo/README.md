@@ -26,8 +26,8 @@ Request wording, without asserting a 365-day clause. **All 261 tests passed**
 after this change. Production extraction never uses historical test fallbacks;
 the original local-file startup still needs its exact scenario files.
 
-Phases 1-2 are implemented: the full suite passes **280 tests**. Phases 3-4
-continue below this checkpoint; Phase 5 RAG/retrieval remains out of scope.
+Phases 1-3 are implemented: the full suite passes **288 tests**. Phase 4
+continues below this checkpoint; Phase 5 RAG/retrieval remains out of scope.
 Historical acceptance results below are not claims of current business accuracy.
 
 ### Unified content acquisition and continuity
@@ -474,7 +474,9 @@ The uploaded answer references informed the section structure, but their unrelat
 
 ## Storage: no PostgreSQL required now
 
-For this single-user, nine-file prototype, folders and JSON are sufficient:
+SQLite now persists extracted documents and per-block vectors behind injectable
+[storage interfaces](./storage.py). Folders still retain originals and JSON still
+retains conversations/snapshots; no additional database service is required:
 
 | Data | Location |
 |---|---|
@@ -482,11 +484,24 @@ For this single-user, nine-file prototype, folders and JSON are sufficient:
 | Scope and explicit file versions | [scenario.json](./scenario.json) |
 | Extracted paragraphs, hashes, diffs and retrieval coverage | Generated `web/report.json` and `web/data.js` |
 | Embedding vectors | Private local binary cache at `state/embeddings/`; rebuilt if the case or model changes |
+| Reusable local extracted documents and per-block vectors | `state/content.sqlite3`; exact source/version, parser and endpoint/model/text identities |
+| Reusable WRS extracted blocks | Additional tables in `state/wrs-chat/library/library.sqlite3`, shared by acquisition and preview |
 | Conversations, evidence snapshots, generated answers and failures | Private `state/sessions/*.json` |
 | Legacy human review decisions | Existing browser local storage is preserved; no current editing/import/export UI |
 | Model credentials | Server-only `.env` or process environment |
 
 Generated files and credentials are ignored by [`.gitignore`](./.gitignore). They are not served as public static paths. The browser obtains authorized local API data from the Python server; there is no file upload to an arbitrary host. This prototype has no multi-user authentication, so do not expose it on a shared network.
+
+Repeated questions/new cases reuse exact saved originals and extracted blocks.
+When hybrid retrieval is enabled, new document combinations reuse stored float32
+vectors and embed only missing blocks; existing binary caches migrate without
+re-embedding or ranking changes. Query embeddings remain query-specific.
+Changed versions, bytes, parser settings, models or block text cannot alias old
+data. Library deletion invalidates associated stored blocks/vectors without
+deleting historical citation snapshots. Corrupt stored evidence fails explicitly.
+The existing WRS startup remains lexical-only (`semantic=False`); this phase does
+not enable a new retrieval mode. All 288 tests pass, including reuse/invalidation
+and identical pre/post-migration rankings.
 
 Consider PostgreSQL later for multiple users, concurrent edits, production permissions, incremental Windchill synchronization, structured reporting and audit requirements. `pgvector` is optional and only needed if PostgreSQL is chosen for vector retrieval. It is not required merely because the application is a chatbot.
 

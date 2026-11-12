@@ -74,6 +74,7 @@ class CachedClient(WrsClient):
         self.directory = directory
         self.known = known if known is not None else []
         self.library = library
+        self.document_store = library.content_store if library else None
         self.reuse_library = reuse_library
         self.acquisitions: list[dict] = []
 

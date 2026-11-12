@@ -14,6 +14,10 @@ class XlsxExtractor:
     package_member = "xl/workbook.xml"
     media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
+    @property
+    def cache_identity(self) -> str:
+        return f"{self.version}:{POLICY.xlsx_header_rows}:{POLICY.max_sheet_rows}:{POLICY.max_sheet_columns}"
+
     def extract(self, path: Path) -> tuple[list[dict], list[str], dict[str, int]]:
         from openpyxl import load_workbook
         from openpyxl.utils import get_column_letter
@@ -103,6 +107,10 @@ class PdfExtractor:
     signature = b"%PDF-"
     package_member = ""
     media_type = "application/pdf"
+
+    @property
+    def cache_identity(self) -> str:
+        return f"{self.version}:{POLICY.max_pdf_pages}"
 
     def extract(self, path: Path) -> tuple[list[dict], list[str], dict[str, int]]:
         from pypdf import PdfReader

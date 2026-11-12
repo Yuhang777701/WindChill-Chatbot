@@ -1,8 +1,8 @@
 # Windchill chatbot architecture
 
-Last updated: 2026-11-12, Phase 2. This document describes the **current
+Last updated: 2026-11-12, Phase 3. This document describes the **current
 implementation**, not the proposed system. The migration design is in
-[PHASE0_REVIEW.md](./PHASE0_REVIEW.md). Phases 3-4 are not yet implemented.
+[PHASE0_REVIEW.md](./PHASE0_REVIEW.md). Phase 4 is not yet implemented.
 
 ## Entry points and modules
 
@@ -13,6 +13,7 @@ implementation**, not the proposed system. The migration design is in
 | `demo/formats.py` | XLSX sheet/row evidence with header context, and PDF page/paragraph text extraction. |
 | `demo/content.py`, `demo/content_config.py` | Shared per-document acquisition and explicit extraction failures; configurable content scope and limits. |
 | `demo/evidence.py` | Origin-scoped program-verified metadata, relations and content retained independently of bounded model history. |
+| `demo/storage.py` | Injectable document/vector store interfaces and SQLite implementations with source/model/text identities and checksummed JSON/BLOB payloads. |
 | `demo/analysis.py` | Local scenario loading, deterministic paragraph diff, verified-sample classification, generic change candidates and lexical review ledger. |
 | `demo/chat.py` | Evidence selection, query context, source/citation/coverage validation, one bounded answer correction and JSON conversation storage. |
 | `demo/retrieval.py` | Binary embedding cache, lexical/semantic reciprocal-rank fusion, query embeddings and per-change child candidates. |
@@ -98,7 +99,7 @@ question + retained selections/tree + bounded recent history
 | Original scenario inputs | Private root-level parent/child folders. |
 | Local report and browser case data | Generated, Git-ignored `demo/web/report.json` and `data.js`. |
 | Local conversation turns | Git-ignored `demo/state/sessions/*.json`. |
-| Embeddings | Case/model-specific binary cache in `demo/state/embeddings`. |
+| Embeddings | Existing binary caches plus per-document/block SQLite vectors in `demo/state/content.sqlite3`. |
 | WRS conversations and analysis sessions | Git-ignored `demo/state/wrs-chat` JSON files. |
 | WRS original-file catalog | SQLite `library/library.sqlite3`, scoped by origin; SQL is inside `DocumentLibrary`. |
 | WRS immutable originals | `library/files/<sha256>.<suffix>` with exact provenance. |
@@ -110,10 +111,11 @@ and writes an origin/object tombstone that prevents old caches from resurrecting
 it. Historical answers keep their source snapshots. Library membership is not
 proof of a Windchill relationship or a current live permission check.
 
-There is **no generic extracted-document store or vector-store interface**.
-Saved originals avoid many repeated downloads, but preparing new cases and
-previews can re-extract text; embeddings are scoped to a complete case rather
-than individually reusable document blocks.
+`DocumentStore` and `VectorStore` now isolate extracted evidence and vectors from
+callers. Local builds use `state/content.sqlite3`; WRS acquisition/previews use
+additional tables in the existing library SQLite database. Original files,
+catalog metadata, tombstones and historical JSON snapshots retain their existing
+contracts. No PostgreSQL dependency or server is required.
 
 Continuity currently relies on root/tree/selection context, server-owned relation
 groups, task records, pinned snapshots and bounded successful-answer history.
@@ -255,3 +257,33 @@ Real supplied Word extraction and a real supplied PDF pass. No real XLSX or
 copies of D2000050524 A.5, D2000050811 A.4 and D0000463883 B.9 are available
 locally; their live extraction, generated summaries and business acceptance
 remain unverified. Synthetic coverage is not claimed as that real-data gate.
+
+## Phase 3: persistent ingestion
+
+The shared extractor consults `DocumentStore` using origin, document number,
+exact version, source SHA-256 and extractor/configuration identity. It reuses
+stored blocks across cases, previews and restarts, while keeping the current
+role and acquisition provenance. Changed bytes/version or parser settings do
+not alias prior representations. Original-file hashes and actual format/size
+validation still occur; cached text is never substituted for an invalid original.
+
+`HybridEvidenceIndex` accepts a `VectorStore` without changing ranking. Its
+existing binary cache remains readable and migrates verified float32 vectors
+without re-embedding. New case combinations load individual stored vectors and
+embed only missing blocks. Keys include source identity, endpoint/model,
+dimensions, block ID and text hash. No headers, chunking, thresholds, fusion,
+tie-breaks or query-embedding behavior changed. WRS startup's existing
+`semantic=False` remains unchanged; persistence does not silently enable RAG.
+
+The implementation stores extracted JSON and float32 embedding BLOBs with
+checksums. Corruption fails explicitly rather than triggering silent replacement.
+Library deletion invalidates that version's extracted blocks/vectors before
+removing its entry; other versions and historical snapshots survive. Existing
+download-cache tombstones continue preventing resurrection.
+
+Interfaces are injectable at acquisition/build, library and retrieval boundaries,
+so a future PostgreSQL/pgvector implementation can replace the storage backend
+without changing business callers. SQL remains inside store implementations.
+Full suite: **288 tests pass**, including restart/case-combination reuse,
+zero repeat source downloads/extractions/document embeddings, identity
+invalidation, deletion, corruption and byte-identical/rank-identical migration.

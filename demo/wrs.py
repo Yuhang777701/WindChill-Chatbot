@@ -20,6 +20,7 @@ from content import ContentAcquisition
 from content_config import POLICY
 from documents import detect_format
 from llm import ChatError
+from storage import DocumentStore
 
 MAX_FILE_BYTES = max(POLICY.format_bytes.values())
 COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
@@ -223,6 +224,7 @@ class WrsClient:
     def __init__(
         self, base: str, request: Callable[[str, bool], dict], *,
         api_root: str | None = None, structure_root: str | None = None,
+        document_store: DocumentStore | None = None,
     ):
         parsed = urlsplit(base)
         if (
@@ -246,6 +248,7 @@ class WrsClient:
             ):
                 raise ChatError("Use an explicit DocMgmt or Structure API root on the configured HTTPS Windchill origin.", 400)
         self.request = request
+        self.document_store = document_store
 
     def json(self, url: str) -> dict:
         if urlsplit(url).netloc != urlsplit(self.base).netloc or not url.startswith(self.api + "/"):

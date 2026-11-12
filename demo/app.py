@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from analysis import build
 from chat import ChatService
 from documents import EXTRACTORS
+from storage import SQLiteStore, VectorStore
 from llm import ChatError, ModelClient, ModelConfig
 from oauth_probe import BASE, MAX_CALLBACK_BYTES, Config, ProbeError, parse_callback
 from retrieval import HybridEvidenceIndex
@@ -23,7 +24,7 @@ ROOT = DEMO.parent
 
 
 def generate() -> dict:
-    data = build(ROOT, DEMO)
+    data = build(ROOT, DEMO, document_store=SQLiteStore(DEMO / "state" / "content.sqlite3"))
     web = DEMO / "web"
     web.mkdir(exist_ok=True)
     payload = json.dumps(data, ensure_ascii=False, indent=2)
@@ -349,7 +350,7 @@ class LocalHandler(SimpleHTTPRequestHandler):
             self.json_response({"error": "Could not delete the local item. Check storage permissions."}, 500)
 
 
-def create_service(data: dict, *, semantic: bool = True) -> ChatService:
+def create_service(data: dict, *, semantic: bool = True, vector_store: VectorStore | None = None) -> ChatService:
     config_error = ""
     client = None
     ranker = None
@@ -361,7 +362,10 @@ def create_service(data: dict, *, semantic: bool = True) -> ChatService:
         print(f"Model unavailable: {config_error}", flush=True)
     if semantic and client and client.config.embedding_model:
         try:
-            ranker = HybridEvidenceIndex(data, client, DEMO / "state" / "embeddings")
+            ranker = HybridEvidenceIndex(
+                data, client, DEMO / "state" / "embeddings",
+                vector_store=vector_store if vector_store is not None else SQLiteStore(DEMO / "state" / "content.sqlite3"),
+            )
             ranker.refresh_review_pairs()
             print("Hybrid semantic index ready.", flush=True)
         except ChatError as error:

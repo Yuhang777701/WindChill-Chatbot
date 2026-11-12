@@ -11,19 +11,22 @@ import threading
 from xml.etree import ElementTree as ET
 import zipfile
 
-from documents import EXTRACTORS, detect_format, extract
+from content import extract_document
+from documents import EXTRACTORS, detect_format
 from llm import ChatError
+from storage import DocumentStore, SQLiteStore
 from wrs import MAX_FILE_BYTES, latest_major_versions
 
 
 class DocumentLibrary:
     """Local immutable file versions shared by all WRS conversations."""
 
-    def __init__(self, directory: Path, origin: str):
+    def __init__(self, directory: Path, origin: str, *, content_store: DocumentStore | None = None):
         self.directory = directory
         self.origin = origin
         self.lock = threading.RLock()
         (directory / "files").mkdir(parents=True, exist_ok=True)
+        self.content_store = content_store if content_store is not None else SQLiteStore(directory / "library.sqlite3")
         with self.database() as db:
             db.execute("""
                 CREATE TABLE IF NOT EXISTS documents (
@@ -105,6 +108,7 @@ class DocumentLibrary:
         with self.database() as db:
             record = self.get(identity)
             source = record["provenance"]
+            self.content_store.invalidate(self.origin, source["number"], source["version"])
             db.execute("INSERT OR IGNORE INTO deleted_objects VALUES (?, ?)",
                        (self.origin, record["document"]["ID"]))
             db.execute("DELETE FROM documents WHERE id = ? AND origin = ?", (identity, self.origin))
@@ -161,7 +165,7 @@ class DocumentLibrary:
     def preview(self, identity: str) -> dict:
         record, path = self.file(identity)
         try:
-            doc = extract(path, "library")
+            doc = extract_document(path, "library", self.content_store, record["provenance"])
         except (ValueError, ET.ParseError, struct.error, zipfile.BadZipFile) as error:
             raise ChatError(f"The saved content could not be previewed: {error}", 422) from error
         doc.update(id=identity, filename=record["filename"], provenance=record["provenance"])
