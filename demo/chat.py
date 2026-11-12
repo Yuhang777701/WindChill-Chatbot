@@ -714,6 +714,7 @@ class ChatService:
         self, session_id: str, question: str, mode: str = "auto", document_id: str = "",
         *, plan: dict | None = None, evidence_turn: dict | None = None,
         tool_result: dict | None = None, execution_evidence: dict | None = None,
+        verified_evidence: dict | None = None,
     ) -> dict:
         if not isinstance(question, str) or not question.strip() or len(question) > 6000:
             raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
@@ -793,6 +794,8 @@ class ChatService:
                     }
                 else:
                     context = self.index.context(question.strip(), previous, previous_mode, mode, document_id, plan)
+                if verified_evidence is not None:
+                    context["verified_evidence"] = verified_evidence
                 if tool_result is not None:
                     if context["mode"] != "conversation" or len(json.dumps(tool_result, ensure_ascii=False)) > 24000:
                         raise ChatError("The read-only tool result is invalid or exceeds its response limit.")

@@ -7,7 +7,10 @@ import re
 import struct
 import zipfile
 from pathlib import Path
+from typing import Protocol
 from xml.etree import ElementTree as ET
+
+from content_config import POLICY
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -177,14 +180,39 @@ def extract_doc(path: Path) -> tuple[list[dict[str, str]], list[str], dict[str, 
     return blocks, warnings, {"media": -1, "tables": -1}
 
 
+class Extractor(Protocol):
+    version: str
+
+    def extract(self, path: Path) -> tuple[list[dict], list[str], dict[str, int]]: ...
+
+
+class DocxExtractor:
+    version = "docx-1"
+
+    def extract(self, path: Path) -> tuple[list[dict], list[str], dict[str, int]]:
+        return extract_docx(path)
+
+
+class DocExtractor:
+    version = "doc-1"
+
+    def extract(self, path: Path) -> tuple[list[dict], list[str], dict[str, int]]:
+        return extract_doc(path)
+
+
+EXTRACTORS: dict[str, Extractor] = {".docx": DocxExtractor(), ".doc": DocExtractor()}
+
+
 def extract(path: Path, role: str) -> dict:
     source = path.read_bytes()
-    if path.suffix.lower() == ".docx":
-        blocks, warnings, stats = extract_docx(path)
-    elif path.suffix.lower() == ".doc":
-        blocks, warnings, stats = extract_doc(path)
-    else:
-        raise ValueError(f"Unsupported document format: {path.name}")
+    extension = path.suffix.lower()
+    extractor = EXTRACTORS.get(extension)
+    if extractor is None:
+        raise ValueError(f"Unsupported document format {extension or '(none)'}: {path.name}")
+    limit = POLICY.format_bytes[extension]
+    if len(source) > limit:
+        raise ValueError(f"{path.name}: {extension} content exceeds the configured {limit}-byte limit.")
+    blocks, warnings, stats = extractor.extract(path)
     if not blocks:
         raise ValueError(f"No text extracted from {path.name}")
     return {

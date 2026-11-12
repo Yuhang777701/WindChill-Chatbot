@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from chat import ChatService, SessionStore, now, response_language, validate_shape
+from content import ContentAcquisition
+from evidence import VerifiedEvidence
 from llm import ChatError, ModelClient, WRS_PLAN_SCHEMA
 from library import DocumentLibrary
 from wrs import RELATION_ENDPOINTS, WrsClient, latest_major_pair, latest_major_versions, prepare_case, prepare_documents
@@ -369,6 +371,7 @@ class WrsConversation:
                 else context.get("active_selections") or [{"number": context.get("number", NUMBER), "version": ""}]
             )
         result = []
+        ContentAcquisition.check_count(len(requested))
         for selection in requested:
             number, version = selection["number"].upper(), selection["version"]
             if plan["mode"] == "impact_analysis":
@@ -478,6 +481,7 @@ class WrsConversation:
         result = service.ask(
             session["id"], question, plan=inner, evidence_turn=previous, tool_result=tool_result,
             execution_evidence=execution,
+            verified_evidence=VerifiedEvidence(session, self.base).context(),
         )
         turn = result["turns"][-1]
         if data["case_id"] != CASE_ID:
@@ -620,6 +624,7 @@ class WrsConversation:
         requested = plan["selections"] or (
             context.get("active_selections", []) if mode == "document_qa" else []
         ) or [{"number": context.get("number", NUMBER), "version": ""}]
+        ContentAcquisition.check_count(len(requested))
         records = []
         if mode == "change_summary" and len(requested) == 1 and not requested[0]["version"]:
             number = requested[0]["number"].upper()
@@ -882,6 +887,10 @@ class WrsConversation:
         self._active_read_task = None
         self.stage = "Question understanding and routing"
         try:
+            verified = VerifiedEvidence(session, self.base)
+            if not verified.records:
+                for previous in session["turns"]:
+                    verified.retain(previous)
             planner = self.service_factory(empty_case())
             if not planner.client:
                 raise ChatError(planner.config_error or "The model is not configured; the question cannot be routed.", 503)
@@ -896,6 +905,7 @@ class WrsConversation:
                            {**group, "targets": group["targets"][:12], "selectable": group["count"] <= 12}
                            for group in groups.values()
                        ],
+                       "verified_evidence": verified.context(),
                        "read_task": ({
                            **task_summary(session["read_task"]),
                            "step_definitions": [step["definition"] for step in session["read_task"]["steps"]],
@@ -955,6 +965,7 @@ class WrsConversation:
             turn = (self._read_task(session, question, plan, planner.client, catalog, history, groups)
                     if plan["mode"] == "tool_task" else self._answer(session, question, plan, context))
             turn["wrs_plan"] = plan
+            verified.retain(turn)
             if plan["mode"] not in {"conversation", "clarification", "follow_up"}:
                 session["wrs_context"] = context
             turn["duration_ms"] = round((time.monotonic() - started) * 1000)

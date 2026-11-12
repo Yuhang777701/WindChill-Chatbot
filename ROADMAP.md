@@ -184,7 +184,7 @@ Also record runtime and token usage on large documents.
 | Phase | Status | Branch / tag | Notes |
 |---|---|---|---|
 | 0 Extensibility review | Complete; test gate unblocked | `feature/phase0-extensibility-review` | Design written first. Initial full suite blocked by missing N/AY originals. User-authorized historical block snapshots now preserve every existing assertion; all 261 tests pass. See fixture resolution below. |
-| 1 Core refactor | Not started | | Phase 0 test gate now passes. |
+| 1 Core refactor | Complete | `feature/phase1-refactor` | Shared acquisition and DOC/DOCX extractor interface; configurable content scope; explicit multi-file content routing; origin-scoped verified evidence on planner, conversation and follow-up paths. Full suite: 269 tests passed. Word blocks, citation anchors and retrieval ranking unchanged. |
 | 2 Multi-format extraction | Not started | | |
 | 3 Persistent local store | Not started | | |
 | 4 Evaluation harness | Not started | | No baseline report or metrics generated. |

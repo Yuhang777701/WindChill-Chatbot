@@ -17,9 +17,11 @@ from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree as ET
 
 from analysis import build, verified_parent_sample
+from content import ContentAcquisition
+from content_config import POLICY
 from llm import ChatError
 
-MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_FILE_BYTES = max(POLICY.format_bytes.values())
 COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 DOCUMENT_ID = re.compile(r"OR:wt\.doc\.WTDocument:\d+")
 VERSION_ID = re.compile(r"VR:wt\.doc\.WTDocument:\d+")
@@ -101,8 +103,8 @@ def validate_request(payload: dict) -> dict:
     if old == new:
         raise ChatError("Select two different exact parent versions.", 400)
     children = payload.get("children", [])
-    if not isinstance(children, list) or len(children) > 10:
-        raise ChatError("Supply at most ten downstream documents.", 400)
+    if not isinstance(children, list) or len(children) > POLICY.max_children:
+        raise ChatError(f"Supply at most {POLICY.max_children} downstream documents.", 400)
     selected = {(number, old), (number, new)}
     cleaned = []
     for child in children:
@@ -450,22 +452,18 @@ def prepare_documents(
     client: WrsClient, directory: Path, selections: list[dict], parent_number: str,
     progress: Callable[[str], None], tree: dict | None = None,
 ) -> dict:
-    from documents import extract
-
-    if not 1 <= len(selections) <= 12:
-        raise ChatError("Select between one and twelve exact document versions.", 422)
+    ContentAcquisition.check_count(len(selections))
     root = directory / uuid.uuid4().hex
     root.mkdir(parents=True)
     try:
         docs = []
+        acquisition = ContentAcquisition(client)
         for selection in selections:
             document = client.resolve(selection["number"], selection["version"])
             if any(doc["provenance"]["object_id"] == document["ID"] for doc in docs):
                 raise ChatError("A source object was selected twice.", 422)
             progress(f"Retrieving and parsing {document['Number']} {document['Version']}…")
-            name, provenance = client.download(document, root)
-            doc = extract(root / name, "parent_new" if document["Number"] == parent_number else "child")
-            doc["provenance"] = provenance
+            doc = acquisition.acquire(document, root, "parent_new" if document["Number"] == parent_number else "child")
             docs.append(doc)
         scenario = {
             "title": "WRS document questions", "analysis_profile": "document_qa",
@@ -511,6 +509,8 @@ def prepare_case(
             *request["children"],
         ]
         identities: set[str] = set()
+        acquisition = ContentAcquisition(client)
+        extracted = {}
         for index, selection in enumerate(selections):
             progress(f"Fetching {index + 1}/{len(selections)}: {selection['number']} {selection['version']}")
             document = client.resolve(selection["number"], selection["version"])
@@ -518,7 +518,9 @@ def prepare_case(
                 raise ChatError("One Windchill object was selected more than once.", 422)
             identities.add(document["ID"])
             folder = root / ("parent_document" if index < 2 else "child_document")
-            name, provenance = client.download(document, folder)
+            doc = acquisition.acquire(document, folder, ("parent_old" if index == 0 else "parent_new") if index < 2 else "child")
+            name, provenance = doc["filename"], doc["provenance"]
+            extracted[name] = doc
             names.append(name)
             sources[name] = provenance
         scenario = {
@@ -550,9 +552,9 @@ def prepare_case(
             scenario["document_tree"] = tree
         (root / "scenario.json").write_text(json.dumps(scenario, ensure_ascii=False, indent=2), encoding="utf-8")
         progress("Extracting text and computing deterministic changes")
-        data = build(root, root)
-        if len(data["changes"]) > 40:
-            raise ChatError("This pair exceeds the 40-change demo limit. The current workspace was not replaced.", 422)
+        data = build(root, root, extracted=extracted)
+        if len(data["changes"]) > POLICY.max_changes:
+            raise ChatError(f"This pair exceeds the {POLICY.max_changes}-change demo limit. The current workspace was not replaced.", 422)
         data["source_mode"] = "wrs_snapshot"
         (root / "snapshot.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         return data

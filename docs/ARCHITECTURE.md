@@ -1,8 +1,8 @@
 # Windchill chatbot architecture
 
-Last inspected: 2026-11-12, Phase 0. This document describes the **current
+Last updated: 2026-11-12, Phase 1. This document describes the **current
 implementation**, not the proposed system. The migration design is in
-[PHASE0_REVIEW.md](./PHASE0_REVIEW.md). No Phase 1-4 code has been implemented.
+[PHASE0_REVIEW.md](./PHASE0_REVIEW.md). Phases 2-4 are not yet implemented.
 
 ## Entry points and modules
 
@@ -10,6 +10,8 @@ implementation**, not the proposed system. The migration design is in
 |---|---|
 | `demo/app.py` | Loopback HTTP server, local scenario build, static UI, chat/session/source/library APIs, OAuth callbacks and WRS startup. |
 | `demo/documents.py` | Local DOCX XML and binary DOC text extraction, immutable paragraph anchors, locations, warnings and hashes. |
+| `demo/content.py`, `demo/content_config.py` | Shared per-document acquisition and explicit extraction failures; configurable content scope and limits. |
+| `demo/evidence.py` | Origin-scoped program-verified metadata, relations and content retained independently of bounded model history. |
 | `demo/analysis.py` | Local scenario loading, deterministic paragraph diff, verified-sample classification, generic change candidates and lexical review ledger. |
 | `demo/chat.py` | Evidence selection, query context, source/citation/coverage validation, one bounded answer correction and JSON conversation storage. |
 | `demo/retrieval.py` | Binary embedding cache, lexical/semantic reciprocal-rank fusion, query embeddings and per-change child candidates. |
@@ -78,7 +80,10 @@ question + retained selections/tree + bounded recent history
   tools do not include content acquisition.
 - `prepare_documents` can already acquire several exact files for QA.
   `prepare_case` stages two parents and optional children, writes a scenario and
-  reuses `analysis.build`. They currently have separate extraction paths.
+  reuses `analysis.build`. Both now acquire through `ContentAcquisition` and the
+  `Extractor` registry; acquired blocks are passed into the build without a
+  second extraction. Local builds and library previews use the same extraction
+  facade and registry. Word block text and IDs remain unchanged.
 - `CachedClient` first reuses saved library originals, then validated download
   cache files, otherwise downloads from Windchill. Explicit refresh bypasses
   reuse. Library-only QA/comparison can work without a live connection.
@@ -111,8 +116,13 @@ than individually reusable document blocks.
 
 Continuity currently relies on root/tree/selection context, server-owned relation
 groups, task records, pinned snapshots and bounded successful-answer history.
-There is no shared verified evidence ledger injected into all answer routes.
-The conversation route and source-free follow-up route use an empty case.
+`VerifiedEvidence` now retains successful program tool results, structural
+evidence, version metadata and cited content, separately from model answers.
+It migrates earlier successful turns on first use and supplies all answer modes
+and the planner with an origin-scoped historical evidence bundle. Its 24,000
+character model-context budget reports omitted records without deleting stored
+facts. Historical knowledge is not represented as a live refresh. Conversation
+routes still use an empty retrieval case but no longer lose verified facts.
 
 ## Blocks, diffs and retrieval
 
@@ -194,3 +204,18 @@ tests cover the actual current M/AV files without asserting AY's 365-day clause.
 The resulting full suite passes **261 tests**. Phase 0's test gate is unblocked;
 Phases 1-4 and the baseline may proceed. No retrieval code changed in resolving
 this fixture issue.
+
+## Phase 1 validation and configuration
+
+The full suite passes **269 tests**, including three downstream-content
+acquisitions in one QA request, verified metadata/relation/content continuity
+beyond recent-turn history, conversation/source-free follow-ups, explicit
+configuration errors and unchanged Word paragraph anchors.
+
+`WC_MAX_CONTENT_DOCUMENTS` (default 12), `WC_MAX_IMPACT_CHILDREN` (10),
+`WC_MAX_DOC_BYTES` / `WC_MAX_DOCX_BYTES` (20 MiB),
+`WC_MAX_PACKAGE_ENTRIES` (5,000), `WC_MAX_UNPACKED_BYTES` (64 MiB) and
+`WC_MAX_COMPARISON_CHANGES` (40) are positive-integer startup configuration.
+Read-task limits remain independent. Multi-file summaries/download-and-explain
+requests explicitly use content QA, never the metadata-only task tool.
+No retrieval ranking, tokenization, Word chunking or diff classification changed.

@@ -145,6 +145,44 @@ class FakeBrowser:
 
 
 class ConversationTests(unittest.TestCase):
+    def test_three_downstream_contents_acquire_without_metadata_task(self):
+        original = self.browser.transport.documents[2]
+        for identity, number in (("4", "D200"), ("5", "D300")):
+            row = {**original, "ID": "OR:wt.doc.WTDocument:" + identity, "Number": number,
+                   "VersionID": "VR:wt.doc.WTDocument:" + identity}
+            self.browser.transport.documents.append(row)
+            self.browser.transport.bodies[identity] = self.browser.transport.bodies["3"]
+        selections = [{"number": number, "version": "C.1"} for number in ("D100", "D200", "D300")]
+        self.model.plan.side_effect = lambda *args: plan_for("document_qa", selections)
+        result = self.workspace.ask(self.session["id"], "Download and explain each of these three documents.")
+        turn = result["turns"][-1]
+        self.assertEqual(turn["status"], "complete")
+        self.assertEqual(turn["mode"], "document_qa")
+        self.assertEqual({source["document_id"] for source in turn["sources"]}, {"D100_C.1", "D200_C.1", "D300_C.1"})
+        self.assertEqual(len(turn["execution_evidence"]["files"]), 3)
+        self.model.plan_read_task.assert_not_called()
+
+    def test_conversation_and_followup_receive_retained_metadata_relations_and_content(self):
+        self.model.plan.side_effect = lambda *args: plan_for("tree_count")
+        self.workspace.ask(self.session["id"], "Count direct downstream files.")
+        self.model.plan.side_effect = lambda *args: plan_for("metadata", [{"number": "D100", "version": "C.1"}])
+        self.workspace.ask(self.session["id"], "Show D100 metadata.")
+        self.model.plan.side_effect = lambda *args: plan_for("document_qa", [{"number": "D100", "version": "C.1"}])
+        self.workspace.ask(self.session["id"], "Explain D100.")
+        self.model.plan.side_effect = lambda *args: plan_for("conversation", query="Discuss the verified results.")
+        for _ in range(5):
+            self.workspace.ask(self.session["id"], "Thanks, explain our verified context.")
+        context = self.model.complete.call_args.args[0]
+        self.assertEqual(context["mode"], "conversation")
+        kinds = {record["kind"] for record in context["verified_evidence"]["records"]}
+        self.assertTrue({"tool_evidence", "tree_evidence", "version_evidence", "content"}.issubset(kinds))
+        catalog = self.model.plan.call_args.args[1]
+        self.assertIn("verified_evidence", catalog)
+        self.model.plan.side_effect = lambda *args: plan_for("follow_up")
+        result = self.workspace.ask(self.session["id"], "Explain that again.")
+        self.assertEqual(result["turns"][-1]["status"], "complete")
+        self.assertTrue(self.model.complete.call_args.args[0]["verified_evidence"]["records"])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.directory = Path(self.temp.name)

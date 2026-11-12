@@ -192,12 +192,17 @@ def make_insights(changes: list[dict], children: list[dict]) -> list[dict]:
     return insights
 
 
-def build(root: Path, demo_dir: Path) -> dict[str, Any]:
+def build(root: Path, demo_dir: Path, *, extracted: dict[str, dict] | None = None) -> dict[str, Any]:
     scenario = json.loads((demo_dir / "scenario.json").read_text(encoding="utf-8"))
-    old = extract(root / "parent_document" / scenario["parent_old"], "parent_old")
-    new = extract(root / "parent_document" / scenario["parent_new"], "parent_new")
+    def document(folder: str, name: str, role: str) -> dict:
+        if extracted is not None and name in extracted:
+            return extracted[name]
+        return extract(root / folder / name, role)
+
+    old = document("parent_document", scenario["parent_old"], "parent_old")
+    new = document("parent_document", scenario["parent_new"], "parent_new")
     children = [
-        extract(root / "child_document" / name, "child")
+        document("child_document", name, "child")
         for name in scenario["children"]
     ]
     for doc in [old, new, *children]:

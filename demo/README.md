@@ -26,8 +26,30 @@ Request wording, without asserting a 365-day clause. **All 261 tests passed**
 after this change. Production extraction never uses historical test fallbacks;
 the original local-file startup still needs its exact scenario files.
 
-Phases 1-4 may now proceed; Phase 5 RAG/retrieval remains out of scope.
+Phase 1 is complete: the full suite passes **269 tests**. Phases 2-4 continue
+below this checkpoint; Phase 5 RAG/retrieval remains out of scope.
 Historical acceptance results below are not claims of current business accuracy.
+
+### Unified content acquisition and continuity
+
+Multi-document summaries and download-and-explain questions use the content QA
+route with every selected document, not the metadata-only task runner.
+QA and comparison/impact preparation share [content.py](./content.py) and the
+DOC/DOCX extractor registry; existing Word text and citation anchors are unchanged.
+Extraction errors identify the selected document and actual failure.
+
+Verified metadata, relations and cited content persist independently of recent
+answer summaries and are supplied to conversation and follow-up routes too.
+These records retain their historical identity/time: they do not prove a new
+download, current permission or latest live version. The model evidence budget
+reports omissions rather than treating omitted facts as unverified/absent.
+
+Optional positive-integer process environment settings, loaded at startup:
+`WC_MAX_CONTENT_DOCUMENTS` (12), `WC_MAX_IMPACT_CHILDREN` (10),
+`WC_MAX_DOC_BYTES` / `WC_MAX_DOCX_BYTES` (20 MiB),
+`WC_MAX_PACKAGE_ENTRIES` (5,000), `WC_MAX_UNPACKED_BYTES` (64 MiB),
+and `WC_MAX_COMPARISON_CHANGES` (40). Read-only metadata task budgets are
+independent. Malformed configuration fails explicitly. Restart after changes.
 
 The original documents stay unchanged. Local Python code extracts evidence and compares revisions. When a question is sent, selected excerpts and recent conversation context are sent to the configured model. This is **not an offline model**.
 
