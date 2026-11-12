@@ -9,7 +9,6 @@ from urllib.parse import urlsplit
 
 from llm import ChatError
 from wrs import WrsClient
-from wrs_chat import tree_selection
 
 MAX_BRIDGE_BYTES = 29 * 1024 * 1024
 
@@ -97,7 +96,7 @@ class BrowserBridge:
             self.ready.set()
         try:
             if not self.done.wait(90):
-                raise ChatError("已连接的 Windchill 页面没有及时返回。请保持该页打开；没有使用替代来源。", 504)
+                raise ChatError("The connected Windchill page did not respond in time. Keep that tab open; no fallback source was used.", 504)
             with self.lock:
                 result = self.result
             if result is None:
@@ -111,7 +110,7 @@ class BrowserBridge:
 
     def open(self) -> None:
         if not self.connected():
-            raise ChatError("尚未连接已登录的 Windchill 标签页，或该页已关闭/刷新。请重新连接该页面；程序不会新开 Edge。", 409)
+            raise ChatError("No signed-in Windchill tab is connected, or the tab was closed or refreshed. Reconnect that tab; the app will not launch Edge.", 409)
 
     def check(self) -> bool:
         with self.lock:
@@ -134,16 +133,6 @@ class BrowserBridge:
             raise ChatError("The source request left the configured Windchill origin.", 502)
         return self.call("fetch", url=url, binary=binary)
 
-    def tree(self, document: dict) -> dict:
-        result = self.call("tree", document={"ID": document["ID"], "Number": document["Number"], "Version": document["Version"]})
-        children = tree_selection(result, document["Number"])
-        from wrs import timestamp
-        return {
-            "source": "authenticated_document_tree_ui", "view": "Latest",
-            "scope": "direct_children", "root_id": document["ID"], "root_number": document["Number"],
-            "fetched_at": timestamp(), "children": children,
-        }
-
     def close(self) -> None:
         with self.lock:
             self.token = ""
@@ -156,10 +145,8 @@ class BrowserBridge:
 def bridge_script(base: str, port: int) -> str:
     import json
     from wrs import FETCH
-    from wrs_chat import TREE_READ
 
     script = Path(__file__).with_name("wrs_bridge.js").read_text(encoding="utf-8")
     return script.replace("__WRS_BASE__", json.dumps(base)).replace(
         "__LOCAL_BASE__", json.dumps(f"http://127.0.0.1:{port}")
-    ).replace("__WRS_FETCH__", FETCH).replace("__TREE_READ__", TREE_READ)
-
+    ).replace("__WRS_FETCH__", FETCH)

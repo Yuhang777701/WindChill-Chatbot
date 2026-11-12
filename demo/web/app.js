@@ -19,6 +19,9 @@
   let data, status, documents = [], documentsById = new Map(), sessions = [];
   let active = null, busy = false, pending = null, view = "chat";
   let sourceId = "", sourceAnchor = "", sourceQuery = "";
+  let libraryFiles = [], libraryPreview = null;
+  let libraryDeleting = false;
+  const librarySelection = new Set();
   const activeKey = "windchill-impact-active-chat";
   let acquisitionPolling = false;
   const versionLabel = (doc) => doc?.provenance?.version || doc?.id.split("_").at(-1) || "";
@@ -28,12 +31,12 @@
     $("#notice").classList.toggle("error", error);
     $("#notice").hidden = false;
   }
-  async function api(path, body) {
+  async function api(path, body, method = body === undefined ? "GET" : "POST") {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), path === "/api/chat" || path === "/api/wrs/import" ? 290000 : 15000);
     try {
       const response = await fetch(path, {
-        method: body === undefined ? "GET" : "POST",
+        method,
         headers: body === undefined ? {} : {"Content-Type": "application/json"},
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal
@@ -60,7 +63,9 @@
     $("#send").disabled = busy || !data || !status?.ready || !$("#question").value.trim();
     $("#new-chat").disabled = busy || !data;
     $("#export-chat").disabled = !active?.turns?.length || busy;
-    document.querySelectorAll(".starter,.follow-up,.recent-chat").forEach((button) => { button.disabled = busy || !data; });
+    document.querySelectorAll(".starter,.follow-up,.recent-chat,.recent-chat-delete").forEach((button) => { button.disabled = busy || !data; });
+    if ($("#library-compare")) $("#library-compare").disabled = librarySelection.size !== 2 || busy;
+    document.querySelectorAll("[data-library-delete]").forEach(button => { button.disabled = busy || libraryDeleting; });
   }
   function scrollConversation() {
     if (view === "chat") requestAnimationFrame(() => $("#chat-form").scrollIntoView({block: "end", behavior: "smooth"}));
@@ -71,14 +76,17 @@
       $(`#${candidate}-view`).hidden = candidate !== name;
     }
     document.querySelectorAll(".nav").forEach((button) => button.classList.toggle("active", button.dataset.view === name));
-    $("#view-name").textContent = {chat: "Chat", documents: "Sources"}[name];
+    $("#view-name").textContent = {chat: "Chat", documents: "Document Library"}[name];
     $("#sidebar").classList.remove("mobile-open");
     if (!data) return;
-    if (name === "documents") renderDocuments();
+    if (name === "documents") {
+      if (status.chat_acquisition) refreshLibrary().catch(error => notice(error.message, true));
+      else renderDocuments();
+    }
   }
   function renderRecent() {
     $("#recent-chats").innerHTML = sessions.length ? sessions.map((session) =>
-      `<button class="recent-chat ${active?.id === session.id ? "selected" : ""}" data-session="${esc(session.id)}" title="${esc(session.title)}">${esc(session.title)}</button>`
+      `<div class="recent-chat-row"><button class="recent-chat ${active?.id === session.id ? "selected" : ""}" data-session="${esc(session.id)}" title="${esc(session.title)}">${esc(session.title)}</button><button class="recent-chat-delete" data-delete-session="${esc(session.id)}" title="Delete conversation" aria-label="Delete conversation: ${esc(session.title)}"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></div>`
     ).join("") : '<p class="sidebar-empty">Your conversations will appear here.</p>';
     updateSend();
   }
@@ -95,6 +103,17 @@
       saveActiveId(id);
       pending = null;
       showView("chat"); renderChat(); renderRecent();
+    } catch (error) { notice(error.message, true); }
+  }
+  async function deleteSession(id) {
+    if (busy) return;
+    const session = sessions.find((item) => item.id === id);
+    if (!session || !window.confirm(`Permanently delete "${session.title}" and its chat history?`)) return;
+    try {
+      await api(`/api/sessions/${id}`, undefined, "DELETE");
+      if (active?.id === id) newConversation();
+      await refreshSessions();
+      notice("Conversation deleted.");
     } catch (error) { notice(error.message, true); }
   }
   function newConversation() {
@@ -127,6 +146,26 @@
     }
     return {citations, sourceList};
   }
+  function renderDocumentScope(turn) {
+    const result = turn.tool_evidence;
+    const documents = turn.execution_evidence?.files || result?.records || (
+      result?.root ? [{number: result.root, version: result.root_version}]
+        : result?.number ? [{number: result.number, version: result.latest_version}] : []
+    );
+    const labels = [...new Set(documents.map(doc => `${doc.number} ${doc.version}`))];
+    return labels.length ? `<p class="document-scope">${labels.length === 1 ? "Document" : "Documents"}: <strong>${labels.map(esc).join(" · ")}</strong></p>` : "";
+  }
+  function answerNotes(turn) {
+    const result = turn.tool_evidence;
+    return turn.answer.limitations.filter(note => !result || !(
+      /^(Query scope:|Metadata retrieved at |\u67e5\u8be2\u8303\u56f4\uff1a|\u5143\u6570\u636e\u8bfb\u53d6\u65f6\u95f4\uff1a)/.test(note)
+    )).map(note => {
+      if (result?.coverage === note || (turn.mode === "tool_task" && result?.disclaimer === note)) {
+        return "Only accessible, directly related documents are included, not the full document hierarchy. A document link does not by itself establish business impact.";
+      }
+      return note;
+    });
+  }
   function renderComparison(turn) {
     const answer = turn.answer;
     const {citations, sourceList} = citationRenderer(turn);
@@ -140,25 +179,56 @@
         const ids = group.citations.filter((id) => sourceById.get(id)?.role === role);
         return `<section><h4>${esc(labels[name])} · ${name === "old" ? "Before" : "After"}</h4><p>${esc(text)}${citations(ids)}</p></section>`;
       };
-      return `<section class="comparison-group"><h3>${index ? `${index}. ` : ""}${esc(group.title)}</h3><div class="comparison-grid">${side("old", "parent_old", group.before)}${side("new", "parent_new", group.after)}</div><p class="comparison-anchors">Text changes: ${group.change_ids.map(esc).join(", ")}</p></section>`;
+      return `<section class="comparison-group"><h3>${index ? `${index}. ` : ""}${esc(group.title)}</h3><p class="comparison-explanation">${esc(group.after)}${citations(group.citations)}</p><details class="comparison-secondary"><summary>Before and after</summary><div class="comparison-grid">${side("old", "parent_old", group.before)}${side("new", "parent_new", group.after)}</div></details></section>`;
     }
     function secondaryCard(group) {
       const ids = new Set(group.change_ids);
-      return `<section class="comparison-group"><h3>${esc(group.title)}</h3>${renderChanges((turn.revision_changes || []).filter((change) => ids.has(change.id)), turn.comparison, turn.snapshot_id)}</section>`;
+      return `<section class="comparison-group"><h3>${esc(group.title)}</h3><p>${esc(group.after)}${citations(group.citations)}</p><details><summary>Inspect original wording</summary>${renderChanges((turn.revision_changes || []).filter((change) => ids.has(change.id)), turn.comparison, turn.snapshot_id)}</details></section>`;
     }
     const primary = answer.change_groups.filter((group) => group.kind === "substantive");
-    const secondary = answer.change_groups.filter((group) => ["administrative", "editorial"].includes(group.kind));
     const uncertain = answer.change_groups.filter((group) => group.kind === "uncertain");
-    const secondaryCount = secondary.reduce((count, group) => count + group.change_ids.length, 0);
-    const secondaryHtml = secondary.length ? `<details class="comparison-secondary"><summary>Other changes · ${secondaryCount} administrative / editorial text differences</summary>${secondary.map(secondaryCard).join("")}</details>` : "";
     const uncertainHtml = uncertain.length ? `<aside class="comparison-verification"><strong>Original-document verification needed</strong><p>Unclassified text differences are retained below. No business meaning or lack of impact is assumed.</p><details><summary>Inspect uncertain text changes</summary>${uncertain.map(secondaryCard).join("")}</details></aside>` : "";
     const rawCount = turn.revision_changes?.length || 0;
+    const overview = `<h3 class="section-heading">${icon("compare")}Key changes</h3><p class="comparison-overview">${primary.length} key ${primary.length === 1 ? "change" : "changes"}</p>`;
     const raw = rawCount ? `<details class="chat-diff"><summary>Inspect all ${rawCount} text differences · ${esc(labels.old)} → ${esc(labels.new)}</summary>${renderChanges(turn.revision_changes, turn.comparison, turn.snapshot_id)}</details>` : "";
-    const notes = [...(turn.comparison_notes || []), ...answer.limitations];
-    const limitations = notes.length ? `<aside class="limitations"><strong>Comparison boundaries</strong><ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul></aside>` : "";
+    const notes = [...(turn.comparison_notes || []), ...answerNotes(turn)];
+    const limitations = notes.length ? `<details class="comparison-secondary"><summary>Scope and source notes</summary><ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul></details>` : "";
     const followUps = answer.follow_up_questions.slice(0, 3).map((question) => `<button class="follow-up" data-prompt="${esc(question)}">${esc(question)} ↗</button>`).join("");
-    const corrected = turn.validation_errors?.length ? "<span>Evidence check corrected on retry</span>" : "";
-    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">Revision comparison</span></div><div class="answer-body"><h2>${esc(answer.title)}</h2><p class="answer-summary">${esc(answer.summary)}</p><p class="comparison-anchors">${rawCount} text differences accounted for · ${primary.length} main themes. Presentation groups are not impact ratings.</p>${primary.map((group, index) => groupCard(group, index + 1)).join("")}${secondaryHtml}${uncertainHtml}${raw}${limitations}${sourceList()}<div class="answer-tools"><span>Generated with ${esc(turn.model)} · ${(turn.duration_ms / 1000).toFixed(1)}s</span>${corrected}<span>Saved locally</span><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div></div></article>`;
+    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">Revision comparison</span></div><div class="answer-body"><h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}<p class="answer-summary">${esc(answer.summary)}</p>${overview}${primary.map((group, index) => groupCard(group, index + 1)).join("")}${uncertainHtml}${raw}${limitations}${sourceList()}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div></div></article>`;
+  }
+  function renderReadTask(turn) {
+    const task = turn.task_evidence;
+    if (!task) return "";
+    const progress = task.progress;
+    const labels = {complete: "Complete", partial: "Partial results", blocked: "Blocked", running: "In progress"};
+    const steps = task.steps.map((step, index) => {
+      const definition = step.definition;
+      const title = definition.tool === "metadata" ? "Metadata" : `Direct ${definition.direction} ${definition.view}`;
+      const rows = step.rows.map((row) => {
+        const result = row.result;
+        const target = result || row.target;
+        let detail = row.status === "failed" ? esc(row.error) : "Not queried";
+        if (row.status === "succeeded") {
+          if (definition.tool === "metadata") {
+            detail = `${esc(result.name)}<br><small>State: ${esc(result.state || "Not provided")}</small>`;
+          } else {
+            detail = `<strong>${result.direct_child_count}</strong> direct ${esc(result.direction)} files`;
+            if (definition.view === "list") {
+              detail += `<details class="task-children"><summary>Show ${result.children.length} related documents</summary><ul>${result.children.map((child) =>
+                `<li><strong>${esc(child.number)} · ${esc(child.version)}</strong>${child.name ? ` — ${esc(child.name)}` : ""}${child.state?.Display ? ` <small>(${esc(child.state.Display)})</small>` : ""}</li>`
+              ).join("")}</ul></details>`;
+            }
+          }
+        }
+        const status = {succeeded: "Succeeded", failed: "Failed", pending: "Pending"}[row.status] || row.status;
+        return `<tr><td>${esc(target.number)}</td><td>${esc(target.version || "Latest requested")}</td><td>${esc(status)}</td><td>${detail}</td></tr>`;
+      }).join("");
+      const empty = step.pending_targets?.length
+        ? `${step.pending_targets.length} target documents are pending. Narrow the scope explicitly to meet the per-step limit.`
+        : step.status === "complete" ? "No matching documents; no additional queries were required." : "Not executed.";
+      return `<section class="task-step"><h4>Step ${index + 1} · ${esc(title)}</h4>${rows ? `<div class="task-table-scroll"><table class="task-results"><thead><tr><th>Document</th><th>Version</th><th>Status</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p>${empty}</p>`}</section>`;
+    }).join("");
+    return `<section class="read-task-evidence"><h3>Document results · ${esc(labels[task.status] || task.status)}</h3><p>${esc(task.goal)}</p><p class="task-progress">Completed ${progress.succeeded}/${progress.total} checks · Failed ${progress.failed} · Pending ${progress.pending}</p>${task.error ? `<p class="task-error">${esc(task.error)}</p>` : ""}${steps}</section>`;
   }
   function renderAnswer(turn) {
     const answer = turn.answer;
@@ -174,22 +244,12 @@
       ).join("") : '<p class="document-overview">No specific impact is asserted from the available evidence. This is not an exhaustive clearance.</p>'}<div class="conclusion"><strong>Conclusion</strong>${esc(doc.conclusion)}${citations(doc.citations)}</div></div></details>`
     ).join("");
     const actions = answer.recommended_actions.length ? `<h3 class="section-heading">${icon("check")}Recommended next steps</h3><ol class="grounded-list">${answer.recommended_actions.map((action) => `<li>${esc(action.text)}${citations(action.citations)}</li>`).join("")}</ol>` : "";
-    const limitations = answer.limitations.length ? `<aside class="limitations"><strong>What this answer cannot establish</strong><ul>${answer.limitations.map((limitation) => `<li>${esc(limitation)}</li>`).join("")}</ul></aside>` : "";
-    const toolEvidence = turn.tool_evidence ? (() => {
-      const evidence = turn.tool_evidence;
-      const label = {
-        metadata: "WRS metadata",
-        tree_count: "Windchill Document Tree / Latest · direct children",
-        tree_list: "Windchill Document Tree / Latest · direct children",
-        version_check: "WRS major-revision metadata"
-      }[turn.mode] || "Verified read-only result";
-      const observed = evidence.fetched_at || evidence.queried_at || "";
-      return `<p class="retrieval-details">${esc(label)}${observed ? ` · ${esc(observed)}` : ""}</p>`;
-    })() : "";
-    const followUps = answer.follow_up_questions.slice(0, 3).map((question) => `<button class="follow-up" data-prompt="${esc(question)}">${esc(question)} ↗</button>`).join("");
+    const notes = answerNotes(turn);
+    const limitations = notes.length ? `<aside class="limitations"><strong>Important notes</strong><ul>${notes.map((limitation) => `<li>${esc(limitation)}</li>`).join("")}</ul></aside>` : "";
+    const questions = answer.follow_up_questions;
+    const followUps = questions.slice(0, 3).map((question) => `<button class="follow-up" data-prompt="${esc(question)}">${esc(question)} ↗</button>`).join("");
     const sourceSummary = sourceList();
-    const correctionNote = turn.validation_errors?.length ? "<span>Evidence check corrected on retry</span>" : "";
-    const body = `<h2>${esc(answer.title)}</h2><p class="answer-summary">${esc(answer.summary)}${summaryCitations}</p>${toolEvidence}${changes}${docs}${actions}${limitations}${sourceSummary}<div class="answer-tools"><span>Generated with ${esc(turn.model)} · ${(turn.duration_ms / 1000).toFixed(1)}s</span>${correctionNote}<span>Saved locally</span><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div>`;
+    const body = `<h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}<p class="answer-summary">${esc(answer.summary)}${summaryCitations}</p>${renderReadTask(turn)}${changes}${docs}${actions}${limitations}${sourceSummary}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div>`;
     const modeLabel = {
       document_qa: "Document Q&A",
       impact_analysis: "Impact analysis",
@@ -198,8 +258,9 @@
       clarification: "Clarification",
       version_check: "Major revision check",
       metadata: "Document metadata",
-      tree_count: "Direct downstream count",
-      tree_list: "Direct downstream list",
+      tree_count: `Direct ${turn.tool_evidence?.direction || "downstream"} count`,
+      tree_list: `Direct ${turn.tool_evidence?.direction || "downstream"} list`,
+      tool_task: "Document results",
       follow_up: "Follow-up"
     }[turn.mode] || "Document answer";
     const scope = turn.retrieved_documents?.length
@@ -216,7 +277,7 @@
     $("#chat-view").classList.toggle("in-conversation", Boolean(hasMessages));
     $("#messages").innerHTML = turns.map((turn) =>
       `<div class="user-message"><div class="user-bubble">${esc(turn.question)}</div></div>${turn.status === "complete" ? renderAnswer(turn) :
-        `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot</div><div class="turn-error"><p>${esc(turn.error)}</p><p>No unsupported answer was substituted.</p><button class="text-button" data-prompt="${esc(turn.question)}">Retry this question</button></div></article>`}`
+        `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot</div><div class="turn-error"><p>${esc(turn.error)}</p>${renderReadTask(turn)}<button class="text-button" data-prompt="${esc(turn.question)}">Retry this question</button></div></article>`}`
     ).join("") + (pending ? `<div class="user-message"><div class="user-bubble">${esc(pending.question)}</div></div><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot</div><div class="thinking" role="status"><span class="thinking-dots"><i></i><i></i><i></i></span><div>Waiting for ${esc(status.model)}<small id="thinking-time">Retrieving evidence and requesting a model response…</small></div></div>` : "");
     updateSend();
   }
@@ -236,7 +297,7 @@
     $("#question").value = ""; $("#notice").hidden = true;
     showView("chat"); renderChat(); scrollConversation();
     const timer = setInterval(() => {
-      if ($("#thinking-time")) $("#thinking-time").textContent = `${Math.round((Date.now() - submittedAt) / 1000)}s · ${status.chat_acquisition ? status.acquisition?.message || "正在获取来源…" : "The model is still processing."}`;
+      if ($("#thinking-time")) $("#thinking-time").textContent = `${Math.round((Date.now() - submittedAt) / 1000)}s · ${status.chat_acquisition ? status.acquisition?.message || "Retrieving sources…" : "The model is still processing."}`;
     }, 1000);
     try {
       if (!active?.id) {
@@ -281,11 +342,82 @@
     return `<section class="view-heading"><span class="eyebrow">${esc(eyebrow)}</span><h1>${esc(title)}</h1><p>${esc(description)}</p></section>`;
   }
   function renderDocuments() {
+    if (status.chat_acquisition) {
+      renderLibrary();
+      return;
+    }
     const provenance = (doc) => doc.provenance ? `<p class="source-provenance">WRS v7 · ${esc(doc.provenance.version)} · ${esc(doc.provenance.state?.Display || "State unavailable")}<br>Object: ${esc(doc.provenance.object_id)}<br>Fetched: ${esc(doc.provenance.fetched_at)}</p>` : "";
     $("#documents-view").innerHTML = viewHeading("YOUR EVIDENCE SET", "A small workspace. A traceable answer.", `${data.scenario.version_source} ${data.scenario.relationship_source}`) +
       `<div class="file-grid">${documents.map((doc) => `<article class="file-card"><div class="file-card-header"><span class="doc-symbol">${icon("file")}</span><div><h2>${esc(doc.filename)}</h2><small>${doc.role === "parent_old" ? "Parent · before" : doc.role === "parent_new" ? "Parent · after" : data.scenario.document_tree ? "Document Tree · direct downstream" : "User-declared downstream document"}</small></div></div><div class="file-stats"><span>${doc.blocks.length} paragraphs</span><span>${(doc.text_length / 1000).toFixed(1)}k characters</span><span>${Math.round(doc.bytes / 1024)} KB</span></div>${provenance(doc)}<p>${esc(doc.warnings[0])}</p><button class="text-button" data-source="${esc(doc.id)}">Explore extracted text →</button></article>`).join("")}</div>` +
       (data.missing_references.length ? `<aside class="info-panel"><strong>Referenced instructions are missing</strong><br>${esc(data.missing_references.join(", "))} were not supplied. Their requirements cannot be inferred.</aside>` : "") +
       `<details class="info-panel"><summary>Inspect all ${data.changes.length} deterministic text changes (no model required)</summary>${renderChanges(data.changes)}</details><aside class="info-panel"><strong>Snapshot boundaries</strong><br>Images, diagrams, automatic numbering and some auxiliary content are not covered. An empty downstream scope cannot establish absence of impact. Files and evidence are local snapshots, not a live permission mirror. Sending a question transmits selected excerpts and conversation context to the configured model endpoint.</aside>`;
+  }
+  async function refreshLibrary() {
+    const result = await api("/api/library");
+    libraryFiles = result.files;
+    for (const id of librarySelection) {
+      if (!libraryFiles.some(file => file.id === id)) librarySelection.delete(id);
+    }
+    $("#source-count").textContent = libraryFiles.length;
+    renderLibrary();
+  }
+  function renderLibrary() {
+    const query = $("#library-search")?.value || "";
+    $("#documents-view").innerHTML = viewHeading("YOUR SHARED FILES", "Document Library", "Files downloaded from Windchill, available across conversations. Saved versions are not automatically synchronized.") +
+      `<div class="library-toolbar"><input id="library-search" type="search" placeholder="Search document name, number or version" aria-label="Search library"><button id="library-compare" class="text-button">Compare two versions</button><button class="text-button" data-refresh-library="true">Refresh list</button></div><p class="library-help">Select two versions of the same document to compare them in chat. Preview shows extracted text; Download returns the original Word file.</p><div id="library-files"></div>`;
+    $("#library-search").value = query;
+    renderLibraryFiles();
+  }
+  function renderLibraryFiles() {
+    const query = ($("#library-search")?.value || "").trim().toLowerCase();
+    const rows = libraryFiles.filter(file => [file.filename, file.provenance.number, file.provenance.name, file.provenance.version].join(" ").toLowerCase().includes(query));
+    $("#library-files").innerHTML = rows.length ? `<div class="library-table"><div class="library-table-header"><span>Document</span><span>Version</span><span>Downloaded</span><span>Actions</span></div>${rows.map(file => {
+      const source = file.provenance;
+      const date = new Date(source.fetched_at);
+      const downloaded = Number.isNaN(date.getTime()) ? source.fetched_at : date.toLocaleString("en");
+      return `<article class="library-row"><div class="library-document"><input type="checkbox" data-library-select="${esc(file.id)}" ${librarySelection.has(file.id) ? "checked" : ""} aria-label="Select ${esc(file.filename)}"><div><strong>${esc(source.number)}</strong><span>${esc(source.name || file.filename)}</span><small>${Math.round(source.bytes / 1024)} KB · Word</small></div></div><span class="library-version">${esc(source.version)}</span><span class="library-date">${esc(downloaded)}</span><div class="library-actions"><button class="text-button" data-library-preview="${esc(file.id)}">Preview</button><button class="text-button" data-library-download="${esc(file.id)}">Download</button><button class="text-button" data-library-ask="${esc(file.id)}">Ask</button><button class="text-button library-delete" data-library-delete="${esc(file.id)}" ${busy || libraryDeleting ? "disabled" : ""} aria-label="Delete ${esc(source.number)} ${esc(source.version)} from local library">Delete</button></div></article>`;
+    }).join("")}</div>` : `<p class="library-empty">${libraryFiles.length ? "No files match your search." : "No files saved yet. Ask about a document in chat; files retrieved from Windchill will appear here."}</p>`;
+    $("#library-compare").disabled = librarySelection.size !== 2 || busy;
+  }
+  async function previewLibraryFile(id) {
+    try {
+      libraryPreview = await api(`/api/library/${id}/preview`);
+      sourceId = id; sourceAnchor = ""; sourceQuery = "";
+      renderSource();
+      if (!$("#source-dialog").open) $("#source-dialog").showModal();
+    } catch (error) { notice(error.message, true); }
+  }
+  async function deleteLibraryFile(id) {
+    if (busy || libraryDeleting) return;
+    const file = libraryFiles.find(item => item.id === id);
+    if (!confirm(`Remove ${file.provenance.number} ${file.provenance.version} from the local library?\n\nWindchill files and existing chat evidence will not be deleted. Requesting this version again will download it from Windchill, not restore the old cache.`)) return;
+    libraryDeleting = true; updateSend();
+    try {
+      await api(`/api/library/${id}`, undefined, "DELETE");
+      if (libraryPreview?.id === id) {
+        $("#source-dialog").close(); libraryPreview = null;
+      }
+      await refreshLibrary();
+      notice("Version removed from the local library. Existing chat evidence is preserved.");
+    } catch (error) { notice(error.message, true); }
+    finally { libraryDeleting = false; updateSend(); }
+  }
+  async function downloadLibraryFile(id) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      const file = libraryFiles.find(item => item.id === id);
+      const response = await fetch(`/api/library/${id}/download`, {signal: controller.signal});
+      if (!response.ok) {
+        const result = await response.json();
+        throw new Error(result.error || `Download failed (HTTP ${response.status}).`);
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url; link.download = file.filename; document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) { notice(`Could not download file: ${error.message}`, true); }
+    finally { clearTimeout(timer); }
   }
   function renderChanges(changes, parents = data.parents, snapshotId = "") {
     return changes.map((change) => `<details class="change-card"><summary><span class="change-code">${esc(change.id)}</span><strong>${esc(change.title)}</strong><span class="category-tag">${esc(categoryNames[change.category])}</span>${icon("chevron", "doc-chevron")}</summary><div class="diff-grid">${["old", "new"].map((side) =>
@@ -293,6 +425,7 @@
       ).join("")}</div><div class="diff-footer"><span>${esc(change.action)}</span>${change.old_blocks.map((block) => `<button class="text-button" data-source="${esc(parents.old.id)}" data-snapshot="${esc(snapshotId || "")}" data-anchor="${esc(block.id)}">${esc(versionLabel(parents.old))} ${esc(block.id)}</button>`).join("")}${change.new_blocks.map((block) => `<button class="text-button" data-source="${esc(parents.new.id)}" data-snapshot="${esc(snapshotId || "")}" data-anchor="${esc(block.id)}">${esc(versionLabel(parents.new))} ${esc(block.id)}</button>`).join("")}</div></details>`).join("");
   }
   function openSource(docId, anchor = "") {
+    libraryPreview = null;
     sourceId = docId; sourceAnchor = anchor; sourceQuery = "";
     if (!documentsById.has(sourceId)) { notice("This source does not belong to the current snapshot.", true); return; }
     renderSource();
@@ -300,28 +433,111 @@
     if (anchor) requestAnimationFrame(() => document.getElementById(`source-${anchor}`)?.scrollIntoView({block: "center"}));
   }
   function renderSource() {
-    const doc = documentsById.get(sourceId);
+    const doc = libraryPreview || documentsById.get(sourceId);
+    $(".source-dialog-header .eyebrow").textContent = libraryPreview ? "DOCUMENT PREVIEW" : "SOURCE EVIDENCE";
+    $("#source-search").placeholder = libraryPreview ? "Search document text" : "Search text or paragraph ID";
     $("#source-title").textContent = doc.filename;
-    $("#source-doc").innerHTML = documents.map((item) => `<option value="${esc(item.id)}" ${item.id === sourceId ? "selected" : ""}>${esc(item.filename)}</option>`).join("");
+    $("#source-doc").innerHTML = (libraryPreview ? [libraryPreview] : documents).map((item) => `<option value="${esc(item.id)}" ${item.id === sourceId ? "selected" : ""}>${esc(item.filename)}</option>`).join("");
     $("#source-search").value = sourceQuery;
-    $("#source-metadata").innerHTML = `${doc.blocks.length} extracted paragraphs · ${doc.text_length.toLocaleString("en")} characters<br>SHA-256: ${esc(doc.sha256)}<br>` +
-      (doc.provenance ? `WRS object: ${esc(doc.provenance.object_id)} · Version: ${esc(doc.provenance.version)} · ${esc(doc.provenance.state?.Display || "State unavailable")}<br>` : "") +
-      "Anchors are paragraph identifiers, not page numbers.";
-    $("#source-warnings").innerHTML = doc.warnings.map((warning) => `<p>${esc(warning)}</p>`).join("") + `<p>${esc(data.scenario.relationship_source)}</p>`;
+    $("#source-metadata").innerHTML = (doc.provenance
+      ? `Version ${esc(doc.provenance.version)} · ${esc(doc.provenance.state?.Display || "State unavailable")}<br>` : "") +
+      "Citations refer to paragraphs in the document, not page numbers.";
+    $("#source-warnings").innerHTML = doc.warnings.map((warning) => `<p>${esc(warning)}</p>`).join("");
     renderSourceBlocks();
   }
   function renderSourceBlocks() {
-    const doc = documentsById.get(sourceId);
+    const doc = libraryPreview || documentsById.get(sourceId);
     const query = sourceQuery.trim().toLowerCase();
+    $("#source-blocks").classList.toggle("reading-preview", Boolean(libraryPreview));
+    if (libraryPreview) {
+      $("#source-blocks").innerHTML = renderReadablePreview(doc.blocks, query);
+      return;
+    }
     const blocks = doc.blocks.filter((block) => !query || block.text.toLowerCase().includes(query) || block.id.toLowerCase().includes(query));
     $("#source-blocks").innerHTML = `<div class="source-block-count">${blocks.length} / ${doc.blocks.length} paragraphs</div>` + blocks.map((block) =>
       `<article class="source-block ${block.id === sourceAnchor ? "selected" : ""}" id="source-${esc(block.id)}"><small>${esc(block.id)} · ${esc(block.location)}</small><p>${esc(block.text)}</p></article>`
     ).join("");
   }
+  function renderReadablePreview(blocks, query) {
+    const matches = block => !query || block.text.toLowerCase().includes(query);
+    const text = value => {
+      if (!query) return esc(value);
+      let output = "", offset = 0, index;
+      while ((index = value.toLowerCase().indexOf(query, offset)) !== -1) {
+        output += esc(value.slice(offset, index)) + `<mark>${esc(value.slice(index, index + query.length))}</mark>`;
+        offset = index + query.length;
+      }
+      return output + esc(value.slice(offset));
+    };
+    const sections = [];
+    for (const block of blocks) {
+      const location = /^Table (\d+) \/ row (\d+) \/ cell (\d+)(?: \/ text box)?$/.exec(block.location);
+      if (location) {
+        const number = Number(location[1]);
+        let table = sections.at(-1);
+        if (table?.number !== number) {
+          table = {number, rows: new Map(), blocks: []}; sections.push(table);
+        }
+        const row = Number(location[2]), cell = Number(location[3]);
+        if (!table.rows.has(row)) table.rows.set(row, new Map());
+        const cells = table.rows.get(row);
+        if (!cells.has(cell)) cells.set(cell, []);
+        cells.get(cell).push(block);
+        table.blocks.push(block);
+      } else {
+        sections.push({block});
+      }
+    }
+    const content = sections.map(section => {
+      if (section.block) {
+        const block = section.block;
+        if (!matches(block)) return "";
+        const heading = /^heading\s*([1-6])$/i.exec(block.style || "");
+        const tag = heading ? `h${Math.min(Number(heading[1]) + 1, 6)}` : /^title$/i.test(block.style || "") ? "h2" : /^subtitle$/i.test(block.style || "") ? "h3" : "p";
+        return `<${tag}>${text(block.text)}</${tag}>`;
+      }
+      if (!section.blocks.some(matches)) return "";
+      const columns = Math.max(...Array.from(section.rows.values(), cells => Math.max(...cells.keys())));
+      return `<div class="preview-table"><table><caption>Table ${section.number}</caption><tbody>${Array.from(section.rows.values(), cells =>
+        `<tr>${Array.from({length: columns}, (_, index) => `<td>${(cells.get(index + 1) || []).map(block => `<p>${text(block.text)}</p>`).join("")}</td>`).join("")}</tr>`
+      ).join("")}</tbody></table></div>`;
+    }).join("");
+    return `<p class="preview-note">Extracted text preview. Tables are reconstructed; Word layout, merged cells, automatic numbering and images may differ. Download the original for the complete document.</p>${content || '<p>No matching text.</p>'}`;
+  }
   document.addEventListener("click", (event) => {
     const button = event.target.closest("button"); if (!button) return;
+    if (button.dataset.libraryPreview) previewLibraryFile(button.dataset.libraryPreview);
+    if (button.dataset.libraryDownload) downloadLibraryFile(button.dataset.libraryDownload);
+    if (button.dataset.libraryDelete) deleteLibraryFile(button.dataset.libraryDelete);
+    if (button.dataset.refreshLibrary) refreshLibrary().catch(error => notice(error.message, true));
+    if (button.dataset.libraryAsk) {
+      const file = libraryFiles.find(item => item.id === button.dataset.libraryAsk);
+      showView("chat");
+      $("#question").value = `Summarize saved document ${file.provenance.number} ${file.provenance.version}.`;
+      $("#question").focus(); updateSend();
+    }
+    if (button.id === "library-compare") {
+      const files = libraryFiles.filter(file => librarySelection.has(file.id));
+      if (files.length !== 2 || files[0].provenance.number !== files[1].provenance.number) {
+        notice("Select two different versions of the same document.", true);
+        return;
+      }
+      files.sort((a, b) => {
+        const [left, leftIteration] = a.provenance.version.split(".");
+        const [right, rightIteration] = b.provenance.version.split(".");
+        return left.length - right.length || left.localeCompare(right) || Number(leftIteration) - Number(rightIteration);
+      });
+      showView("chat");
+      $("#question").value = `Compare saved ${files[0].provenance.number} ${files[0].provenance.version} to ${files[1].provenance.version}. Explain the main differences in plain language.`;
+      $("#question").focus(); updateSend();
+    }
     if (button.dataset.view) showView(button.dataset.view);
     if (button.dataset.prompt) sendQuestion(button.dataset.prompt);
+    if (button.dataset.deleteSession) {
+      event.stopPropagation();
+      deleteSession(button.dataset.deleteSession);
+      return;
+    }
     if (button.dataset.session) loadSession(button.dataset.session);
     if (button.dataset.source) {
       if (status.chat_acquisition && button.dataset.snapshot) {
@@ -334,6 +550,16 @@
       const turn = active?.turns.find((entry) => entry.id === button.dataset.exportTurn);
       if (turn) exportFile({case_id: data.case_id, ...turn}, `impact-answer-${turn.id}.json`);
     }
+  });
+  document.addEventListener("input", (event) => {
+    if (event.target.id === "library-search") renderLibraryFiles();
+  });
+  document.addEventListener("change", (event) => {
+    const id = event.target.dataset.librarySelect;
+    if (!id) return;
+    if (event.target.checked) librarySelection.add(id);
+    else librarySelection.delete(id);
+    $("#library-compare").disabled = librarySelection.size !== 2 || busy;
   });
   $("#new-chat").addEventListener("click", newConversation);
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("mobile-open"));
@@ -360,13 +586,37 @@
     const acquisition = status.acquisition || {};
     const verified = acquisition.connected && acquisition.authenticated;
     const connected = acquisition.connected;
-    label.textContent = verified ? "Windchill 已连接" : connected ? "Windchill 页面在线 · 待验证" : "Windchill 未连接";
+    const oauth = acquisition.connection_mode === "oauth";
+    $("#oauth-controls").hidden = !oauth;
+    if (oauth) {
+      $("#oauth-login").textContent = acquisition.token_acquired ? "Sign in again" : "Sign in with company account";
+      $("#oauth-login").hidden = Boolean(verified);
+      $("#oauth-logout").hidden = !acquisition.token_acquired;
+      $("#oauth-logout").disabled = Boolean(acquisition.busy);
+      $("#oauth-message").textContent = acquisition.connection_error || (
+        verified ? "OAuth connected. Windchill reads are performed by the backend."
+          : connected ? "Signed in. DocMgmt API verification is pending."
+            : "Sign in to query Windchill. No browser connector is needed."
+      );
+      $("#oauth-message").classList.toggle("oauth-error", Boolean(acquisition.connection_error));
+      label.textContent = verified ? "Windchill OAuth connected"
+        : connected ? "OAuth signed in · API not verified" : "Windchill sign-in required";
+    } else {
+      label.textContent = verified ? "Windchill connected" : connected ? "Windchill page online · verification pending" : "Windchill not connected";
+    }
     indicator.classList.toggle("connected", Boolean(verified));
     indicator.classList.toggle("pending", Boolean(connected && !verified));
     indicator.title = acquisition.verified_at
-      ? `最近一次 WRS 只读验证成功：${acquisition.verified_at}`
-      : connected ? "页面桥接在线；尚未完成 WRS 认证验证。提出需要 Windchill 数据的问题后会验证。" : "尚未连接已登录的 Windchill 页面。";
+      ? `${status.windchill_url} · Last successful read-only WRS verification: ${acquisition.verified_at}`
+      : oauth ? acquisition.connection_error || "Sign in from this chat page to enable backend OAuth reads."
+        : connected ? "The page bridge is online; WRS authentication is not yet verified. It will be checked when you ask for Windchill data." : "No signed-in Windchill page is connected.";
   }
+  $("#oauth-logout").addEventListener("click", async () => {
+    try {
+      await api("/api/oauth/logout", {});
+      await pollAcquisitionStatus();
+    } catch (error) { notice(error.message, true); }
+  });
   async function pollAcquisitionStatus() {
     if (!status?.chat_acquisition || acquisitionPolling) return;
     acquisitionPolling = true;
@@ -381,43 +631,48 @@
     data = snapshot ? {...snapshot, case_id: status.case_id} : {
       case_id: status.case_id, parents: {}, children: [], changes: [], missing_references: [],
       scenario: {
-        version_source: "只比较最新两个字母大版本；正文按需获取。",
-        relationship_source: "下游以 Document Tree / Latest 的直接子节点为准。"
+        version_source: "Only the latest two letter revisions are compared; document contents are retrieved on demand.",
+        relationship_source: "Structure API reads direct upstream or downstream relations for any visible document, one layer per query."
       }
     };
     documents = [...Object.values(data.parents), ...data.children];
     documentsById = new Map(documents.map(doc => [doc.id, doc]));
     const pair = data.parents.old && data.parents.new
       ? `${versionLabel(data.parents.old)} → ${versionLabel(data.parents.new)}`
-      : snapshot ? `${documents.length} 份已获取的来源` : "自然提问 · 按需获取来源";
-    $("#case-number").textContent = "ST1126-2";
+      : snapshot ? `${documents.length} retrieved sources` : "Ask naturally · retrieve sources on demand";
+    const root = data.parents.new?.provenance?.number ||
+      (documents.length === 1 ? documents[0].provenance?.number : "") || "Windchill documents";
+    $("#case-number").textContent = root;
     $("#case-versions").textContent = pair;
-    $("#source-context-title").textContent = `ST1126-2 · ${pair}`;
-    $("#source-context-count").textContent = "直接提问；程序按需获取文件，不需要手动导入。";
-    $("#scope-count").textContent = documents.length ? `${documents.length} source files` : "按需获取来源";
-    $("#source-count").textContent = documents.length;
+    $("#source-context-title").textContent = `${root} · ${pair}`;
+    $("#source-context-count").textContent = "Query any document's API relations; follow a node to explore another layer. Word files are retrieved on demand.";
+    $("#scope-count").textContent = documents.length ? `${documents.length} source files` : "Sources on demand";
+    $("#source-count").textContent = status.chat_acquisition ? libraryFiles.length : documents.length;
     $("#sources-ready").textContent = documents.length ? "Sources ready" : "WRS chat";
     if (view === "documents") renderDocuments();
   }
   async function refreshChatSources(snapshotId = "") {
     const result = await api(`/api/case?session_id=${active.id}&snapshot_id=${encodeURIComponent(snapshotId)}`);
     setChatSources(result.snapshot);
+    await refreshLibrary();
   }
   async function initialize() {
     try {
       status = await api("/api/status");
       renderWindchillStatus();
       if (status.chat_acquisition) {
+        $(".workspace-info small").textContent = "Shared document library";
         setChatSources(null);
+        await refreshLibrary();
         $("#model-name").textContent = status.model;
         $("#model-dot").className = "status-dot ready";
         $("#model-setup-note").hidden = true;
-        $("#question").placeholder = "问文档、查下游，或继续追问…";
+        $("#question").placeholder = "Ask about any document, upstream/downstream relations, or follow up…";
         const starters = document.querySelectorAll(".starter");
-        for (const [index, prompt] of ["ST1126-2 下游有几个文件？", "ST1126-2 最近有没有更新？"].entries()) {
+        for (const [index, prompt] of ["How many direct downstream files does ST1126-2 have?", "What are QPR00029's direct downstream documents?"].entries()) {
           starters[index].dataset.prompt = prompt;
           starters[index].querySelector("strong").textContent = prompt;
-          starters[index].querySelector("span:not(.starter-icon):not(.starter-arrow)").textContent = index ? "查询大版本，再按需要比较正文。" : "先查数量，再追问列表或某份文件的内容。";
+          starters[index].querySelector("span:not(.starter-icon):not(.starter-arrow)").textContent = index ? "Explore another document, then ask about its upstream or next layer." : "Get the API count, then ask for the list or a specific file.";
         }
         await refreshSessions();
         let previousId;

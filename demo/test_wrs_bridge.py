@@ -107,7 +107,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_unconnected_page_never_launches_a_browser(self):
         bridge = BrowserBridge(BASE)
-        with self.assertRaisesRegex(ChatError, "不会新开 Edge"):
+        with self.assertRaisesRegex(ChatError, "will not launch Edge"):
             bridge.open()
 
     def test_reconnect_replaces_the_old_page_token(self):
@@ -176,7 +176,7 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(ChatError):
             bridge.authorize("not-the-connection-token")
         answer = []
-        worker = threading.Thread(target=lambda: answer.append(bridge.request(BASE + "/servlet/odata/v7/DocMgmt/Documents", False)))
+        worker = threading.Thread(target=lambda: answer.append(bridge.request(BASE + "/servlet/odata/v5/DocMgmt/Documents", False)))
         worker.start()
         try:
             deadline = time.monotonic() + 5
@@ -233,6 +233,15 @@ class BridgeTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
+
+    def test_connector_has_api_paths_and_no_dom_tree_reader(self):
+        script = bridge_script(BASE, 8767)
+        self.assertIn("application/xml", script)
+        self.assertIn("ancestors|descendants", script)
+        self.assertIn("/servlet/odata/v5/DocMgmt/$metadata", script)
+        self.assertNotIn("Document Tree", script)
+        self.assertNotIn("whereUsed.view", script)
+        self.assertNotIn("__TREE_READ__", script)
 
 
 if __name__ == "__main__":

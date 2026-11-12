@@ -4,6 +4,7 @@ import base64
 from copy import deepcopy
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -12,75 +13,73 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from typing import Callable, Protocol
 
-from chat import ChatService, SessionStore, now, validate_shape
-from llm import ChatError, WRS_PLAN_SCHEMA
-from wrs import WrsClient, latest_major_pair, latest_major_versions, prepare_case, prepare_documents
+from chat import ChatService, SessionStore, now, response_language, validate_shape
+from llm import ChatError, ModelClient, WRS_PLAN_SCHEMA
+from library import DocumentLibrary
+from wrs import RELATION_ENDPOINTS, WrsClient, latest_major_pair, latest_major_versions, prepare_case, prepare_documents
+from wrs_tasks import ReadBudget, ReadTaskStop, create_task, relation_groups, run_task, task_summary
 
 CASE_ID = "wrs-conversation-v1"
 NUMBER = "ST1126-2"
 
 
-class BrowserConnection(Protocol):
+def localized(question: str, english: str, chinese: str) -> str:
+    return chinese if response_language(question) == "Chinese" else english
+
+
+def file_evidence(document: dict, filename: str, source: dict, acquisition: str) -> dict:
+    return {
+        "number": document["Number"], "version": document["Version"],
+        "object_id": document["ID"], "filename": filename,
+        "state": document.get("State", {}).get("Display", ""),
+        "sha256": source["sha256"], "bytes": source["bytes"],
+        "source_fetched_at": source["fetched_at"], "acquisition": acquisition,
+        "saved_to_library": False,
+    }
+
+
+def metadata_relations(tree: dict | None, documents: list[dict], origin: str) -> list[dict]:
+    if (
+        not tree or tree.get("source") != "windchill_structure_api" or tree.get("origin") != origin
+        or tree.get("direction") not in RELATION_ENDPOINTS
+        or tree.get("api_direction") != RELATION_ENDPOINTS[tree["direction"]]
+    ):
+        return []
+    identities = {(doc["ID"], doc["Number"], doc["Version"]) for doc in documents}
+    return [{
+        "root": tree["root_number"], "root_version": tree["root_version"], "root_object_id": tree["root_id"],
+        "direction": tree["direction"], "api_direction": tree["api_direction"],
+        "related_number": child["number"], "related_version": child["version"],
+        "related_object_id": child["object_id"], "fetched_at": tree["fetched_at"],
+        "origin": origin, "scope": tree["scope"],
+    } for child in tree["children"]
+        if (child["object_id"], child["number"], child["version"]) in identities]
+
+
+class SourceConnection(Protocol):
     def open(self) -> None: ...
     def check(self) -> bool: ...
     def request(self, url: str, binary: bool) -> dict: ...
-    def tree(self, document: dict) -> dict: ...
     def close(self) -> None: ...
 
-TREE_READ = r"""() => {
-  const panel = document.getElementById("table__whereUsed.view_TABLE");
-  if (!panel) return {error:"Document Tree has not loaded."};
-  const store = window.Ext?.getCmp("whereUsed.view")?.getStore();
-  const rows = Array.from(panel.querySelectorAll(".x-grid3-row"));
-  const total = store?.getTotalCount(), loaded = store?.getCount();
-  if (!Number.isInteger(total) || total !== loaded || total !== rows.length || !total)
-    return {error:"Document Tree is incomplete or still loading."};
-  const filters = Array.from(panel.querySelectorAll('input[type="text"]')).map(n=>n.value);
-  if (!filters.includes("Latest")) return {error:"Document Tree must use its Latest view."};
-  return {total, nodes:rows.map(row => ({
-    level:Number(row.className.match(/ux-maximgb-tg-level-(\d+)/)?.[1] ?? -1),
-    number:row.querySelector(".x-grid3-col-number")?.textContent.trim(),
-    versions:Array.from(row.querySelectorAll(".x-grid3-col-groupedVersions a")).map(a=>a.textContent.trim())
-  }))};
-}"""
-
-
-def tree_selection(raw: dict, number: str) -> list[dict]:
-    if raw.get("error"):
-        raise ChatError(raw["error"], 502)
-    nodes = raw.get("nodes")
-    if not isinstance(nodes, list) or raw.get("total") != len(nodes):
-        raise ChatError("Document Tree returned an invalid node count.", 502)
-    roots = [node for node in nodes if node.get("level") == 0]
-    if len(roots) != 1 or roots[0].get("number") != number:
-        raise ChatError("Document Tree root does not match the selected parent.", 502)
-    children = []
-    seen = {number}
-    for node in nodes:
-        if node.get("level") == 0:
-            continue
-        if node.get("level") != 1:
-            raise ChatError("The demo requires the initial, direct-child Document Tree view.", 422)
-        versions = node.get("versions")
-        child = node.get("number")
-        if (
-            not isinstance(child, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", child)
-            or child in seen or not isinstance(versions, list) or len(versions) != 1
-            or not isinstance(versions[0], str) or not re.fullmatch(r"[A-Z0-9]+\.[1-9]\d*", versions[0])
-        ):
-            raise ChatError("A tree node has an ambiguous document/version. No source was substituted.", 422)
-        seen.add(child)
-        children.append({"number": child, "version": versions[0]})
-    if len(children) > 10:
-        raise ChatError("Document Tree exceeds the ten-downstream-file demo limit; no partial analysis was made.", 422)
-    return children
-
-
 class CachedClient(WrsClient):
-    def __init__(self, base: str, request: Callable, directory: Path, known: list[dict] | None = None):
-        super().__init__(base, request)
+    def __init__(
+        self, base: str, request: Callable, directory: Path, known: list[dict] | None = None,
+        library: DocumentLibrary | None = None, reuse_library: bool = True,
+        *, api_root: str | None = None, structure_root: str | None = None,
+    ):
+        super().__init__(base, request, api_root=api_root, structure_root=structure_root)
         self.directory = directory
         self.known = known if known is not None else []
+        self.library = library
+        self.reuse_library = reuse_library
+        self.acquisitions: list[dict] = []
+
+    def _record(self, document: dict, name: str, source: dict, method: str) -> tuple[str, dict]:
+        record = file_evidence(document, name, source, method)
+        record["saved_to_library"] = self.library is not None
+        self.acquisitions.append(record)
+        return name, source
 
     def resolve(self, number: str, version: str) -> dict:
         matches = [doc for doc in self.known if doc["Number"] == number and doc["Version"] == version]
@@ -93,10 +92,20 @@ class CachedClient(WrsClient):
         return document
 
     def download(self, document: dict, directory: Path) -> tuple[str, dict]:
+        if self.library and self.reuse_library:
+            retained = self.library.select(document["Number"], document["Version"])
+            if retained and retained["provenance"]["origin"] == self.base and retained["document"]["ID"] == document["ID"]:
+                record, path = self.library.file(retained["id"])
+                source = record["provenance"]
+                name, _ = self.store_file(document, {
+                    "ID": source["content_id"], "FileName": source["original_filename"],
+                    "FileSize": source["bytes"],
+                }, {"encoded": base64.b64encode(path.read_bytes()).decode()}, directory)
+                return self._record(document, name, source, "library")
         key = hashlib.sha256(document["ID"].encode()).hexdigest()
         folder = self.directory / key
         manifest = folder / "source.json"
-        if manifest.exists():
+        if self.reuse_library and manifest.exists() and not (self.library and self.library.cache_invalidated(document["ID"])):
             try:
                 cached = json.loads(manifest.read_text(encoding="utf-8"))
                 provenance = cached["provenance"]
@@ -106,7 +115,10 @@ class CachedClient(WrsClient):
                 body = (folder / filename).read_bytes()
                 if hashlib.sha256(body).hexdigest() != provenance["sha256"]:
                     raise ValueError("Invalid cache hash")
-                if provenance["object_id"] != document["ID"] or provenance["version"] != document["Version"]:
+                if (
+                    provenance["origin"] != self.base or provenance["object_id"] != document["ID"]
+                    or provenance["version"] != document["Version"]
+                ):
                     raise ValueError("Invalid cache identity")
                 metadata = {
                     "ID": provenance["content_id"], "FileName": provenance["original_filename"],
@@ -115,14 +127,18 @@ class CachedClient(WrsClient):
             except (ValueError, KeyError, TypeError):
                 raise ChatError("The retained source cache failed validation. Ask for a fresh version check to reacquire files.", 422) from None
             name, _ = self.store_file(document, metadata, {"encoded": base64.b64encode(body).decode()}, directory)
-            return name, provenance
+            if self.library:
+                self.library.add(directory / name, provenance, document)
+            return self._record(document, name, provenance, "cache")
         folder.mkdir(parents=True, exist_ok=True)
         name, provenance = super().download(document, directory)
         (folder / name).write_bytes((directory / name).read_bytes())
         temporary = manifest.with_suffix(".tmp")
         temporary.write_text(json.dumps({"filename": name, "provenance": provenance}), encoding="utf-8")
         temporary.replace(manifest)
-        return name, provenance
+        if self.library:
+            self.library.add(directory / name, provenance, document)
+        return self._record(document, name, provenance, "downloaded")
 
 
 def empty_case() -> dict:
@@ -140,6 +156,10 @@ def validate_wrs_plan(plan: dict) -> None:
         raise ChatError("The router returned an invalid query or clarification.")
     if (plan["mode"] == "clarification") != bool(plan["clarification"].strip()):
         raise ChatError("The router returned an inconsistent clarification.")
+    if plan["root"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", plan["root"]):
+        raise ChatError("The router returned an invalid relation root.")
+    if plan["mode"] == "impact_analysis" and plan["direction"] != "downstream":
+        raise ChatError("Impact analysis requires the root's downstream structure direction.")
     seen = set()
     for selection in plan["selections"]:
         number, version = selection["number"], selection["version"]
@@ -151,10 +171,12 @@ def validate_wrs_plan(plan: dict) -> None:
         if key in seen:
             raise ChatError("The router repeated a source selection.")
         seen.add(key)
-    if plan["mode"] in {"conversation", "clarification", "follow_up"} and (
-        plan["selections"] or plan["freshness"] != "reuse"
+    if plan["mode"] in {"conversation", "follow_up"} and (
+        plan["selections"] or plan["root"] or plan["freshness"] != "reuse"
     ):
         raise ChatError("A conversational answer cannot request source acquisition.")
+    if plan["mode"] == "clarification" and (plan["root"] or plan["freshness"] != "reuse"):
+        raise ChatError("A clarification can retain selections but cannot request source acquisition.")
 
 
 def plain_turn(question: str, title: str, summary: str, mode: str, *, limitations: list[str] | None = None) -> dict:
@@ -173,19 +195,33 @@ def plain_turn(question: str, title: str, summary: str, mode: str, *, limitation
 class WrsConversation:
     def __init__(
         self, base: str, directory: Path, service_factory: Callable[[dict], ChatService],
-        browser_factory: Callable[[str], BrowserConnection],
+        connection_factory: Callable[[str], SourceConnection], *,
+        api_root: str | None = None, structure_root: str | None = None,
     ):
-        self.base = WrsClient(base, lambda url, binary: {}).base
+        endpoints = WrsClient(base, lambda url, binary: {}, api_root=api_root, structure_root=structure_root)
+        self.base = endpoints.base
+        self.api_root = endpoints.api
+        self.structure_root = endpoints.structure
         self.directory = directory
-        self.store = SessionStore(directory / "conversations", CASE_ID)
+        self.store = SessionStore(
+            directory / "conversations", CASE_ID + "-" + hashlib.sha256(self.base.encode()).hexdigest()[:12],
+        )
+        self.library = DocumentLibrary(directory / "library", self.base)
+        self.library.import_cache(directory / "cache")
         self.service_factory = service_factory
-        self.browser_factory = browser_factory
-        self.browser: BrowserConnection | None = None
+        self.connection_factory = connection_factory
+        self.connection: SourceConnection | None = None
         self._client: WrsClient | None = None
-        self.stage = "问题理解"
+        self.metadata_checks: dict[str, dict] = {}
+        self.acquisitions: list[dict] = []
+        self.refresh_requested = False
+        self.stage = "Question understanding"
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wrs-chat")
         self.lock = threading.Lock()
-        self.state = {"busy": False, "connected": False, "message": "连接已登录的 Windchill 页面后直接提问；无需导入文件。"}
+        self.state = {
+            "busy": False, "connected": False,
+            "message": "Sign in to Windchill, then ask directly; no file import is needed.",
+        }
 
     def status(self) -> dict:
         with self.lock:
@@ -214,6 +250,18 @@ class WrsConversation:
             raise ChatError("The retained source snapshot cannot be read.", 500) from None
         return data
 
+    def delete_session(self, session_id: str) -> None:
+        with self.lock:
+            if self.state["busy"]:
+                raise ChatError("Wait until the current answer finishes before deleting a conversation.", 409)
+            self.store.delete(session_id)
+
+    def delete_library_file(self, identity: str) -> None:
+        with self.lock:
+            if self.state["busy"]:
+                raise ChatError("Wait until the current answer finishes before deleting a library file.", 409)
+            self.library.delete(identity)
+
     def ask(self, session_id: str, question: str) -> dict:
         if not isinstance(question, str) or not 0 < len(question.strip()) <= 6000:
             raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
@@ -221,7 +269,7 @@ class WrsConversation:
         with self.lock:
             if self.state["busy"]:
                 raise ChatError("A WRS answer is already in progress. Wait before retrying.", 409)
-            self.state.update(busy=True, message="正在理解问题和对话上下文…")
+            self.state.update(busy=True, message="Understanding the question and conversation context…")
         future = self.executor.submit(self._ask, session_id, question.strip())
         try:
             return future.result(timeout=280)
@@ -229,60 +277,88 @@ class WrsConversation:
             raise ChatError("WRS is still processing. Reopen this conversation after completion; do not submit a duplicate.", 504) from None
 
     def _connect(self) -> WrsClient:
-        if self.browser is None:
-            self.browser = self.browser_factory(self.base)
-        self.browser.open()
-        if not self.browser.check():
-            raise ChatError("连接的 Windchill 页面尚未通过登录验证。请检查该页面的公司登录后重试；无需导入文件。", 401)
+        if self.connection is None:
+            self.connection = self.connection_factory(self.base)
+        self.connection.open()
+        if not self.connection.check():
+            raise ChatError("The Windchill connection is not authenticated. Sign in and retry; no file import is needed.", 401)
         with self.lock:
             self.state["connected"] = True
-        return WrsClient(self.base, self.browser.request)
+        return WrsClient(
+            self.base, self.connection.request, api_root=self.api_root, structure_root=self.structure_root,
+        )
 
     def _live(self) -> WrsClient:
         if self._client is None:
-            self.stage = "Windchill 连接／读取"
-            self.progress("正在连接已有 Windchill 页面并读取所需数据…")
+            self.stage = "Windchill connection and retrieval"
+            self.progress("Verifying Windchill access and reading the requested data…")
             self._client = self._connect()
         return self._client
 
+    def _document(self, context: dict, number: str, version: str = "") -> dict:
+        catalog = context.setdefault("document_rows", {})
+        if number not in catalog:
+            catalog[number] = self._live().documents(number)
+            context["queried_at"] = now()
+            if catalog[number]:
+                latest = latest_major_versions(catalog[number], number)[-1]
+                self.metadata_checks[number] = {
+                    "number": number, "queried_at": context["queried_at"],
+                    "latest_visible_version": latest["Version"], "latest_object_id": latest["ID"],
+                }
+        rows = catalog[number]
+        if not rows:
+            raise ChatError(f"No visible document records were returned for {number}.", 422)
+        if version and "." in version:
+            exact = [row for row in rows if row.get("Version") == version]
+            if not exact:
+                document = self._live().resolve(number, version)
+                rows.append(document)
+                exact = [document]
+            identities = {row.get("ID") for row in exact}
+            if len(identities) != 1 or None in identities:
+                raise ChatError("The explicitly requested document version is ambiguous.", 422)
+            return exact[0]
+        selected = [row for row in rows if row.get("Revision") == version] if version else rows
+        if not selected:
+            raise ChatError(f"{number} {version}: no visible requested revision. No version was substituted.", 422)
+        return latest_major_versions(selected, number)[-1]
+
     def _root(self, context: dict) -> dict:
+        number = context.get("number", NUMBER)
         if not context.get("rows") and context.get("old") and context.get("new"):
             context["rows"] = [context["old"], context["new"]]
         if not context.get("rows"):
-            rows = self._live().documents(NUMBER)
-            latest = latest_major_versions(rows, NUMBER)[-1]
+            latest = self._document(context, number, context.get("root_version", ""))
+            rows = context["document_rows"][number]
             # Older sessions may already pin a version; do not silently move that pin.
             if context.get("new") and context["new"]["ID"] != latest["ID"]:
-                raise ChatError("保留版本与当前查询不同，请明确查询最新版本后再继续。已有快照未替换。", 409)
+                raise ChatError("The retained version differs from the current query. Explicitly request the latest version to continue; the existing snapshot was preserved.", 409)
             context.update(rows=rows, new=latest, queried_at=now())
         context.setdefault("cache_id", uuid.uuid4().hex)
         return context["new"]
 
     def _pair(self, context: dict) -> tuple[dict, dict]:
         self._root(context)
-        old, new = latest_major_pair(context["rows"], NUMBER)
+        old, new = latest_major_pair(context["rows"], context.get("number", NUMBER))
         context.update(old=old, new=new)
         return old, new
 
-    def _tree(self, context: dict) -> dict:
+    def _tree(self, context: dict, direction: str = "downstream") -> dict:
         root = self._root(context)
-        if "tree" not in context:
-            self._live()
-            if self.browser is None:
-                raise ChatError("Windchill 页面未连接。", 401)
-            self.stage = "Document Tree 读取"
-            self.progress("正在读取 Document Tree / Latest 的直接下游…")
-            tree = self.browser.tree(root)
-            if tree.get("root_id") != root["ID"] or tree.get("view") != "Latest" or tree.get("scope") != "direct_children":
-                raise ChatError("Document Tree 的根节点、版本或范围不匹配。", 502)
-            children = tree.get("children")
-            if not isinstance(children, list):
-                raise ChatError("Document Tree 未返回完整节点列表。", 502)
-            tree_selection({"total": len(children) + 1, "nodes": [
-                {"level": 0, "number": NUMBER},
-                *[{"level": 1, "number": child.get("number"), "versions": [child.get("version")]} for child in children],
-            ]}, NUMBER)
-            context["tree"] = {**tree, "fetched_at": tree.get("fetched_at") or now()}
+        tree = context.get("tree")
+        if (
+            not tree or tree.get("source") != "windchill_structure_api"
+            or tree.get("root_id") != root["ID"] or tree.get("direction") != direction
+        ):
+            self.stage = "Structure API retrieval"
+            self.progress(f"Reading {direction} relations of {root['Number']} {root['Version']} through the API…")
+            tree = self._live().tree(root, direction)
+            context["tree"] = tree
+            known = context.setdefault("resolved", [])
+            for document in tree["documents"]:
+                if not any(doc["ID"] == document["ID"] for doc in known):
+                    known.append(document)
         return context["tree"]
 
     def _selections(self, plan: dict, context: dict) -> list[dict]:
@@ -290,45 +366,73 @@ class WrsConversation:
         if not requested:
             requested = (
                 self._tree(context)["children"] if plan["mode"] == "impact_analysis"
-                else context.get("active_selections") or [{"number": NUMBER, "version": ""}]
+                else context.get("active_selections") or [{"number": context.get("number", NUMBER), "version": ""}]
             )
         result = []
         for selection in requested:
             number, version = selection["number"].upper(), selection["version"]
-            if number == NUMBER:
-                self._root(context)
-                if version:
-                    rows = [row for row in context["rows"] if (
-                        row["Version"] == version if "." in version else row["Revision"] == version
-                    )]
-                    document = latest_major_versions(rows, NUMBER)[-1]
-                else:
-                    document = context["new"]
-                exact = {"number": number, "version": document["Version"]}
-            else:
+            if plan["mode"] == "impact_analysis":
                 tree = self._tree(context)
                 matches = [child for child in tree["children"] if child["number"].upper() == number]
                 if len(matches) != 1:
-                    raise ChatError(f"{number} 不在本次 Document Tree 的直接下游范围内；没有获取或替换其他文件。", 422)
-                exact = matches[0]
+                    raise ChatError(f"{number} is not in the root's returned direct downstream API relations.", 422)
+                exact = {"number": matches[0]["number"], "version": matches[0]["version"]}
                 if version and version not in {exact["version"], exact["version"].split(".")[0]}:
-                    raise ChatError(f"请求的 {number} {version} 不在当前树范围；当前为 {exact['version']}，未静默换版。", 422)
+                    raise ChatError(f"Requested {number} {version} is outside the API relation scope; the available version is {exact['version']}. No version was silently substituted.", 422)
+            else:
+                document = self._document(context, number, version)
+                exact = {"number": document["Number"], "version": document["Version"]}
+                known = context.setdefault("resolved", [])
+                if not any(doc["ID"] == document["ID"] for doc in known):
+                    known.append(document)
             if exact in result:
                 raise ChatError("Multiple requested selections resolved to the same version.", 422)
             result.append(exact)
         return result
 
-    def _cached_client(self, context: dict) -> CachedClient:
+    def _cached_client(self, context: dict, *, refresh: bool = False) -> CachedClient:
         if not re.fullmatch(r"[a-f0-9]{32}", context["cache_id"]):
             raise ChatError("Invalid retained cache identity.", 500)
         known = context.setdefault("resolved", [])
-        for doc in context["rows"]:
+        for doc in context.get("rows", []):
             if not any(item["ID"] == doc["ID"] for item in known):
                 known.append(doc)
-        return CachedClient(
+        client = CachedClient(
             self.base, lambda url, binary: self._live().request(url, binary),
-            self.directory / "cache" / context["cache_id"], known,
+            self.directory / "cache" / context["cache_id"], known, self.library,
+            reuse_library=not refresh,
+            api_root=self.api_root, structure_root=self.structure_root,
         )
+        client.acquisitions = self.acquisitions
+        return client
+
+    def _execution_evidence(self, documents: list[dict]) -> dict:
+        files = []
+        for doc in documents:
+            source = doc["provenance"]
+            acquired = next((
+                item for item in reversed(self.acquisitions)
+                if item["object_id"] == source["object_id"] and item["sha256"] == source["sha256"]
+            ), None)
+            if acquired:
+                record = dict(acquired)
+            else:
+                record = file_evidence(
+                    {"Number": source["number"], "Version": source["version"],
+                     "ID": source["object_id"], "State": source["state"]},
+                    doc["filename"], source, "snapshot",
+                )
+                saved = self.library.select(source["number"], source["version"])
+                if saved and saved["provenance"]["object_id"] == source["object_id"] and saved["provenance"]["sha256"] == source["sha256"]:
+                    self.library.file(saved["id"])
+                    record["saved_to_library"] = True
+            check = self.metadata_checks.get(source["number"])
+            record["latest_visible_verified"] = bool(check and check["latest_object_id"] == source["object_id"])
+            files.append(record)
+        return {
+            "origin": self.base, "refresh_requested": self.refresh_requested,
+            "metadata_checks": list(self.metadata_checks.values()), "files": files,
+        }
 
     def _save_snapshot(self, session: dict, context: dict, data: dict) -> None:
         snapshots = self.directory / "snapshots"
@@ -345,10 +449,9 @@ class WrsConversation:
         self, session: dict, question: str, data: dict, plan: dict, ids: list[str],
         previous: dict | None = None, tool_result: dict | None = None,
     ) -> dict:
-        self.stage = "检索／模型生成与证据校验"
-        self.progress("正在基于保留原文回答并校验引用…" if previous else "正在检索相关条款、生成答案并校验引用…")
+        self.stage = "Retrieval, generation, and evidence validation"
+        self.progress("Answering from retained source text and validating citations…" if previous else "Retrieving relevant clauses, generating an answer, and validating citations…")
         service = self.service_factory(data)
-        service.answer_language = "Chinese" if re.search(r"[\u3400-\u9fff]", question) else "English"
         service.strict_comparison_coverage = True
         service.bind_impact_citations = True
         service.store = SessionStore(self.directory / "analysis_sessions", data["case_id"])
@@ -360,8 +463,21 @@ class WrsConversation:
             "mode": "document_qa" if previous else legacy_mode,
             "document_ids": ids, "change_ids": [], "query": plan["query"], "clarification": "",
         }
+        documents = [*data["parents"].values(), *data["children"]]
+        if previous:
+            retained_ids = {source["document_id"] for source in previous["sources"]}
+            documents = [doc for doc in documents if doc["id"] in retained_ids]
+        elif legacy_mode in {"change_summary", "impact_analysis"}:
+            documents = [
+                *data["parents"].values(),
+                *[doc for doc in data["children"] if legacy_mode == "impact_analysis" and doc["id"] in ids],
+            ]
+        elif legacy_mode == "document_qa" and ids:
+            documents = [doc for doc in documents if doc["id"] in ids]
+        execution = self._execution_evidence(documents) if documents else None
         result = service.ask(
             session["id"], question, plan=inner, evidence_turn=previous, tool_result=tool_result,
+            execution_evidence=execution,
         )
         turn = result["turns"][-1]
         if data["case_id"] != CASE_ID:
@@ -380,6 +496,7 @@ class WrsConversation:
     ) -> dict:
         reply_plan = {
             **plan, "mode": "conversation", "selections": [], "freshness": "reuse",
+            "root": "", "direction": "downstream",
             "query": f"Answer the user's question using the verified {mode} tool result.",
             "clarification": "",
         }
@@ -392,29 +509,178 @@ class WrsConversation:
         summary = turn["answer"]["summary"]
         missing = [line for line in verified_details if line not in summary]
         if missing:
-            turn["answer"]["summary"] = summary.rstrip() + "\n\n程序核对结果：\n" + "\n".join(missing)
+            header = localized(question, "Programmatic verification:", "程序核对结果：")
+            turn["answer"]["summary"] = summary.rstrip() + "\n\n" + header + "\n" + "\n".join(missing)
         if result.get("fetched_at"):
             turn["answer"]["limitations"].append(
-                f"查询范围：{result.get('scope', 'Document Tree / Latest')}；读取时间：{result['fetched_at']}。"
+                localized(
+                    question,
+                    f"Query scope: {result.get('scope', 'metadata')}; retrieved at {result['fetched_at']}.",
+                    f"查询范围：{result.get('scope', '元数据')}；读取时间：{result['fetched_at']}。",
+                )
             )
         elif result.get("queried_at"):
             turn["answer"]["limitations"].append(
-                f"元数据读取时间：{result['queried_at']}；生命周期状态不等同正式生效判定。"
+                localized(
+                    question,
+                    f"Metadata retrieved at {result['queried_at']}; lifecycle state does not establish formal effectiveness.",
+                    f"元数据读取时间：{result['queried_at']}；生命周期状态不等同正式生效判定。",
+                )
             )
         if result.get("disclaimer"):
             turn["answer"]["limitations"].append(result["disclaimer"])
+        if result.get("coverage"):
+            turn["answer"]["limitations"].append(result["coverage"])
+        return turn
+
+    def _read_task(self, session: dict, question: str, plan: dict, client: ModelClient, catalog: dict,
+                   history: list[dict], groups: dict) -> dict:
+        self.stage = "Read-only task planning"
+        self.progress("Planning the complete document scope and read-only query steps…")
+        if plan["selections"]:
+            session["read_task_draft"] = {"goal": question, "targets": deepcopy(plan["selections"])}
+            self.store.save(session)
+        spec = client.plan_read_task(question, catalog, history, plan)
+        task = create_task(spec, plan, groups, session.get("read_task"), self.base)
+        session.pop("read_task_draft", None)
+        session["read_task"] = task
+        self._active_read_task = task
+        budget: ReadBudget | None = None
+
+        def persist() -> None:
+            session["updated_at"] = now()
+            self.store.save(session)
+
+        def query(target: dict, definition: dict) -> dict:
+            nonlocal budget
+            if budget is None:
+                try:
+                    source = self._live()
+                except ChatError as error:
+                    raise ReadTaskStop(str(error), error.status) from error
+                budget = ReadBudget(source.request, task)
+                self._client = WrsClient(
+                    self.base, budget, api_root=self.api_root, structure_root=self.structure_root,
+                )
+            budget.check()
+            document = self._document(task_context, target["number"], target["version"])
+            result = {
+                "number": document["Number"], "version": document["Version"],
+                "object_id": document["ID"], "queried_at": self.metadata_checks[document["Number"]]["queried_at"],
+            }
+            if definition["tool"] == "metadata":
+                result.update(name=document.get("Name", ""), state=document.get("State", {}).get("Display", ""),
+                              last_modified=document.get("LastModified", ""))
+            else:
+                key = (document["ID"], definition["direction"])
+                if key not in trees:
+                    trees[key] = self._live().tree(document, definition["direction"])
+                tree = trees[key]
+                result.update(
+                    direction=tree["direction"], api_direction=tree["api_direction"],
+                    direct_child_count=len(tree["children"]), children=tree["children"],
+                    fetched_at=tree["fetched_at"], coverage=tree["coverage"],
+                )
+            return result
+
+        self.stage = "Read-only task execution"
+        task_context: dict = {}
+        trees: dict = {}
+        run_task(task, query, persist, self.progress)
+        if task.get("error_status") in {401, 403}:
+            with self.lock:
+                self.state["connected"] = False
+        result = task_summary(task)
+        counts = task["progress"]
+        details = [localized(
+            question,
+            f"Task {task['status']}: {counts['succeeded']}/{counts['total']} operations succeeded; "
+            f"{counts['failed']} failed, {counts['pending']} pending; "
+            f"{counts['steps_completed']}/{counts['steps_total']} steps complete.",
+            f"任务状态 {task['status']}：{counts['succeeded']}/{counts['total']} 项操作成功；"
+            f"{counts['failed']} 项失败，{counts['pending']} 项待处理；"
+            f"{counts['steps_completed']}/{counts['steps_total']} 个步骤完成。",
+        )]
+        result["disclaimer"] = localized(
+            question,
+            "Counts cover accessible direct relations under the API's version configuration, not recursive totals "
+            "or a permission-independent guarantee. Structural links are not proof of business impact. "
+            "Full requested lists and per-item errors are retained in the task evidence card and export.",
+            "数量仅代表 API 版本配置下可见的直接关系，不是递归总数或不受权限影响的完整性保证。"
+            "结构关系不能证明业务影响。完整列表和逐项错误保存在任务证据卡及导出中。",
+        )
+        turn = self._tool_reply(session, question, plan, "tool_task", result, details)
+        turn["task_evidence"] = deepcopy(task)
+        return turn
+
+    def _library_answer(self, session: dict, question: str, plan: dict, context: dict) -> dict | None:
+        mode = plan["mode"]
+        if mode not in {"document_qa", "change_summary"} or plan["freshness"] == "refresh":
+            return None
+        requested = plan["selections"] or (
+            context.get("active_selections", []) if mode == "document_qa" else []
+        ) or [{"number": context.get("number", NUMBER), "version": ""}]
+        records = []
+        if mode == "change_summary" and len(requested) == 1 and not requested[0]["version"]:
+            number = requested[0]["number"].upper()
+            saved = [row for row in self.library.list() if row["document"]["Number"].upper() == number]
+            if not saved:
+                return None
+            majors = latest_major_versions([row["document"] for row in saved], saved[0]["document"]["Number"])
+            if len(majors) < 2:
+                return None
+            requested = [{"number": number, "version": doc["Version"]} for doc in majors[-2:]]
+        for item in requested:
+            record = self.library.select(item["number"], item["version"])
+            if record is None:
+                return None
+            records.append(record)
+        if mode == "change_summary" and (
+            len(records) != 2 or records[0]["document"]["Number"] != records[1]["document"]["Number"]
+            or records[0]["id"] == records[1]["id"]
+        ):
+            raise ChatError("Choose two different saved versions of the same document for comparison.", 422)
+        selections = [{"number": row["document"]["Number"], "version": row["document"]["Version"]} for row in records]
+        context.setdefault("cache_id", uuid.uuid4().hex)
+        known = context.setdefault("resolved", [])
+        for row in records:
+            if not any(doc["ID"] == row["document"]["ID"] for doc in known):
+                known.append(row["document"])
+        client = self._cached_client(context)
+        self.stage = "Shared library retrieval"
+        self.progress("Using saved file versions from the shared document library…")
+        if mode == "change_summary":
+            old, new = selections
+            data = prepare_case(client, self.directory / "cases", {
+                "number": old["number"], "old_version": old["version"], "new_version": new["version"],
+                "children": [],
+            }, self.progress)
+            ids = []
+        else:
+            data = prepare_documents(client, self.directory / "cases", selections, context.get("number", NUMBER), self.progress)
+            ids = [doc["id"] for doc in [*data["parents"].values(), *data["children"]]]
+        self._save_snapshot(session, context, data)
+        context["active_selections"] = selections
+        turn = self._run_analysis(session, question, data, plan, ids)
         return turn
 
     def _answer(self, session: dict, question: str, plan: dict, context: dict) -> dict:
         mode = plan["mode"]
+        number = context.get("number", NUMBER)
         if mode == "clarification":
-            return plain_turn(question, "确认一下", plan["clarification"], mode)
+            return plain_turn(question, localized(question, "Clarification", "确认一下"), plan["clarification"], mode)
         if mode == "conversation":
             return self._run_analysis(session, question, empty_case(), plan, [])
         if mode == "follow_up":
             previous = next((turn for turn in reversed(session["turns"]) if turn["status"] == "complete"), None)
             if not previous:
-                return plain_turn(question, "确认一下", "你想让我解释哪份文档或哪一条回答？", "clarification")
+                return plain_turn(
+                    question,
+                    localized(question, "Clarification", "确认一下"),
+                    localized(question, "Which document or previous answer would you like me to explain?",
+                              "你想让我解释哪份文档或哪一条回答？"),
+                    "clarification",
+                )
             if not previous.get("sources"):
                 reply_plan = {**plan, "mode": "conversation"}
                 turn = self._run_analysis(session, question, empty_case(), reply_plan, [])
@@ -425,49 +691,98 @@ class WrsConversation:
                 raise ChatError("The previous answer's source snapshot is unavailable.", 500)
             return self._run_analysis(session, question, data, plan, [], previous)
 
-        if mode in {"tree_count", "tree_list", "version_check", "change_summary"}:
-            if any(item["number"].upper() != NUMBER for item in plan["selections"]):
-                raise ChatError("此操作仅适用于 ST1126-2；下游正文可单独提问，未查询其他根文档。", 422)
+        library_turn = self._library_answer(session, question, plan, context)
+        if library_turn is not None:
+            return library_turn
+
         if mode == "version_check":
             self._root(context)
-            majors = latest_major_versions(context["rows"], NUMBER)
+            majors = latest_major_versions(context["rows"], number)
             old = majors[-2] if len(majors) > 1 else None
             new = majors[-1]
-            previous_major = session.get("wrs_context", {}).get("new", {}).get("Revision")
+            previous_context = session.get("wrs_context", {})
+            previous_major = (
+                previous_context.get("new", {}).get("Revision")
+                if previous_context.get("number", NUMBER) == number else None
+            )
             result = {
-                "number": NUMBER, "previous_major": old["Revision"] if old else None, "latest_major": new["Revision"],
+                "number": number, "previous_major": old["Revision"] if old else None, "latest_major": new["Revision"],
                 "old_version": old["Version"] if old else None, "latest_version": new["Version"],
-                "old_state": old.get("State", {}).get("Display", "未提供") if old else None,
-                "latest_state": new.get("State", {}).get("Display", "未提供"),
+                "old_state": old.get("State", {}).get("Display", localized(question, "Not provided", "未提供")) if old else None,
+                "latest_state": new.get("State", {}).get("Display", localized(question, "Not provided", "未提供")),
                 "same_major_as_previous_check": previous_major == new["Revision"],
                 "queried_at": context["queried_at"],
                 "has_comparison_baseline": old is not None,
-                "disclaimer": "当前可见版本不代表今天发布或正式生效。",
+                "disclaimer": localized(
+                    question,
+                    "A currently visible version does not prove that the document was released or became effective today.",
+                    "当前可见版本不代表今天发布或正式生效。",
+                ),
             }
-            verified_details = [f"最新大版本 {new['Revision']} · {new['Version']}"]
+            verified_details = [localized(
+                question,
+                f"Latest major revision: {new['Revision']} · {new['Version']}",
+                f"最新大版本 {new['Revision']} · {new['Version']}",
+            )]
+            if result["same_major_as_previous_check"]:
+                verified_details.insert(0, localized(
+                    question,
+                    f"No new major revision since the previous check; current iteration: {new['Version']}.",
+                    f"自上次检查没有新增大版本；当前迭代：{new['Version']}。",
+                ))
             if old:
-                verified_details.insert(0, f"{old['Revision']} → {new['Revision']}")
-                verified_details.insert(1, f"{old['Version']} → {new['Version']}")
-                verified_details.append(str(result["old_state"]))
+                verified_details.insert(0, localized(
+                    question, f"Major revision change: {old['Revision']} → {new['Revision']}",
+                    f"大版本变化：{old['Revision']} → {new['Revision']}",
+                ))
+                verified_details.insert(1, localized(
+                    question, f"Version change: {old['Version']} → {new['Version']}",
+                    f"版本变化：{old['Version']} → {new['Version']}",
+                ))
+                verified_details.append(localized(
+                    question, f"Previous state: {result['old_state']}",
+                    f"旧状态：{result['old_state']}",
+                ))
             else:
-                result["disclaimer"] += " 当前只看到一个大版本，不能据此比较更新前后差异。"
+                result["disclaimer"] += localized(
+                    question,
+                    " Only one major revision is currently visible, so no before-and-after comparison is possible.",
+                    " 当前只看到一个大版本，不能据此比较更新前后差异。",
+                )
+            verified_details.append(localized(
+                question, f"Current state: {result['latest_state']}",
+                f"当前状态：{result['latest_state']}",
+            ))
             turn = self._tool_reply(
                 session, question, plan, mode, result, [*verified_details, str(result["latest_state"])],
             )
             turn["version_evidence"] = {"old": old, "new": new, "queried_at": context["queried_at"]}
             return turn
         if mode in {"tree_count", "tree_list"}:
-            tree = self._tree(context)
+            direction = plan["direction"]
+            tree = self._tree(context, direction)
+            children = tree["children"] if mode == "tree_list" else [
+                {key: child[key] for key in ("number", "version", "object_id")}
+                for child in tree["children"][:12]
+            ]
             result = {
-                "root": NUMBER, "view": tree["view"], "scope": tree["scope"],
+                "root": number, "root_version": tree["root_version"],
+                "origin": self.base, "direction": direction, "api_direction": tree["api_direction"],
+                "view": tree["view"], "scope": tree["scope"],
                 "root_excluded": True, "direct_child_count": len(tree["children"]),
-                "children": tree["children"] if mode == "tree_list" else [],
-                "fetched_at": tree["fetched_at"],
-                "disclaimer": "仅当前树视图的直接子项，不包含根节点或更深层级。",
+                "children": children, "children_complete": len(children) == len(tree["children"]),
+                "fetched_at": tree["fetched_at"], "coverage": tree["coverage"],
             }
-            details = [f"直接下游数量：{len(tree['children'])}"]
+            details = [localized(
+                question, f"{number} {tree['root_version']} · {direction}",
+                f"{number} {tree['root_version']} · {'下游' if direction == 'downstream' else '上游'}",
+            ), localized(
+                question, f"Direct {direction} count: {len(tree['children'])}",
+                f"直接{'下游' if direction == 'downstream' else '上游'}数量：{len(tree['children'])}",
+            )]
             if mode == "tree_list":
-                details.extend(f"{child['number']} {child['version']}" for child in tree["children"])
+                details.extend(f"{child['number']} · {child['version']}" for child in tree["children"])
+            context["relation_direction"] = direction
             turn = self._tool_reply(session, question, plan, mode, result, details)
             turn["tree_evidence"] = tree
             return turn
@@ -476,16 +791,23 @@ class WrsConversation:
             client = self._cached_client(context)
             docs = [client.resolve(item["number"], item["version"]) for item in selections]
             records = [{
-                "number": doc["Number"], "name": doc.get("Name", "名称未提供"),
+                "number": doc["Number"],
+                "name": doc.get("Name", localized(question, "Name not provided", "名称未提供")),
                 "revision": doc.get("Revision"), "version": doc["Version"],
-                "state": doc.get("State", {}).get("Display", "状态未提供"),
-                "last_modified": doc.get("LastModified", "未提供"),
+                "state": doc.get("State", {}).get("Display", localized(question, "State not provided", "状态未提供")),
+                "last_modified": doc.get("LastModified", localized(question, "Not provided", "未提供")),
             } for doc in docs]
             context["active_selections"] = selections
+            relation_tree = context.get("tree") or session.get("wrs_context", {}).get("tree")
             turn = self._tool_reply(
                 session, question, plan, mode,
-                {"records": records, "queried_at": context["queried_at"],
-                 "disclaimer": "生命周期状态是元数据，不等同正式生效判定。"},
+                {"records": records, "relations": metadata_relations(relation_tree, docs, self.base),
+                 "queried_at": context["queried_at"],
+                 "disclaimer": localized(
+                     question,
+                     "Lifecycle state is metadata and does not establish formal effectiveness.",
+                     "生命周期状态是元数据，不等同正式生效判定。",
+                 )},
                 [
                     f"{record['number']} {record['version']} · {record['state']}"
                     for record in records
@@ -495,15 +817,22 @@ class WrsConversation:
             return turn
 
         if mode in {"change_summary", "impact_analysis"}:
-            old, new = self._pair(context)
+            if mode == "change_summary" and len(plan["selections"]) == 2:
+                if any(not item["version"] for item in plan["selections"]):
+                    raise ChatError("Select two explicit versions or request the latest major pair.", 422)
+                exact_pair = self._selections(plan, context)
+                old, new = [self._document(context, item["number"], item["version"]) for item in exact_pair]
+                context.update(old=old, new=new)
+            else:
+                old, new = self._pair(context)
             selections = [] if mode == "change_summary" else self._selections(plan, context)
             if mode == "change_summary" and any(item["version"] and item["version"] not in {
                 old["Version"], old["Revision"], new["Version"], new["Revision"],
             } for item in plan["selections"]):
-                raise ChatError("只支持当前最新两个大版本的差异比较；未替换明确请求的其他版本。", 422)
-            if mode == "impact_analysis" and (not selections or any(item["number"] == NUMBER for item in selections)):
-                raise ChatError("没有选定可分析的直接下游；不能据此推断没有影响。请明确下游编号。", 422)
-            wanted = [{"number": NUMBER, "version": old["Version"]}, {"number": NUMBER, "version": new["Version"]}, *selections]
+                raise ChatError("Only the latest two major revisions are supported for comparison. The explicitly requested versions were not substituted.", 422)
+            if mode == "impact_analysis" and (not selections or any(item["number"] == number for item in selections)):
+                raise ChatError("No direct downstream documents were selected for analysis. This does not establish that there is no impact; specify a downstream document number.", 422)
+            wanted = [{"number": number, "version": old["Version"]}, {"number": number, "version": new["Version"]}, *selections]
         else:
             selections = self._selections(plan, context)
             wanted = selections
@@ -511,40 +840,71 @@ class WrsConversation:
         available = {(doc["provenance"]["number"], doc["provenance"]["version"]): doc
                      for doc in [*data["parents"].values(), *data["children"]]} if data else {}
         suitable = data is not None and all((item["number"], item["version"]) in available for item in wanted)
+        if suitable:
+            suitable = not any(
+                self.library.is_deleted(available[(item["number"], item["version"])]["provenance"]["object_id"])
+                for item in wanted
+            )
         suitable = suitable and (mode == "document_qa" or data["source_mode"] != "wrs_documents")
         if mode == "impact_analysis":
-            suitable = suitable and "document_tree" in data["scenario"]
+            retained_tree = data["scenario"].get("document_tree", {}) if data else {}
+            suitable = suitable and (
+                retained_tree.get("root_id") == context["new"]["ID"]
+                and retained_tree.get("direction") == "downstream"
+                and retained_tree.get("source") == "windchill_structure_api"
+            )
         if not suitable or plan["freshness"] == "refresh":
-            self.stage = "文件获取／解析"
-            cached = self._cached_client(context)
+            self.stage = "Document retrieval and parsing"
+            cached = self._cached_client(context, refresh=plan["freshness"] == "refresh")
             if mode == "document_qa":
-                data = prepare_documents(cached, self.directory / "cases", wanted, NUMBER, self.progress, context.get("tree"))
+                data = prepare_documents(cached, self.directory / "cases", wanted, number, self.progress, context.get("tree"))
             else:
                 data = prepare_case(cached, self.directory / "cases", {
-                    "number": NUMBER, "old_version": old["Version"], "new_version": new["Version"],
+                    "number": number, "old_version": old["Version"], "new_version": new["Version"],
                     "children": selections,
-                }, self.progress, tree=context.get("tree") if mode == "impact_analysis" else None, major_revisions=True)
+                }, self.progress, tree=context.get("tree") if mode == "impact_analysis" else None,
+                    major_revisions=mode == "impact_analysis" or len(plan["selections"]) != 2)
             self._save_snapshot(session, context, data)
         ids = [doc["id"] for doc in [*data["parents"].values(), *data["children"]]
                if any(doc["provenance"]["number"] == item["number"] and doc["provenance"]["version"] == item["version"] for item in selections)]
         context["active_selections"] = wanted if mode == "change_summary" else selections
         session["wrs_context"] = context
         turn = self._run_analysis(session, question, data, plan, ids)
-        turn["answer"]["limitations"].append("依据已获取的指定版本原文，不是实时同步。各文件获取时间见来源；如需最新资料，请明确要求刷新。")
         return turn
 
     def _ask(self, session_id: str, question: str) -> dict:
         started = time.monotonic()
         session = self.store.load(session_id)
         self._client = None
-        self.stage = "问题理解／模型路由"
+        self.metadata_checks = {}
+        self.acquisitions = []
+        self.refresh_requested = False
+        self._active_read_task = None
+        self.stage = "Question understanding and routing"
         try:
             planner = self.service_factory(empty_case())
             if not planner.client:
-                raise ChatError(planner.config_error or "模型未配置，无法理解问题。", 503)
+                raise ChatError(planner.config_error or "The model is not configured; the question cannot be routed.", 503)
             retained = session.get("wrs_context", {})
-            catalog = {"wrs_scope": NUMBER, "active_selections": retained.get("active_selections", []),
-                       "parent": retained.get("new"), "tree": retained.get("tree")}
+            groups = relation_groups(session)
+            catalog = {"wrs_scope": "all_visible_documents", "default_root": NUMBER,
+                       "root": retained.get("number", NUMBER),
+                       "direction": retained.get("relation_direction", "downstream"),
+                       "active_selections": retained.get("active_selections", []),
+                       "parent": retained.get("new"), "tree": retained.get("tree"),
+                       "relation_groups": [
+                           {**group, "targets": group["targets"][:12], "selectable": group["count"] <= 12}
+                           for group in groups.values()
+                       ],
+                       "read_task": ({
+                           **task_summary(session["read_task"]),
+                           "step_definitions": [step["definition"] for step in session["read_task"]["steps"]],
+                       } if session.get("read_task") else None),
+                       "pending_read_scope": session.get("read_task_draft"),
+                       "library": [{
+                           "number": row["document"]["Number"], "name": row["document"].get("Name", ""),
+                           "version": row["document"]["Version"],
+                       } for row in self.library.list()]}
             history = []
             for saved in [turn for turn in session["turns"] if turn["status"] == "complete"][-4:]:
                 answer = saved["answer"]
@@ -561,34 +921,70 @@ class WrsConversation:
                 })
             plan = planner.client.plan(question, catalog, history)
             validate_wrs_plan(plan)
+            if plan["mode"] == "clarification" and plan["selections"]:
+                session["read_task_draft"] = {"goal": question, "targets": deepcopy(plan["selections"])}
+            if plan["mode"] in {"metadata", "tree_count", "tree_list"} and len(plan["selections"]) > 1:
+                plan = {**plan, "mode": "tool_task"}
             refresh = plan["freshness"] == "refresh" or plan["mode"] == "version_check"
-            context = {"number": NUMBER} if refresh else deepcopy(retained)
+            self.refresh_requested = refresh
+            number = (retained.get("number", NUMBER) if plan["mode"] == "tool_task"
+                      else plan["root"].upper() or retained.get("number", NUMBER))
+            if plan["mode"] in {"tree_count", "tree_list", "version_check", "change_summary"} and plan["selections"]:
+                number = plan["root"].upper() or plan["selections"][0]["number"].upper()
+                if any(item["number"].upper() != number for item in plan["selections"]):
+                    raise ChatError("This operation needs a single document root, not unrelated documents.", 422)
+                if plan["mode"] in {"tree_count", "tree_list"} and len(plan["selections"]) != 1:
+                    raise ChatError("A relation query needs one exact root version.", 422)
+            context = {"number": number} if refresh and plan["mode"] != "tool_task" else deepcopy(retained)
+            if context.get("number", NUMBER) != number:
+                for key in ("rows", "old", "new", "tree", "root_version", "active_selections"):
+                    context.pop(key, None)
+            context["number"] = number
+            context.setdefault("cache_id", uuid.uuid4().hex)
+            if plan["mode"] in {"tree_count", "tree_list"} and plan["selections"]:
+                version = plan["selections"][0]["version"]
+                if version != context.get("root_version", ""):
+                    for key in ("rows", "old", "new", "tree"):
+                        context.pop(key, None)
+                context["root_version"] = version
             if not refresh and context.get("snapshot_id") and "tree" not in context:
                 snapshot = self.snapshot(session["id"])
                 tree = snapshot["scenario"].get("document_tree") if snapshot else None
-                if tree and tree["root_id"] == context.get("new", {}).get("ID"):
+                if tree and tree.get("source") == "windchill_structure_api" and tree["root_id"] == context.get("new", {}).get("ID"):
                     context["tree"] = tree
-            turn = self._answer(session, question, plan, context)
+            turn = (self._read_task(session, question, plan, planner.client, catalog, history, groups)
+                    if plan["mode"] == "tool_task" else self._answer(session, question, plan, context))
             turn["wrs_plan"] = plan
-            if context.get("new"):
+            if plan["mode"] not in {"conversation", "clarification", "follow_up"}:
                 session["wrs_context"] = context
             turn["duration_ms"] = round((time.monotonic() - started) * 1000)
             session["turns"].append(turn)
-            self.progress("回答已保存，可以继续追问或换一个问题。")
+            self.progress("The answer was saved. You can ask a follow-up or start a new question.")
         except (ChatError, OSError) as error:
             if isinstance(error, ChatError):
                 message = str(error)
             else:
-                message = "本地来源或对话文件读写失败。请检查磁盘空间和权限；没有生成替代结论。"
+                message = "Local source or conversation storage failed. Check disk space and permissions; no substitute conclusion was generated."
+                logging.getLogger(__name__).exception("Local conversation/source storage failed.")
+            if self._active_read_task is not None and self._active_read_task["status"] == "running":
+                self._active_read_task.update(status="blocked", error=message, error_status=500, updated_at=now())
             with self.lock:
                 self.state["message"] = message
                 if isinstance(error, ChatError) and error.status in {401, 403}:
                     self.state["connected"] = False
-            session["turns"].append({
+            error_turn = {
                 "id": uuid.uuid4().hex, "question": question, "created_at": now(),
                 "status": "error", "error_stage": self.stage,
-                "error": f"{self.stage}未完成：{message}\n本轮未生成新结论。已保存的来源仍保留；可重试，或明确要求基于之前答案继续。",
-            })
+                "error": f"{self.stage} failed: {message}\nNo new conclusion was generated. Saved sources are preserved. You can retry or explicitly ask to continue from a previous answer.",
+                "execution_evidence": {
+                    "origin": self.base, "refresh_requested": self.refresh_requested,
+                    "metadata_checks": list(self.metadata_checks.values()),
+                    "files": deepcopy(self.acquisitions),
+                },
+            }
+            if self._active_read_task is not None:
+                error_turn["task_evidence"] = deepcopy(self._active_read_task)
+            session["turns"].append(error_turn)
         finally:
             try:
                 session["title"] = session["turns"][0]["question"][:80] if session["turns"] else session["title"]
@@ -600,8 +996,8 @@ class WrsConversation:
         return session
 
     def close(self) -> None:
-        def close_browser() -> None:
-            if self.browser is not None:
-                self.browser.close()
-        self.executor.submit(close_browser).result()
+        def close_connection() -> None:
+            if self.connection is not None:
+                self.connection.close()
+        self.executor.submit(close_connection).result()
         self.executor.shutdown(wait=True)

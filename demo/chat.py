@@ -20,6 +20,10 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def response_language(text: str) -> str:
+    return "Chinese" if re.search(r"[\u3400-\u9fff]", text) else "English"
+
+
 def validate_plan(plan: dict, data: dict) -> None:
     if not isinstance(plan, dict) or set(plan) != {"mode", "document_ids", "change_ids", "query", "clarification"}:
         raise ChatError("The question router returned an invalid plan.")
@@ -277,6 +281,12 @@ class EvidenceIndex:
         self, question: str, previous_question: str = "", previous_mode: str = "",
         mode: str = "auto", document_id: str = "", plan: dict | None = None,
     ) -> dict:
+        overview_requested = bool(re.search(
+            r"\bwhat (?:is|are)\b[^?\n]{1,120}\babout\b|"
+            r"\b(?:summarize|summarise|summary|overview)\b|"
+            r"概述|概括|主要内容|讲什么|讲的什么|介绍一下",
+            question, re.I,
+        ))
         if plan is not None:
             validate_plan(plan, self.data)
             if plan["mode"] in {"conversation", "clarification"}:
@@ -464,8 +474,34 @@ class EvidenceIndex:
         change_evidence = []
         if mode == "document_qa":
             query = question + ("\nFollow-up context: " + previous_question if follow_up else "")
-            query_vector = self.ranker.embed_queries([query])[0] if self.ranker else None
-            ranked = self._rank(query, selected, query_vector, 8)
+            if overview_requested:
+                ranked = []
+                per_document = max(1, 24 // len(selected)) if selected else 24
+                for doc in selected:
+                    blocks = doc["blocks"]
+                    if len(blocks) <= per_document:
+                        positions = list(range(len(blocks)))
+                    else:
+                        positions = list(range(min(6, per_document)))
+                        for position, block in enumerate(blocks):
+                            if re.search(
+                                r"\b(?:purpose|scope|objective|introduction)\b|目的|范围|概述",
+                                block["text"], re.I,
+                            ):
+                                for candidate in range(position, min(position + 3, len(blocks))):
+                                    if candidate not in positions and len(positions) < per_document:
+                                        positions.append(candidate)
+                        for slot in range(per_document):
+                            position = round(slot * (len(blocks) - 1) / max(1, per_document - 1))
+                            if position not in positions and len(positions) < per_document:
+                                positions.append(position)
+                    ranked.extend(
+                        {**blocks[position], "document_id": doc["id"]}
+                        for position in sorted(positions)
+                    )
+            else:
+                query_vector = self.ranker.embed_queries([query])[0] if self.ranker else None
+                ranked = self._rank(query, selected, query_vector, 8)
             retained: list[tuple[dict, dict]] = []
             for result in ranked:
                 document = self.documents[result["document_id"]]
@@ -493,7 +529,11 @@ class EvidenceIndex:
                 "document_id": doc["id"], "total_paragraphs": len(doc["blocks"]),
                 "retrieved_paragraphs": len(retained_ids_by_doc.get(doc["id"], [])),
                 "source_ids": retained_ids_by_doc.get(doc["id"], []),
-                "text_review": "Retrieved excerpts only; not an exhaustive document review.",
+                "text_review": (
+                    "Representative overview excerpts only; not an exhaustive document review."
+                    if overview_requested else
+                    "Retrieved excerpts only; not an exhaustive document review."
+                ),
             } for doc in selected if retained_ids_by_doc.get(doc["id"])]
         else:
             query_texts = [
@@ -565,7 +605,10 @@ class EvidenceIndex:
             "required_document_ids": [doc["id"] for doc in selected] if mode == "impact_analysis" else [],
             "coverage": coverage, "change_evidence": change_evidence,
             "sources": list(sources.values()),
-            "retrieval_method": self.retrieval_method,
+            "retrieval_method": (
+                "Document overview: representative opening, purpose/scope and sampled paragraphs."
+                if mode == "document_qa" and overview_requested else self.retrieval_method
+            ),
         }
 
 
@@ -624,6 +667,13 @@ class SessionStore:
                 ]})
             return sorted(results, key=lambda row: row["updated_at"], reverse=True)
 
+    def delete(self, session_id: str) -> None:
+        with self.lock:
+            session = self.load(session_id, require_current=False)
+            if session.get("case_id") != self.case_id:
+                raise ChatError("Conversation not found.", 404)
+            self.path(session_id).unlink()
+
 
 class ChatService:
     def __init__(
@@ -637,7 +687,6 @@ class ChatService:
         self.config_error = config_error
         self.retrieval_error = retrieval_error
         self.retrieval_mode = "hybrid" if ranker else "lexical_only"
-        self.answer_language = "English"
         self.strict_comparison_coverage = False
         self.bind_impact_citations = False
         self._active: set[str] = set()
@@ -655,10 +704,16 @@ class ChatService:
             "model_processing": "Selected text excerpts and chat history are sent to the configured model endpoint when you send a message.",
         }
 
+    def delete_session(self, session_id: str) -> None:
+        with self._lock:
+            if session_id in self._active:
+                raise ChatError("Wait until the response finishes before deleting this conversation.", 409)
+            self.store.delete(session_id)
+
     def ask(
         self, session_id: str, question: str, mode: str = "auto", document_id: str = "",
         *, plan: dict | None = None, evidence_turn: dict | None = None,
-        tool_result: dict | None = None,
+        tool_result: dict | None = None, execution_evidence: dict | None = None,
     ) -> dict:
         if not isinstance(question, str) or not question.strip() or len(question) > 6000:
             raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
@@ -742,7 +797,12 @@ class ChatService:
                     if context["mode"] != "conversation" or len(json.dumps(tool_result, ensure_ascii=False)) > 24000:
                         raise ChatError("The read-only tool result is invalid or exceeds its response limit.")
                     context["tool_result"] = tool_result
-                context["answer_language"] = self.answer_language
+                if execution_evidence is not None:
+                    if context["mode"] not in {"document_qa", "change_summary", "impact_analysis"} or len(json.dumps(execution_evidence)) > 24000:
+                        raise ChatError("The execution evidence is invalid or exceeds its response limit.")
+                    context["execution_evidence"] = execution_evidence
+                    turn["execution_evidence"] = execution_evidence
+                context["answer_language"] = response_language(question.strip())
                 context["strict_comparison_coverage"] = self.strict_comparison_coverage
                 context["bind_impact_citations"] = self.bind_impact_citations
                 turn["mode"] = context["mode"]
@@ -762,7 +822,8 @@ class ChatService:
                 ]
                 if plan and plan["mode"] == "clarification":
                     answer = {
-                        "title": "A quick clarification", "summary": plan["clarification"],
+                        "title": "需要确认" if response_language(question) == "Chinese" else "A quick clarification",
+                        "summary": plan["clarification"],
                         "citations": [], "parent_changes": [], "documents": [],
                         "recommended_actions": [], "limitations": [], "follow_up_questions": [],
                     }

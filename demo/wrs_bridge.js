@@ -6,7 +6,6 @@
   }
   window.wrsChatConnection?.stop();
   const fetchWrs = __WRS_FETCH__;
-  const readTree = __TREE_READ__;
   let stopped = false, token = "", activeRequest;
   document.getElementById("wrs-chat-connection")?.remove();
   const banner = document.createElement("p");
@@ -14,7 +13,6 @@
   banner.setAttribute("role", "status");
   document.body.append(banner);
   const show = message => { banner.textContent = "WRS chat · " + message; };
-  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   let ready;
   const connection = {ready: new Promise(resolve => { ready = resolve; }), stop() {
     stopped = true;
@@ -38,7 +36,7 @@
   }
   async function execute(job) {
     if (job.operation === "check") {
-      const r = await fetch(base + "/servlet/odata/v7/DocMgmt/$metadata", {
+      const r = await fetch(base + "/servlet/odata/v5/DocMgmt/$metadata", {
         credentials: "same-origin", mode: "same-origin", redirect: "manual", signal: AbortSignal.timeout(20000)
       });
       if (r.type === "opaqueredirect" || r.status === 401) {
@@ -54,29 +52,13 @@
     }
     if (job.operation === "fetch") {
       const url = new URL(job.url);
-      if (url.origin !== location.origin || !url.pathname.startsWith("/Windchill/") ||
-          (!job.binary && !url.pathname.startsWith("/Windchill/servlet/odata/v7/DocMgmt/Documents"))) {
+      const documents = /^\/Windchill\/servlet\/odata\/v5\/DocMgmt\/Documents(?:\('[^']+'\))?(?:\/(?:Versions|PrimaryContent))?$/.test(url.pathname);
+      const structure = /^\/Windchill\/servlet\/rest\/structure\/objects\/VR:wt\.doc\.WTDocument:\d+\/(?:ancestors|descendants)$/.test(url.pathname);
+      if (url.origin !== location.origin || url.username || url.password ||
+          !url.pathname.startsWith("/Windchill/") || (!job.binary && !documents && !structure)) {
         throw new Error("The job requested an unsupported read-only source path.");
       }
       return fetchWrs({url:url.href, binary:job.binary === true, limit:20 * 1024 * 1024});
-    }
-    if (job.operation === "tree") {
-      const doc = job.document;
-      if (doc.Number !== "ST1126-2" || !/^OR:wt\.doc\.WTDocument:\d+$/.test(doc.ID))
-        throw new Error("The tree root is outside this demo's scope.");
-      location.hash = "ptc1/tcomp/infoPage?oid=" + encodeURIComponent(doc.ID);
-      const deadline = Date.now() + 60000;
-      let clicked = false;
-      while (Date.now() < deadline && !stopped) {
-        if (document.title.includes(doc.Number) && document.title.includes(doc.Version)) {
-          const tab = Array.from(document.querySelectorAll("a")).find(a => a.textContent.trim() === "Document Tree");
-          if (tab && !clicked) { tab.click(); clicked = true; }
-          const result = readTree();
-          if (clicked && !result.error) return result;
-        }
-        await pause(400);
-      }
-      throw new Error("Document Tree / Latest did not finish loading. No partial scope was returned.");
     }
     throw new Error("Unsupported browser operation.");
   }

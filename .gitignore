@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+/api_meeting/OauthDetails.txt
 .ssh/
 *.pem
 *.key

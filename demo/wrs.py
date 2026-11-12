@@ -21,12 +21,19 @@ from llm import ChatError
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+DOCUMENT_ID = re.compile(r"OR:wt\.doc\.WTDocument:\d+")
+VERSION_ID = re.compile(r"VR:wt\.doc\.WTDocument:\d+")
+STRUCTURE_NS = "{http://www.ptc.com/connected-plm}"
+CORE_NS = "{http://www.ptc.com/core-data}"
+RELATION_ENDPOINTS = {"downstream": "ancestors", "upstream": "descendants"}
+DOCUMENT_FIELDS = "ID,VersionID,Number,Name,Revision,Version,State,MasterID,LastModified"
 
 FETCH = r"""async ({url, binary, limit}) => {
+  const xml = new URL(url).pathname.startsWith("/Windchill/servlet/rest/structure/objects/");
   let response;
   try {
     response = await fetch(url, {
-      headers: binary ? {} : {Accept: "application/json"},
+      headers: binary ? {} : {Accept: xml ? "application/xml" : "application/json"},
       credentials: "same-origin", mode: "same-origin",
       redirect: binary ? "follow" : "error",
       signal: AbortSignal.timeout(45000)
@@ -47,6 +54,12 @@ FETCH = r"""async ({url, binary, limit}) => {
     return {error: message, status: response.status};
   }
   if (!binary) {
+    if (xml) {
+      if (!/xml/i.test(type)) return {error: "Expected structure XML, not a sign-in page.", status: response.status};
+      const text = await response.text();
+      if (text.length > 4 * 1024 * 1024) return {error: "Structure XML exceeds the 4 MiB response limit."};
+      return {status: response.status, content_type: type, text};
+    }
     if (!/json/i.test(type)) return {error: "Expected API JSON, not a sign-in page.", status: response.status};
     return {status: response.status, data: await response.json()};
   }
@@ -146,8 +159,69 @@ def latest_major_pair(rows: list[dict], number: str) -> tuple[dict, dict]:
     return selected[-2], selected[-1]
 
 
+def structure_nodes(text: str, root_id: str) -> list[dict]:
+    if not isinstance(text, str) or len(text) > 4 * 1024 * 1024:
+        raise ChatError("The structure API returned missing or oversized XML.", 502)
+    if re.search(r"<!DOCTYPE|<!ENTITY", text, re.IGNORECASE):
+        raise ChatError("Structure XML document types and entities are not supported.", 502)
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as error:
+        raise ChatError("The structure API returned invalid XML.", 502) from error
+    if root.tag != STRUCTURE_NS + "descendantList":
+        raise ChatError("The structure API returned an unsupported response shape.", 502)
+    items = root.find(STRUCTURE_NS + "items")
+    if items is None or any(node.tag != STRUCTURE_NS + "descendant" for node in items):
+        raise ChatError("The structure API did not return a valid relation collection.", 502)
+    if len(items) > 200:
+        raise ChatError("Structure lookup exceeds the 200-edge limit; no partial result was returned.", 422)
+    nodes = []
+    for node in items:
+        identity = node.findtext(STRUCTURE_NS + "id")
+        parent = node.findtext(STRUCTURE_NS + "parentId")
+        has_children = node.findtext(STRUCTURE_NS + "hasChildren")
+        unresolved = node.findtext(STRUCTURE_NS + "hasUnresolvedObjectsByAccessRights")
+        if unresolved != "false":
+            raise ChatError("Structure access-rights coverage is incomplete or unverified.", 422)
+        if (
+            not DOCUMENT_ID.fullmatch(identity or "") or parent != root_id
+            or identity == root_id or has_children not in {"true", "false"}
+            or node.findtext(STRUCTURE_NS + "object/" + STRUCTURE_NS + "id") != identity
+        ):
+            raise ChatError("A structure node has an inconsistent object, root or scope.", 502)
+        attributes = node.find(STRUCTURE_NS + "object/" + STRUCTURE_NS + "attributes")
+        numbers = [entry.findtext(CORE_NS + "value") for entry in (attributes if attributes is not None else [])
+                   if entry.tag == CORE_NS + "entry" and entry.get("key") == "Number"]
+        if len(numbers) != 1:
+            raise ChatError("A structure node is missing an unambiguous document number.", 502)
+        number = checked_component(numbers[0], "Structure document number")
+        links = [link.findtext(STRUCTURE_NS + "id") for link in
+                 node.findall(STRUCTURE_NS + "links/" + STRUCTURE_NS + "links")]
+        paths = [{
+            "parent_tree_id": path.findtext(STRUCTURE_NS + "parentTreeId"),
+            "tree_id": path.findtext(STRUCTURE_NS + "treeId"),
+            "link_id": path.findtext(STRUCTURE_NS + "link"),
+        } for path in node.findall(STRUCTURE_NS + "paths/" + STRUCTURE_NS + "paths")]
+        if (
+            not links or any(not re.fullmatch(r"OR:wt\.doc\.WTDocumentUsageLink:\d+", link or "") for link in links)
+            or not paths or any(path["parent_tree_id"] != "/" or
+                                not isinstance(path["tree_id"], str) or
+                                not path["tree_id"].startswith("/") or
+                                path["link_id"] not in links for path in paths)
+        ):
+            raise ChatError("Structure paths do not establish a verified direct relation.", 502)
+        nodes.append({
+            "object_id": identity, "number": number, "parent_id": parent,
+            "has_children": has_children == "true", "link_ids": links, "paths": paths,
+        })
+    return nodes
+
+
 class WrsClient:
-    def __init__(self, base: str, request: Callable[[str, bool], dict]):
+    def __init__(
+        self, base: str, request: Callable[[str, bool], dict], *,
+        api_root: str | None = None, structure_root: str | None = None,
+    ):
         parsed = urlsplit(base)
         if (
             parsed.scheme != "https" or not parsed.hostname
@@ -157,7 +231,18 @@ class WrsClient:
         ):
             raise ChatError("Use an approved HTTPS *.seagate.com/Windchill server URL.", 400)
         self.base = base.rstrip("/")
-        self.api = self.base + "/servlet/odata/v7/DocMgmt"
+        self.api = api_root or self.base + "/servlet/odata/v5/DocMgmt"
+        self.structure = structure_root or self.base + "/servlet/rest/structure/objects"
+        for root, pattern in (
+            (self.api, r"/Windchill/(?:oauth/)?servlet/odata/v[1-9]\d*/DocMgmt"),
+            (self.structure, r"/Windchill/(?:oauth/)?servlet/rest/structure/objects"),
+        ):
+            target = urlsplit(root)
+            if (
+                target.scheme != "https" or target.netloc != parsed.netloc
+                or target.query or target.fragment or not re.fullmatch(pattern, target.path)
+            ):
+                raise ChatError("Use an explicit DocMgmt or Structure API root on the configured HTTPS Windchill origin.", 400)
         self.request = request
 
     def json(self, url: str) -> dict:
@@ -165,7 +250,7 @@ class WrsClient:
             raise ChatError("An API pagination URL left the configured DocMgmt service.", 502)
         result = self.request(url, False)
         if result.get("error"):
-            raise ChatError(result["error"], 502)
+            raise ChatError(result["error"], result.get("status") if result.get("status") in {401, 403, 404} else 502)
         data = result.get("data")
         if not isinstance(data, dict):
             raise ChatError("Windchill returned an invalid JSON object.", 502)
@@ -205,8 +290,67 @@ class WrsClient:
     def documents(self, number: str) -> list[dict]:
         checked_component(number, "Document number")
         query = quote(f"Number eq '{number}'", safe="")
-        fields = "ID,Number,Name,Revision,Version,State,MasterID,LastModified"
-        return self.collection(f"{self.api}/Documents?$filter={query}&$select={fields}&$count=true")
+        return self.collection(f"{self.api}/Documents?$filter={query}&$select={DOCUMENT_FIELDS}&$count=true")
+
+    def documents_by_ids(self, identities: list[str]) -> list[dict]:
+        unique = list(dict.fromkeys(identities))
+        if len(unique) > 200 or any(not DOCUMENT_ID.fullmatch(identity) for identity in unique):
+            raise ChatError("Supply at most 200 exact document object IDs.", 400)
+        result = []
+        for offset in range(0, len(unique), 25):
+            batch = unique[offset:offset + 25]
+            query = quote(" or ".join(f"ID eq '{identity}'" for identity in batch), safe="")
+            rows = self.collection(f"{self.api}/Documents?$filter={query}&$select={DOCUMENT_FIELDS}&$count=true")
+            returned = [row.get("ID") for row in rows]
+            if len(returned) != len(batch) or any(not isinstance(identity, str) for identity in returned) or set(returned) != set(batch):
+                raise ChatError("Structure object metadata is incomplete or ambiguous; no version was substituted.", 422)
+            result.extend(rows)
+        return result
+
+    def tree(self, document: dict, direction: str = "downstream") -> dict:
+        if direction not in RELATION_ENDPOINTS:
+            raise ChatError("Choose downstream or upstream structure relations.", 400)
+        self.document_url(document)
+        version_id = document.get("VersionID")
+        if not isinstance(version_id, str) or not VERSION_ID.fullmatch(version_id):
+            raise ChatError("A verified VersionID is required for structure lookup. Refresh this document's metadata.", 422)
+        api_direction = RELATION_ENDPOINTS[direction]
+        url = f"{self.structure}/{version_id}/{api_direction}?$select=Number,Name,Version"
+        response = self.request(url, False)
+        if response.get("error"):
+            raise ChatError(response["error"], response.get("status") if response.get("status") in {401, 403, 404} else 502)
+        nodes = structure_nodes(response.get("text"), document["ID"])
+        records = {row["ID"]: row for row in self.documents_by_ids([node["object_id"] for node in nodes])}
+        children = []
+        seen = set()
+        for node in nodes:
+            record = records[node["object_id"]]
+            if (
+                record.get("Number") != node["number"]
+                or not isinstance(record.get("Version"), str)
+                or not isinstance(record.get("Revision"), str)
+                or not re.fullmatch(re.escape(record["Revision"]) + r"\.[1-9]\d*", record["Version"])
+                or not isinstance(record.get("VersionID"), str)
+                or not VERSION_ID.fullmatch(record["VersionID"])
+            ):
+                raise ChatError("Structure and WRS identities or versions disagree.", 502)
+            if record["ID"] not in seen:
+                children.append({
+                    "number": record["Number"], "version": record["Version"],
+                    "object_id": record["ID"], "version_id": record["VersionID"],
+                    "name": record.get("Name", ""), "state": record.get("State", {}),
+                    "has_children": node["has_children"],
+                })
+                seen.add(record["ID"])
+        return {
+            "source": "windchill_structure_api", "origin": self.base, "view": "API default",
+            "scope": "direct_relations", "direction": direction, "api_direction": api_direction,
+            "root_id": document["ID"], "root_version_id": version_id,
+            "root_number": document["Number"], "root_version": document["Version"],
+            "fetched_at": timestamp(), "children": children, "edges": nodes,
+            "documents": list(records.values()),
+            "coverage": "Returned accessible direct relations under the API's version configuration; not a full recursive tree or a permission-independent completeness guarantee.",
+        }
 
     def resolve(self, number: str, version: str) -> dict:
         checked_component(version, "Document version")
@@ -291,7 +435,7 @@ class WrsClient:
         with (directory / name).open("xb") as output:
             output.write(body)
         provenance = {
-            "origin": self.base, "domain": "DocMgmt", "api_version": "7",
+            "origin": self.base, "domain": "DocMgmt", "api_version": self.api.rsplit("/", 2)[-2][1:],
             "object_id": document["ID"], "master_id": document.get("MasterID", ""),
             "number": document["Number"], "name": document.get("Name", ""),
             "revision": document.get("Revision", ""), "version": document["Version"],
@@ -318,7 +462,7 @@ def prepare_documents(
             document = client.resolve(selection["number"], selection["version"])
             if any(doc["provenance"]["object_id"] == document["ID"] for doc in docs):
                 raise ChatError("A source object was selected twice.", 422)
-            progress(f"正在获取和解析 {document['Number']} {document['Version']}…")
+            progress(f"Retrieving and parsing {document['Number']} {document['Version']}…")
             name, provenance = client.download(document, root)
             doc = extract(root / name, "parent_new" if document["Number"] == parent_number else "child")
             doc["provenance"] = provenance
@@ -326,7 +470,7 @@ def prepare_documents(
         scenario = {
             "title": "WRS document questions", "analysis_profile": "document_qa",
             "version_source": "Exact retained WRS object versions; acquisition times are recorded per source.",
-            "relationship_source": "Document Tree / Latest direct children only." if tree else "No downstream relationship was queried.",
+            "relationship_source": "Structure API direct relations with exact WRS identities." if tree else "No downstream relationship was queried.",
         }
         if tree:
             scenario["document_tree"] = tree
@@ -399,8 +543,8 @@ def prepare_case(
             )
         if tree is not None:
             scenario["relationship_source"] = (
-                "Windchill Document Tree / Latest: initial direct downstream scope, "
-                "read through the authenticated UI adapter and resolved to exact WRS objects. "
+                "Windchill Structure API: returned direct downstream (where-used / ancestors) scope, "
+                "resolved to exact WRS objects under the API's version configuration. "
                 "Not a recursive impact assessment or a generic reference-link list."
             )
             scenario["document_tree"] = tree

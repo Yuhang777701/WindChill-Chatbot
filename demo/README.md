@@ -1,6 +1,6 @@
 # Windchill Impact Copilot
 
-A local, English-language chatbot for **ST1126-2 AC → AD** and seven user-confirmed downstream documents. The interface uses a restrained Copilot-inspired layout, not Microsoft branding.
+A local, English-language Windchill document chatbot. WRS chat queries any visible document's metadata and API relations; the original local-file case remains **ST1126-2 AC → AD** and seven downstream documents. The interface uses a restrained Copilot-inspired layout, not Microsoft branding.
 
 For a Chinese explanation of the architecture, Python modules, revision comparison and downstream impact analysis, see [当前架构与实现说明](./ARCHITECTURE.zh-CN.md).
 
@@ -19,27 +19,295 @@ python .\demo\app.py
 
 Open <http://127.0.0.1:8765>. The server only listens on the local loopback interface. Stop it with Ctrl+C in its terminal. Use `--port 8766` if the default port is occupied.
 
-The model connection uses Python's standard library: no OpenAI SDK, new frontend package or CDN is required. `olefile` supports legacy `.doc` files. Playwright is used by browser-backed tests; `--wrs-chat` uses the already signed-in Windchill tab and does not launch a separate Edge window.
+The model connection uses Python's standard library: no OpenAI SDK, new frontend package or CDN is required. `olefile` supports legacy `.doc` files. Playwright is used by browser-backed tests. `--wrs-chat` uses backend OAuth reads;
+it does not require an attached Windchill tab, connector script or browser extension.
 
 ## WRS chat (controlled-tool PoC)
 
-The original chat UI routes natural-language questions with a structured model plan. It supports ordinary conversation without Windchill access, WRS metadata, direct-child tree count/list, exact-version document Q&A, parent comparison, downstream impact, and follow-up transformations. Python validates the proposed operation and parameters before dispatch; tool results are returned to the model for natural-language composition.
+### Daily startup with OAuth
 
-Compare the latest two distinct **letter revisions** (currently AC → AD), using the latest visible numeric iteration within each selected revision for file retrieval (currently AC.4 → AD.9). A numeric iteration change alone is not a new major revision. Show lifecycle states without silently replacing this rule with a latest-effective or released-only filter.
-
-Downstream scope uses Windchill's **Document Tree / Latest** view, not the generic reference list or a hard-coded relationship inferred from filenames. This implementation reads the authenticated UI's initial direct-child tree, checks row counts and versions, and retrieves each exact file through WRS. It is not a supported reverse-tree WRS API or recursive downstream discovery. See the [verified rules and UI observations](../WINDCHILL-WRS-API.md#18-用户确认的大版本规则与-document-tree-核对).
+Stop any standalone OAuth probe first: it uses the same registered port.
+From the project root in ordinary PowerShell (not the Python `>>>` prompt), run:
 
 ```powershell
-python .\demo\app.py --wrs-chat --port 8767
+& '.\.venv\Scripts\python.exe' '.\demo\app.py' --wrs-chat
 ```
 
-Open <http://127.0.0.1:8767>. The header shows whether the signed-in Windchill page's temporary read-only bridge is connected. The status distinguishes an attached page that has not yet passed a WRS check from a bridge that has successfully read WRS. Starting Python does not attach it to an arbitrary browser page; connection is provided through the existing development/browser integration or approved manual browser tooling. No browser extension is required or installed by this project.
+Open <http://localhost:8501/> and click **Sign in with company account**.
+Complete company sign-in/MFA yourself. The form-post callback is handled by the
+same main program at `http://localhost:8501/callback`, then returns to the chat.
+The header separately reports sign-in and DocMgmt API verification; a token
+alone or the previously verified PTC service index is not proof of document access.
+After successful verification, ask about metadata, upstream/downstream relations,
+Word content, revision comparisons or downstream impacts. No Windchill browser
+tab needs to stay open.
 
-The [in-page connector](./wrs_bridge.js) accepts read-only metadata, file and tree jobs from the local server. The bridge requires the exact configured Windchill origin and an in-memory capability token; no passwords or cookies are exported or stored. Keep the connected Windchill tab open while asking live questions. Closing or refreshing that page, or restarting the local server, requires reconnecting it through the approved browser integration. The UI status indicator reports current bridge state; it is not a login button.
+The main program loads the existing Git-ignored OAuth configuration described
+below; model credentials still come from the separate model configuration.
+OAuth WRS chat requires the approved `windchilldev` server and port 8501.
+The original local-file mode remains on port 8765 and does not require OAuth.
+The former `--wrs-chat --port 8767` bridge startup is no longer the normal path.
 
-Examples: "你好，你能帮我做什么？" does not contact Windchill; "ST1126-2 下游有几个文件？" reads only the tree and counts direct children; "分别是哪几个？" reuses that tree; asking what a specific child says downloads only that child; comparison and impact operations acquire the parent pair only when needed. Explicit freshness requests re-read live metadata/tree rather than silently substituting versions. Files, hashes, object versions and conversations persist in Git-ignored `demo/state/wrs-chat`; citations retain their original snapshot.
+Tokens, account cache and pending login state remain in backend memory. MSAL
+silently renews an expiring access token when possible; interaction-required
+errors ask for sign-in again rather than switching to cookies or another source.
+**Sign out locally** removes this process's OAuth state; it does not sign out
+your company browser session or delete local files/history. Restarting also
+requires sign-in again. Stop with Ctrl+C.
 
-The model plan is a JSON-schema-constrained action selection, not native arbitrary function execution. The only operations are defined by the application; there is no model-supplied URL, shell command, or write operation. Tool results include their scope and query time. Document answers still use the existing retrieval and citation checks; metadata/tree facts remain program-computed and are not represented as paragraph citations.
+Backend reads default to these explicit same-origin roots:
+
+- DocMgmt: `https://windchilldev.seagate.com/Windchill/oauth/servlet/odata/v5/DocMgmt`
+- Structure: `https://windchilldev.seagate.com/Windchill/oauth/servlet/rest/structure/objects`
+
+PTC v4 is a separate domain; its version does not select DocMgmt's version.
+If the administrator confirms different roots, pass `--docmgmt-url` and/or
+`--structure-url` explicitly. `--oauth-config` selects another local config file.
+No endpoint/version fallback or browser bridge is tried on failure. HTTP 401,
+403, 404, HTML sign-in responses and network/certificate failures are reported
+explicitly. Real OAuth document/structure/content access must be verified
+against the configured environment; successful synthetic tests do not establish it.
+
+Metadata and XML redirects are rejected. Primary-file downloads may follow at
+most five redirects, only after validating the exact same HTTPS Windchill origin
+and `/Windchill/` path at every hop. Tokens are never forwarded to another host.
+The existing 20 MiB Word-file, exact-size/hash, version, pagination, task-budget
+and retained-source checks still apply. This remains a trusted single-user
+local development service, not a production multi-user authentication boundary.
+
+On 2026-11-11, the user completed the main-program OAuth login and reported
+successful ST1126-2 metadata and direct-downstream queries. The persisted
+conversation confirms completed `metadata`, `tree_list` and `document_qa` turns;
+the last records a fresh CC0302 AE.4 download (`acquisition=downloaded`,
+1,811,685 bytes, saved to the library). This validates those sample paths, not
+every document, lifecycle permission or long-running token-renewal scenario.
+The OAuth return navigation also has a regression check: only top-level chat
+shell navigation may arrive cross-site; API reads, login initiation, iframe
+loads and logout retain the local-origin checks.
+
+### Standalone OAuth verification
+
+The optional [OAuth probe](./oauth_probe.py) is now only a separate diagnostic;
+do not run it alongside OAuth chat on port 8501. Both reuse the same validated
+authorization-code session logic. It uses the mentor-approved
+`windchilldev` server and the registered `http://localhost:8501/callback`.
+It binds only to IPv4 loopback on port 8501. The callback uses `form_post`, so
+authorization codes are not placed in the callback URL. Tokens and pending
+authentication state remain in process memory; request targets and callback
+contents are not logged. This is a single-user development check, not a
+production or multi-user login service.
+
+Store local credentials in `api_meeting/.env.oauth.local` (Git-ignored).
+The current connection settings and their existing aliases are:
+
+| Current key | Existing alias | Purpose |
+|---|---|---|
+| `WC_CLIENT_ID` | `WINDCHILL_OAUTH_CLIENT_ID` | Application client ID |
+| `WC_CLIENT_SECRET` | `WINDCHILL_OAUTH_CLIENT_SECRET` | Backend-only client secret |
+| `WC_AUTHORIZE_URL` | `WINDCHILL_OAUTH_AUTHORIZATION_URL` | Tenant authorization endpoint |
+| `WC_TOKEN_URL` | `WINDCHILL_OAUTH_TOKEN_URL` | Same tenant's token endpoint |
+| `WC_DELEGATED_SCOPE` | `WINDCHILL_OAUTH_SCOPE` | Full delegated `WINDCHILL_READ` scope |
+| `WC_LOCAL_REDIRECT_URI` | `WINDCHILL_OAUTH_REDIRECT_URI` | `http://localhost:8501/callback` |
+| `WC_API_BASE_URL` | `WINDCHILL_API_ROOT` | Optional, explicitly selected API root |
+| `WC_BASE_URL` | `WINDCHILL_BASE_URL` | Optional; defaults to the approved `windchilldev` environment |
+
+The loader also accepts the supplied `Client ID=...` and `Client Secret=...`
+credential labels without rewriting the file; standard `WC_*` keys are preferred
+for compatibility with other dotenv tools. UTF-8 files with or without a BOM work.
+Environment variables take precedence across both naming styles. Conflicting
+aliases in the same source are rejected without printing their values.
+
+Both `api://.../WINDCHILL_READ` and `https://.../WINDCHILL_READ` scope formats are
+accepted. Use the exact resource URI supplied by the administrator, not one
+constructed from the client ID. `WC_SCOPE` (the `.default` reference) is not used
+instead of the explicit delegated scope. `WC_REDIRECT_URI` is the Windchill
+server callback reference, not the application's localhost callback.
+The configuration check prints only the effective scope, authority, API root,
+callback, source file and names of environment overrides, never the secret.
+The local page also displays the effective scope, authority and callback.
+Restart the process after changing code, configuration or environment variables;
+the probe does not hot-reload them.
+
+Run in a company-approved ordinary terminal from the repository root:
+
+```powershell
+python -m pip install -r .\demo\requirements-oauth.txt
+python -m unittest discover -s .\demo -p test_oauth_probe.py
+python .\demo\oauth_probe.py --check-config
+python .\demo\oauth_probe.py
+```
+
+Open <http://localhost:8501/> and click **Sign in with company account**.
+Complete company sign-in/MFA yourself. The result distinguishes acquiring an
+access token from successfully reading API JSON and document metadata.
+For a DocMgmt root, only ST1126-2 metadata is requested; the displayed results
+cover one response page and explicitly report pagination. For the configured
+PTC root, only its OData service index is requested, not document metadata.
+No document downloads, model calls or Windchill writes are performed.
+Stop with Ctrl+C to discard the in-memory authentication state.
+
+The default API root is the previously browser-tested
+`https://windchilldev.seagate.com/Windchill/servlet/odata/v5/DocMgmt`.
+Browser access does not prove that this path accepts an OAuth access token.
+If it redirects to sign-in, the probe fails explicitly without forwarding the
+token. Confirm the supported OAuth API entry with the administrator.
+`WINDCHILL_API_ROOT` can explicitly select
+`https://windchilldev.seagate.com/Windchill/oauth/servlet/odata/v5/DocMgmt`
+if that route is confirmed; it is not automatically tried or claimed verified.
+The supplied
+`https://windchilldev.seagate.com/Windchill/oauth/servlet/odata/v4/PTC`
+root is also accepted and checked directly as a service index. The probe does
+not append `/Documents` to PTC, guess another domain/version, or follow service
+entry URLs. Successful PTC JSON does not prove access to DocMgmt or ST1126-2.
+TLS verification stays enabled. Use the organization's approved package source
+and certificate/proxy configuration rather than disabling security checks.
+Do not share the configuration file, callback form, codes or tokens; only report
+the probe's sanitized status or error code. Agent-side runtime checks and the
+live browser login are separate: successful tests and configuration validation
+do not prove token acquisition. If sandbox network policy blocks agent access
+to localhost, allow localhost in the approved sandbox policy or complete the
+login in your own browser; do not disable TLS or sandbox protections.
+
+`invalid_resource (AADSTS500011)` means Entra cannot find the requested resource
+principal in the configured tenant. Ask the administrator to verify the API's
+Application ID URI, full delegated scope, tenant, service-principal provisioning
+and consent. Do not guess a different resource, tenant or grant type. This error
+occurs before the Windchill metadata request. An error received in the
+authorization callback is reported separately from an error during token exchange.
+
+### Development-server chat and API relations
+
+The chat UI routes natural-language questions with a structured model plan. It supports ordinary conversation without Windchill access, metadata, upstream/downstream relation count/list, exact-version Word Q&A, comparison, downstream impact, and follow-ups. Python validates the proposed operation, root document number, direction and parameters before dispatch; tool results are returned to the model for natural-language composition.
+
+Customer-facing answers show document numbers and versions, conclusions, key changes and inspectable source citations. Execution logs, server URLs, API endpoint labels, checksums, file-transfer/cache details and raw retrieval timestamps are not rendered in answer panels or source previews. These verification records remain saved internally; retrieval and integrity checks are unchanged. Material scope limits, incomplete results and actual errors remain visible in plain language.
+
+The server is `https://windchilldev.seagate.com/Windchill`. The main program now
+performs backend OAuth requests rather than fetching through a signed-in tab.
+DocMgmt **v5** provides metadata, `VersionID` and primary content; Structure REST
+provides relation XML. See the [OAuth startup](#daily-startup-with-oauth) and its
+real-server verification boundary above.
+
+Default comparisons select the latest two distinct **letter revisions**, then the latest visible numeric iteration in each; numeric iteration changes alone are not new major revisions. Explicit comparisons can select two versions of the same document in the requested order. IDs, iterations and states are always resolved in the configured environment; old-environment versions and local filenames are not substituted.
+
+Relation queries no longer click or scrape Document Tree. `WrsClient.tree()` requests Structure XML using the verified `VersionID`, validates direct paths/root/link IDs and access-rights flags, then queries the returned exact OR IDs through WRS to obtain number, version and state. UI **downstream** means where-used (`ancestors`); **upstream** means used documents (`descendants`). These labels describe the structural query, not universal business impact. The response records both UI and API directions, root version, source, time and coverage.
+
+Count answers receive a bounded preview of up to 12 related document identities, with an explicit completeness flag; the full relation result remains saved. A metadata follow-up on a related document also receives the retained relation's root, direction and retrieval time, matched by exact object ID, number and version in the same server environment. API endpoint naming is not presented as a direction conflict, and metadata alone never establishes a relationship.
+
+Each relation tool step reads **one direct layer**. Ask about a returned document to explore the next layer, or explicitly request a composed query; no automatic unbounded recursive scan is performed. Changing root or direction triggers the corresponding API query. Metadata and relation queries do not download files. Relation queries have a 200-edge limit and exact metadata lookup has bounded batching/pagination; incomplete or unresolved-access results fail explicitly instead of pretending to be complete. Results describe returned accessible direct relations under the API's version configuration, not a full permission-independent tree.
+
+```powershell
+python .\demo\app.py --wrs-chat
+```
+
+Open <http://localhost:8501/>. Use the sign-in button on the chat page. The
+[OAuth transport](./wrs_oauth.py) handles read-only requests and token renewal;
+it does not export passwords or cookies. The old [in-page connector](./wrs_bridge.js)
+and bridge tests are retained for historical regression coverage, but normal
+startup does not enable its routes or instantiate a browser bridge.
+
+Examples:
+
+- "ST1126-2 的下游有几个？分别是什么版本？"
+- "它的上游呢？" (same root, opposite direction)
+- "QPR00029 的子文件有哪些？" (new root, next layer)
+- "D0000456752 的版本和状态是什么？"
+- "比较 ST1126-2 的 AC 和 AD。" (resolve actual iterations here)
+- "下载并解释 CC0302。" (Word acquisition on demand)
+
+All visible document numbers may be queried and their Word primary content downloaded if it exists and is authorized. The **nine uploaded sample files are not a download allowlist or capacity limit**. A relationship or metadata record may exist without primary content: downloading that record fails explicitly while relations remain queryable. DOC/DOCX-only support and existing per-request file/analysis limits remain.
+
+Files and conversations persist in Git-ignored `demo/state/wrs-chat`. The library filters by source server, cache reuse validates source origin, and conversation identities include the server. Switching environments does not reuse old-server conversations, IDs or files; previous data is not deleted. Existing historical citations remain pinned to their snapshots. Explicit refreshes re-read live data.
+
+#### Phase one: execution facts and language
+
+Document Q&A, comparison and direct-downstream analysis persist `execution_evidence` separately from the model's prose. The English **Execution details** panel displays current-request metadata checks, exact versions, acquisition method, original acquisition time, byte count and SHA-256. Answer/conversation JSON exports retain the same evidence.
+
+- `downloaded` means the original was transferred in this request; `library`, `cache` and `snapshot` mean an existing copy was reused. A retained file's acquisition timestamp is not presented as a new download.
+- Explicit refresh bypasses both the shared library and file cache. A file is labelled latest-visible only when its exact object matches this request's metadata query; an explicitly requested historical version is not promoted to latest.
+- The model receives these execution facts, including in compact comparison prompts. It must not contradict a successful refresh by claiming it is unverified or asking for the same refresh again. No unconditional stale-data warning is added to a fresh result.
+- Acquisition failures retain completed original-file operations and their evidence, but produce no successful analysis. Saved snapshots and earlier citations are preserved.
+- Fixed UI labels, progress and errors are English. Answer prose, titles, clarification questions and model-generated follow-up suggestions follow the question's Chinese/English language. Original quotations and server-returned identifiers/states remain unchanged. Language detection currently uses Chinese-character presence, not general multilingual detection.
+- Comparison still uses deterministic text differences. Impact analysis still checks only the selected direct downstream scope; embeddings, second-layer impact analysis, OAuth and orchestration frameworks are unchanged in this phase.
+
+#### Composable metadata and relation tasks
+
+The router can now choose `tool_task`, rather than forcing multiple documents into a single-root operation. A second constrained planning call describes a complete document scope and up to four composable `metadata` / `relations` steps. Python executes each batch, resolves result-dependent targets and verifies completion; it does not ask the model to schedule every individual file.
+
+- "Count the direct downstream files for **each** of these seven documents" queries all seven pinned versions. "You decide" delegates order, not permission to shrink the scope.
+- Steps may reuse earlier roots, select only roots with a nonzero direct count, or deduplicate earlier children and query those exact versions. For example: count all seven, then list the downstream files only for nonempty roots.
+- Server-owned document groups and `read_task` persist independently of the four-turn language-model history. Known scopes also survive clarification or failed planning. A task records its goal, exact targets, required steps, successes, pending targets, item errors, source timestamps and API request count after every operation.
+- A missing/forbidden document fails individually while other targets continue. Authentication expiry, a connection failure before execution, or a work-budget limit stops the attempt and retains pending work. Ask to continue an unfinished task to retry only failed/pending operations; successful data remain pinned and are not represented as a fresh query.
+- The English task evidence card displays program-computed completion and all per-document results. Requested full lists are expandable and included in answer exports. Model context contains bounded summaries, not unlimited child lists; any shortened fields remain available in the evidence card/export.
+- Limits are **12 targets per step, 4 steps, 60 source API requests per attempt**, plus a **90-second retrieval budget checked between requests** (an in-flight request may finish later). Pagination and exact-ID batches consume the API budget; the browser's initial sign-in check is separate. An expanded scope above the limit is reported, never silently truncated.
+- Repeated identical steps, forward references/cycles, unknown tools, arbitrary URLs/code, writes and original-content requests are rejected. There is no model-controlled "finish early": every planned operation must have a successful result for a task to be complete.
+
+This is a finite, model-authored read plan with result-dependent execution, not an unrestricted autonomous agent. Existing revision comparison, first-layer impact analysis, file acquisition, citation checking and their limits are unchanged. Browsing another relationship layer does **not** perform another layer of impact analysis. No framework migration, embeddings or OAuth work is included.
+
+Run the API/bridge/library and browser-UI regression tests without the historical business-document fixture set:
+
+```powershell
+Set-Location .\demo
+python -m unittest test_oauth_probe test_wrs_oauth test_wrs test_wrs_chat test_wrs_bridge test_library test_wrs_tasks test_chat.RoutingTransportTests
+```
+
+The older `test_chat.SessionTests` and `ComparisonTests` require every exact input named in `scenario.json`, including `QPR00029_N.docx`; a differently versioned file is not a valid substitute.
+
+Read-only development-server acceptance checks on 2026-11-09:
+
+- ST1126-2 AD.9 returned seven direct downstream documents through `ancestors`.
+- Following QPR00029 M.8 returned three direct downstream documents, then six direct upstream documents through `descendants`. The conversation retained the new root and changed direction correctly.
+- CC0302 AE.4 primary content was acquired through DocMgmt v5, extracted for cited Q&A and persisted in the Document Library. The saved original was 1,811,685 bytes and passed SHA-256 verification.
+- Phase-one acceptance repeated the CC0302 refresh in Chinese: the answer acknowledged the current metadata check and new download. An English follow-up explicitly reused the library copy and reported that no live refresh occurred.
+- A fresh ST1126-2 AC.4-to-AD.9 comparison generated source-backed groups with exact old/new citations. The subsequent first-layer impact run produced seven downstream assessments, using the two parent versions and seven downstream originals; all nine saved files passed checksum verification. These are potential-impact assessments, not approved business changes.
+- The phase-one focused suite (`test_wrs`, `test_wrs_chat`, `test_wrs_bridge`, `test_library` and `test_chat.RoutingTransportTests`) passed all 86 tests, including browser-backed checks.
+- Composable-task live acceptance queried all seven supplied versions in one request: RPSGL001 AC.6 → 10, RQIDC001 AV.4 → 39, FMITW015 D.6 → 0, QPR00029 M.8 → 3, D0000153955 AH.3 → 11, CC0302 AE.4 → 0, and 10404100 V.4 → 0 direct downstream documents. The task recorded 7/7 successful operations and 22 source API requests, with no original-content downloads.
+- A Chinese follow-up composed counting all seven with listing only the four nonempty roots: 11/11 operations across two steps, with 63 per-root list entries available in the evidence card. These entries are not a deduplicated recursive total. Server restart and page reload retained the tasks, progress and lists; the same composed query also succeeded after restart.
+- The expanded focused suite passed all 106 tests, including 20 read-task tests covering complete scope, result-dependent steps, exact versions, item failures, authentication stops, budgets, resume/restart, bounded model context, original metadata timestamps and the browser evidence tables.
+
+These are observed examples, not hardcoded IDs, versions, counts or a full-library completeness claim. A disconnected local bridge does not by itself mean the Windchill login expired; reconnect and check WRS before asking the user to sign in again.
+
+Use the delete button beside a recent conversation to permanently delete that conversation and its saved chat history from local storage. Deletion requires confirmation.
+
+### Shared Document Library
+
+The **Document Library** replaces the WRS Sources snapshot page. All WRS conversations
+share downloaded Word files: search by name, number or version; preview extracted text;
+download the original DOC/DOCX; or draft a question using **Ask**. Select two saved versions
+of the same document to draft a comparison. The question is editable before sending.
+Preview uses a reading layout with paragraphs, recognized headings and reconstructed tables;
+search highlights matching text and keeps matching tables intact. Technical paragraph anchors
+remain in chat citation views. Word pagination, merged cells, images and automatic numbering
+are not reproduced; use the original download for complete formatting.
+
+The local SQLite catalog is stored in `state/wrs-chat/library/library.sqlite3`; immutable,
+SHA-256-checked original files are stored under `state/wrs-chat/library/files/`. No extra
+database service or Python dependency is needed. Existing per-conversation download-cache
+manifests are imported on startup without deleting old caches or evidence snapshots.
+The same origin, object and file hash produce one library entry. Different saved versions
+remain separate; ambiguous contents for the same object/version are rejected, not substituted.
+
+Saved file Q&A and two-version comparison can use the library across new conversations
+and server restarts without a Windchill connection. An omitted version means the latest
+**saved** letter revision/iteration, not the latest live version. Live version checks,
+explicit refreshes and downstream-tree discovery still require Windchill. Library membership
+does not establish a downstream relationship. Deleting a conversation does not delete library
+files; existing answers retain their original evidence snapshots and citation anchors.
+**Delete** removes one selected library entry after confirmation, not the Windchill document.
+An unreferenced library original is removed; historical case files and chat snapshots remain.
+A persistent SQLite deletion marker prevents old download caches from being imported or reused.
+Requesting that version again requires a successful Windchill download, which registers the
+file again. The cache-invalidation marker remains, so other old caches cannot resurrect stale
+contents on a later restart. The newly saved library entry is reusable normally.
+New document requests cannot silently reuse a deleted version's
+old chat snapshot; explicit follow-ups can still explain their historical cited evidence.
+Deletion is rejected while an answer is running. There is no bulk-delete operation.
+
+Comparisons begin with a plain-language overview and thematic explanations. Before/after
+wording, the complete deterministic diff and scope notes are available on demand inside chat,
+not on the library page. The library stores local authorized copies, not a live permission
+mirror; protect the local folder according to the original files' access and retention rules.
+
+The model plan is a JSON-schema-constrained action selection, not native arbitrary function execution. The application validates the root number, exact versions and upstream/downstream direction; there is no model-supplied URL, shell command or write operation. Tool results include scope and query time. Document answers retain retrieval and citation checks; metadata/relation facts are program-computed, not paragraph citations.
 
 Only the exact SHA-256-verified ST1126-2 AC/AD parent pair reuses the original sample classifier. Its 24 raw differences remain visible: eight administrative, seven editorial, one reference, five requirement, two terminology and one unclassified. Other bytes or major revisions use generic text-change candidates. Dynamic children never receive the old sample's prefilled impact hints; absent referenced instructions remain explicit evidence gaps.
 
@@ -73,11 +341,17 @@ The first application startup with `OPENAI_EMBEDDING_MODEL` enabled sends the ex
 
 Requests follow the [Chat Completions contract](https://devdocs.agents.seagate.com/genai-models/api/chat-completions/): `/v1/chat/completions`, bearer authentication, `max_completion_tokens` and strict JSON-schema output. Python also validates response shape, source IDs, requested document coverage, and parent/child citation linkage before saving a successful turn. Errors never trigger an automatic switch to another endpoint or a canned success answer.
 
+If the configured model explicitly rejects the non-default temperature and supports only its default, the client retries that request once without a `temperature` field. Other request errors remain visible and are not retried.
+
 Greetings deliberately send no document excerpts. Their schema leaves evidence-backed sections empty, so a welcome message does not need invented citations. General suggestions belong in follow-up questions. The UI labels these replies **Conversation**, not grounded analysis, and hides empty source lists.
+
+Follow-up chips are phrased as questions the user can send, rather than assistant offers such as "Would you like help…". In WRS chat, conversational replies display two fixed entry questions about ST1126-2 downstream files and recent updates. This also applies when displaying saved conversations, without rewriting their stored answers. Other replies retain their contextual model-generated follow-ups.
+
+Document overview questions such as "What is CC0302 about?" select representative extracted paragraphs without requiring lexical matches. Selection includes opening paragraphs, purpose/scope passages with following context, and samples across the document, within the existing evidence budget. Specific clause questions retain their normal retrieval path. Overview evidence remains a selection, not an exhaustive full-document review.
 
 Document questions and change-impact analyses use separate retrieval paths. Document Q&A searches the selected file(s), or all nine files when none are specified, and returns cited answers without impact cards. Impact analysis keeps the deterministic AC → AD diff, embeds each substantive parent change as its own search query, and retrieves candidate excerpts from the user-confirmed downstream set. Lexical and semantic rankings are merged; each generated impact must name a `CHG-xx` and cite both that change's parent text and its own child document. Similarity identifies candidates only; it is not proof of impact or conflict. Change-summary questions use the deterministic diff directly. The review matrix is refreshed with per-change hybrid candidates when the vector cache is ready.
 
-Revision comparisons now have a separate prompt, schema and renderer. The model receives only substantive old/new evidence, groups it into at most six themes, keeps reference/terminology/requirement categories separate, and contrasts Before / After in at most 60 words per side. The server binds exact sources from the selected change IDs, adds deterministic administrative/editorial/uncertain groups, and verifies that every scoped raw change appears exactly once. Replacements must retain both old and new sources; additions/deletions retain the side that exists. Secondary changes are collapsed, uncertain text has a verification notice, and all raw diffs remain inspectable. Source binding establishes structural traceability, not semantic correctness. Older saved answers remain readable.
+Revision comparisons now have a separate prompt, schema and renderer. The model receives only substantive old/new evidence, groups it into at most six themes, keeps reference/terminology/requirement categories separate, and contrasts Before / After in at most 60 words per side. Added or removed named document references must be identified by their exact document number and title from the cited text, not just counted. The server binds exact sources from the selected change IDs, adds deterministic administrative/editorial/uncertain groups, and verifies that every scoped raw change appears exactly once. Replacements must retain both old and new sources; additions/deletions retain the side that exists. The UI shows only the **key changes** count, followed by **Inspect all N text differences**, without a coverage fraction. There is no separate Other changes panel: administrative/editorial differences remain in the full diff and exported data. Uncertain text retains its verification notice. Source binding establishes structural traceability, not semantic correctness. Older saved answers remain readable.
 
 The response schema restricts citations to the current evidence bundle and each downstream document's relevant areas to that document's own excerpts. Document recommendations require nonempty citations. If an answer fails local validation, the same model can receive **one** correction request containing the validation feedback and unchanged evidence. The replacement must pass all checks; otherwise the turn remains an explicit error. Authentication, quota and connection failures are not automatically retried. Correction diagnostics are saved in `validation_errors` and successful corrections are labeled in the UI. An automatic turn uses one routing call (30-second timeout), then at most two answer calls; a clarification needs only the routing call. The browser allows 290 seconds for routing, retrieval and completion. Embedding requests have a 30-second timeout. Multi-document overviews use a larger output budget and prioritize at most three supported impacts per document; this is not exhaustive clearance.
 

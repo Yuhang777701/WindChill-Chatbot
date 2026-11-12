@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import io
+import http.client
 import sys
 import tempfile
 import threading
@@ -13,17 +14,19 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app import LocalHandler
-from chat import ChatService
+from chat import ChatService, SessionStore
 from llm import ChatError, ModelConfig, ModelClient
 from test_chat import answer_for, mock_model_client
 from test_wrs import BASE, FixtureTransport
 from wrs import WrsClient, latest_major_pair
-from wrs_chat import NUMBER, TREE_READ, WrsConversation, tree_selection, validate_wrs_plan
+from wrs_chat import NUMBER, WrsConversation, validate_wrs_plan
+
+DEMO = Path(__file__).resolve().parent
 
 
-def plan_for(mode, selections=(), query="temporary changes require review", freshness="reuse"):
+def plan_for(mode, selections=(), query="temporary changes require review", freshness="reuse", root="", direction="downstream"):
     return {"mode": mode, "selections": list(selections), "query": query,
-            "freshness": freshness, "clarification": ""}
+            "freshness": freshness, "clarification": "", "root": root, "direction": direction}
 
 
 def fixture_plan(question, catalog, history):
@@ -47,6 +50,12 @@ def source(revision: str, iteration: int, identity: int) -> dict:
 
 
 class SelectionTests(unittest.TestCase):
+    def test_application_chrome_is_english(self):
+        for filename in ("index.html", "app.js", "style.css"):
+            with self.subTest(filename=filename):
+                text = (DEMO / "web" / filename).read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"[\u3400-\u9fff]")
+
     def test_wrs_model_router_uses_constrained_schema_and_context(self):
         expected = plan_for("tree_count")
         opener = Mock()
@@ -74,6 +83,23 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual([d["Revision"] for d in latest_major_pair(rows, NUMBER)], ["AD", "AE"])
         self.assertEqual([d["Revision"] for d in latest_major_pair([source("Z", 1, 1), source("AA", 1, 2)], NUMBER)], ["Z", "AA"])
 
+    def test_tool_answer_prompt_treats_api_direction_as_mapping_and_keeps_relation_evidence(self):
+        context = {
+            "mode": "conversation", "changes": [], "documents": [], "sources": [], "required_document_ids": [],
+            "tool_result": {"operation": "metadata", "result": {
+                "records": [{"number": "D100", "version": "C.1"}],
+                "relations": [{"root": NUMBER, "root_version": "B.1", "direction": "upstream",
+                               "related_number": "D100", "related_version": "C.1"}],
+            }},
+        }
+        with patch.object(ModelClient, "_completion", return_value={}) as completion:
+            ModelClient(ModelConfig("synthetic-test-only")).complete(context, [], "Parent details?")
+        messages = completion.call_args.args[0]
+        self.assertIn("upstream maps to used documents / API descendants", messages[0]["content"])
+        self.assertIn("NOT conflicting or reversed results", messages[0]["content"])
+        evidence = json.loads(messages[1]["content"].split("\n", 1)[1])
+        self.assertEqual(evidence["tool_result"], context["tool_result"])
+
     def test_single_major_never_compares_minor_iterations(self):
         with self.assertRaisesRegex(ChatError, "Fewer than two"):
             latest_major_pair([source("AD", 8, 1), source("AD", 9, 2)], NUMBER)
@@ -92,20 +118,6 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ChatError, "incomplete collection"):
             client.collection(client.api + "/Documents")
 
-    def test_tree_rejects_wrong_root_ambiguous_versions_and_partial_results(self):
-        root = {"level": 0, "number": NUMBER, "versions": []}
-        child = {"level": 1, "number": "D100", "versions": ["C.1"]}
-        self.assertEqual(tree_selection({"total": 2, "nodes": [root, child]}, NUMBER), [{"number": "D100", "version": "C.1"}])
-        for raw in (
-            {"total": 3, "nodes": [root, child]},
-            {"total": 2, "nodes": [{**root, "number": "WRONG"}, child]},
-            {"total": 2, "nodes": [root, {**child, "versions": ["C.1", "D.1"]}]},
-            {"total": 2, "nodes": [root, {**child, "level": 2}]},
-        ):
-            with self.subTest(raw=raw), self.assertRaises(ChatError):
-                tree_selection(raw, NUMBER)
-
-
 class FakeBrowser:
     def __init__(self, base: str):
         self.transport = FixtureTransport()
@@ -122,17 +134,11 @@ class FakeBrowser:
         return self.authenticated
 
     def request(self, url, binary):
+        if "/structure/" in url:
+            self.tree_calls += 1
+            if self.tree_error:
+                raise ChatError("Tree unavailable", 502)
         return self.transport(url, binary)
-
-    def tree(self, document):
-        self.tree_calls += 1
-        if self.tree_error:
-            raise ChatError("Tree unavailable", 502)
-        return {
-            "source": "authenticated_document_tree_ui", "view": "Latest", "scope": "direct_children",
-            "root_id": document["ID"], "root_number": NUMBER,
-            "children": [{"number": "D100", "version": "C.1"}],
-        }
 
     def close(self):
         pass
@@ -144,7 +150,7 @@ class ConversationTests(unittest.TestCase):
         self.directory = Path(self.temp.name)
         self.browser = FakeBrowser(BASE)
         self.model = mock_model_client()
-        self.model.config = ModelConfig("synthetic-test-only")
+        self.model.config = ModelConfig("synthetic-test-only", model="synthetic-test-only")
         self.model.plan.side_effect = fixture_plan
         self.model.complete.side_effect = lambda context, history, question: answer_for(context, model_response=True)
         self.factory = lambda data: ChatService(data, self.directory / "inner", self.model)
@@ -174,12 +180,149 @@ class ConversationTests(unittest.TestCase):
         context = self.model.complete.call_args.args[0]
         self.assertEqual(context["sources"], [])
 
+    def test_delete_conversation_endpoint_removes_saved_wrs_session(self):
+        session = self.workspace.store.create()
+
+        class Handler(LocalHandler):
+            conversation = self.workspace
+            service = None
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
+            connection.request("DELETE", f"/api/sessions/{session['id']}")
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.loads(response.read()), {"deleted": True})
+            connection.close()
+            self.assertNotIn(session["id"], [item["id"] for item in self.workspace.store.list()])
+            with self.assertRaisesRegex(ChatError, "not found"):
+                self.workspace.store.load(session["id"])
+            other_case = SessionStore(self.workspace.store.directory, "other-case")
+            other_session = other_case.create()
+            with self.assertRaisesRegex(ChatError, "not found"):
+                self.workspace.store.delete(other_session["id"])
+            self.assertTrue(other_case.path(other_session["id"]).exists())
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_local_service_deletion_waits_for_active_response(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = ChatService({"case_id": "test", "parents": {}, "children": []}, Path(directory), None)
+            session = service.store.create()
+            with service._lock:
+                service._active.add(session["id"])
+            with self.assertRaisesRegex(ChatError, "response finishes"):
+                service.delete_session(session["id"])
+            with service._lock:
+                service._active.remove(session["id"])
+            service.delete_session(session["id"])
+            with self.assertRaisesRegex(ChatError, "not found"):
+                service.store.load(session["id"])
+
+    def test_answer_language_follows_each_question(self):
+        self.ask_planned("你好", plan_for("conversation", query="Greet the user."))
+        self.assertEqual(self.model.complete.call_args.args[0]["answer_language"], "Chinese")
+        self.ask_planned("Hello", plan_for("conversation", query="Greet the user."))
+        self.assertEqual(self.model.complete.call_args.args[0]["answer_language"], "English")
+
+    def test_upstream_count_preserves_related_identity_for_answer_and_metadata_followup(self):
+        self.browser.transport.relations[("2", "descendants")] = ["3"]
+        result = self.ask_planned(
+            "Does ST1126-2 have any parent relation?",
+            plan_for("tree_count", root=NUMBER, direction="upstream"),
+        )
+        count = self.model.complete.call_args.args[0]["tool_result"]["result"]
+        self.assertEqual(count["direct_child_count"], 1)
+        self.assertEqual(count["children"][0]["number"], "D100")
+        self.assertTrue(count["children_complete"])
+        self.assertEqual(result["turns"][-1]["tree_evidence"]["children"][0]["object_id"],
+                         "OR:wt.doc.WTDocument:3")
+        result = self.ask_planned(
+            "Give me the details of the parent doc.",
+            plan_for("metadata", [{"number": "D100", "version": "C.1"}], root="D100"),
+        )
+        tool = self.model.complete.call_args.args[0]["tool_result"]["result"]
+        self.assertEqual(tool["records"][0]["name"], "Synthetic downstream")
+        relation = tool["relations"][0]
+        self.assertEqual(relation["root"], NUMBER)
+        self.assertEqual(relation["root_version"], "B.1")
+        self.assertEqual(relation["direction"], "upstream")
+        self.assertEqual(relation["related_number"], "D100")
+        self.assertEqual(relation["related_version"], "C.1")
+        self.assertEqual(relation["related_object_id"], "OR:wt.doc.WTDocument:3")
+        self.assertEqual(relation["fetched_at"], result["turns"][-2]["tree_evidence"]["fetched_at"])
+        self.assertFalse(any(binary for _, binary in self.browser.transport.calls))
+
+    def test_zero_upstream_count_is_not_an_unknown_or_a_fabricated_relation(self):
+        result = self.ask_planned("Any parents?", plan_for("tree_count", direction="upstream"))
+        count = self.model.complete.call_args.args[0]["tool_result"]["result"]
+        self.assertEqual(result["turns"][-1]["status"], "complete")
+        self.assertEqual(count["direct_child_count"], 0)
+        self.assertEqual(count["children"], [])
+        self.assertTrue(count["children_complete"])
+        self.ask_planned("D100 details", plan_for("metadata", [{"number": "D100", "version": "C.1"}]))
+        self.assertEqual(self.model.complete.call_args.args[0]["tool_result"]["result"]["relations"], [])
+
+    def test_metadata_does_not_infer_relationship_from_a_number_or_wrong_origin(self):
+        self.browser.transport.relations[("2", "descendants")] = ["3"]
+        self.ask_planned("Parents?", plan_for("tree_count", direction="upstream"))
+        record = self.browser.transport.documents[2]
+        newer = {**record, "ID": "OR:wt.doc.WTDocument:4", "VersionID": "VR:wt.doc.WTDocument:4",
+                 "Version": "C.2"}
+        self.browser.transport.documents.append(newer)
+        self.ask_planned("D100 C.2 details", plan_for("metadata", [{"number": "D100", "version": "C.2"}]))
+        tool = self.model.complete.call_args.args[0]["tool_result"]["result"]
+        self.assertEqual(tool["relations"], [])
+        saved = self.workspace.store.load(self.session["id"])
+        saved["wrs_context"]["tree"]["origin"] = "https://other.seagate.com/Windchill"
+        self.workspace.store.save(saved)
+        self.ask_planned("D100 C.1 details", plan_for("metadata", [{"number": "D100", "version": "C.1"}]))
+        tool = self.model.complete.call_args.args[0]["tool_result"]["result"]
+        self.assertEqual(tool["relations"], [])
+
+    def test_count_identity_preview_is_bounded_and_full_tree_is_retained(self):
+        targets = []
+        for index in range(20):
+            identity = str(100 + index)
+            targets.append(identity)
+            self.browser.transport.documents.append({
+                "Number": f"D{identity}", "Name": "Synthetic related document", "Revision": "A", "Version": "A.1",
+                "ID": f"OR:wt.doc.WTDocument:{identity}", "VersionID": f"VR:wt.doc.WTDocument:{identity}",
+            })
+        self.browser.transport.relations[("2", "ancestors")] = targets
+        result = self.ask_planned("Count downstream.", plan_for("tree_count"))
+        tool = self.model.complete.call_args.args[0]["tool_result"]["result"]
+        self.assertEqual(tool["direct_child_count"], 20)
+        self.assertEqual(len(tool["children"]), 12)
+        self.assertFalse(tool["children_complete"])
+        self.assertEqual(len(result["turns"][-1]["tree_evidence"]["children"]), 20)
+        self.assertLess(len(json.dumps(tool)), 24000)
+
     def test_count_list_and_metadata_work_with_one_major_and_zero_downloads(self):
         self.browser.transport.documents = self.browser.transport.documents[1:]
         result = self.ask_planned("下游有几个文件", plan_for("tree_count"))
-        self.assertIn("直接下游数量：1", result["turns"][-1]["answer"]["summary"])
+        count_turn = result["turns"][-1]
+        self.assertIn("直接下游数量：1", count_turn["answer"]["summary"])
+        self.assertTrue(count_turn["answer"]["limitations"])
+        self.assertIn("fetched_at", count_turn["tool_evidence"])
+        self.assertFalse(any("当前树视图的直接子项" in text for text in [
+            count_turn["answer"]["summary"], *count_turn["answer"]["limitations"],
+        ]))
         result = self.ask_planned("分别是哪几个", plan_for("tree_list"))
-        self.assertIn("D100 · C.1", result["turns"][-1]["answer"]["summary"])
+        list_turn = result["turns"][-1]
+        self.assertIn("D100 · C.1", list_turn["answer"]["summary"])
+        self.assertTrue(list_turn["answer"]["limitations"])
+        self.assertFalse(any("当前树视图的直接子项" in text for text in [
+            list_turn["answer"]["summary"], *list_turn["answer"]["limitations"],
+        ]))
         self.assertEqual(result["turns"][-1]["model"], "synthetic-test-only")
         self.assertEqual(self.last_route_call.args[2][-1]["mode"], "tree_count")
         self.ask_planned("当前版本状态呢", plan_for("metadata", [{"number": NUMBER, "version": ""}]))
@@ -243,15 +386,117 @@ class ConversationTests(unittest.TestCase):
         previous = self.ask_planned("查 D100", plan_for("document_qa", selection))
         old_snapshot = previous["turns"][-1]["snapshot_id"]
         self.browser.transport.documents[2]["Version"] = "C.2"
-        original_tree = self.browser.tree
-        def updated_tree(document):
-            return {**original_tree(document), "children": [{"number": "D100", "version": "C.2"}]}
-        with patch.object(self.browser, "tree", side_effect=updated_tree):
-            refreshed = self.ask_planned("刷新 D100", plan_for("document_qa", selection, freshness="refresh"))
+        refreshed = self.ask_planned("刷新 D100", plan_for("document_qa", selection, freshness="refresh"))
         self.assertEqual(refreshed["turns"][-1]["status"], "complete")
         self.assertNotEqual(old_snapshot, refreshed["turns"][-1]["snapshot_id"])
         self.assertEqual(self.workspace.snapshot(self.session["id"], old_snapshot)["children"][0]["provenance"]["version"], "C.1")
         self.assertEqual(self.workspace.snapshot(self.session["id"])["children"][0]["provenance"]["version"], "C.2")
+
+    def test_refresh_and_library_reuse_have_distinct_authoritative_execution_facts(self):
+        selection = [{"number": "D100", "version": ""}]
+        first = self.ask_planned(
+            "请刷新并下载 D100，概述用途",
+            plan_for("document_qa", selection, freshness="refresh"),
+        )["turns"][-1]
+        self.assertEqual(first["status"], "complete", first.get("error"))
+        evidence = first["execution_evidence"]
+        self.assertTrue(evidence["refresh_requested"])
+        self.assertEqual(evidence["metadata_checks"][0]["latest_visible_version"], "C.1")
+        original = evidence["files"][0]
+        self.assertEqual(original["acquisition"], "downloaded")
+        self.assertTrue(original["latest_visible_verified"])
+        self.assertTrue(original["saved_to_library"])
+        self.assertEqual(self.model.complete.call_args.args[0]["execution_evidence"], evidence)
+        self.assertNotIn("如需最新资料", " ".join(first["answer"]["limitations"]))
+        saved = self.workspace.library.select("D100", "C.1")
+        _, path = self.workspace.library.file(saved["id"])
+        self.assertEqual(path.read_bytes(), self.browser.transport.bodies["3"])
+        calls = len(self.browser.transport.calls)
+        self.browser.authenticated = False
+        reused = self.ask_planned(
+            "Explain saved D100", plan_for("document_qa", selection),
+        )["turns"][-1]["execution_evidence"]
+        self.assertFalse(reused["refresh_requested"])
+        self.assertEqual(reused["metadata_checks"], [])
+        self.assertEqual(reused["files"][0]["acquisition"], "library")
+        self.assertFalse(reused["files"][0]["latest_visible_verified"])
+        self.assertEqual(reused["files"][0]["source_fetched_at"], original["source_fetched_at"])
+        self.assertEqual(len(self.browser.transport.calls), calls)
+
+    def test_explicit_historical_refresh_does_not_claim_latest_version(self):
+        turn = self.ask_planned("刷新并概述 A.1", plan_for(
+            "document_qa", [{"number": NUMBER, "version": "A.1"}], freshness="refresh",
+        ))["turns"][-1]
+        self.assertEqual(turn["status"], "complete", turn.get("error"))
+        evidence = turn["execution_evidence"]
+        self.assertEqual(evidence["metadata_checks"][0]["latest_visible_version"], "B.1")
+        self.assertEqual(evidence["files"][0]["version"], "A.1")
+        self.assertFalse(evidence["files"][0]["latest_visible_verified"])
+
+    def test_repeated_refresh_retransfers_original_instead_of_reusing_library(self):
+        plan = plan_for("document_qa", [{"number": "D100", "version": ""}], freshness="refresh")
+        first = self.ask_planned("Refresh and summarize D100", plan)["turns"][-1]
+        second = self.ask_planned("再刷新并概述 D100", plan)["turns"][-1]
+        self.assertEqual(first["status"], "complete", first.get("error"))
+        self.assertEqual(second["status"], "complete", second.get("error"))
+        self.assertEqual(sum(binary for _, binary in self.browser.transport.calls), 2)
+        self.assertEqual(second["execution_evidence"]["files"][0]["acquisition"], "downloaded")
+        self.assertTrue(second["execution_evidence"]["files"][0]["latest_visible_verified"])
+        self.assertEqual(len(self.workspace.library.list()), 1)
+
+    def test_partial_download_failure_preserves_completed_operations_without_analysis(self):
+        self.browser.transport.fail_file = "3"
+        turn = self.ask_planned("分析第一层下游影响", plan_for("impact_analysis"))["turns"][-1]
+        self.assertEqual(turn["status"], "error")
+        self.assertNotIn("answer", turn)
+        self.assertIsNone(self.workspace.snapshot(self.session["id"]))
+        files = turn["execution_evidence"]["files"]
+        self.assertEqual({item["version"] for item in files}, {"A.1", "B.1"})
+        self.assertTrue(all(item["saved_to_library"] for item in files))
+        self.assertNotRegex(turn["error"], r"[\u3400-\u9fff]")
+        self.assertEqual(len(self.workspace.library.list()), 2)
+
+    def test_chinese_and_english_answers_keep_requested_language_in_context(self):
+        selection = [{"number": "D100", "version": "C.1"}]
+        for question, language in [("请概述 D100", "Chinese"), ("Summarize D100", "English")]:
+            with self.subTest(language=language):
+                turn = self.ask_planned(question, plan_for("document_qa", selection))["turns"][-1]
+                self.assertEqual(turn["status"], "complete", turn.get("error"))
+                self.assertEqual(self.model.complete.call_args.args[0]["answer_language"], language)
+                self.assertNotRegex(self.workspace.status()["message"], r"[\u3400-\u9fff]")
+
+    def test_evidence_followup_does_not_replay_previous_download_as_current(self):
+        first = self.ask_planned("概述 D100", plan_for(
+            "document_qa", [{"number": "D100", "version": ""}],
+        ))["turns"][-1]
+        calls = len(self.browser.transport.calls)
+        follow = self.ask_planned("解释上面的用途", plan_for("follow_up"))["turns"][-1]
+        self.assertEqual(follow["status"], "complete", follow.get("error"))
+        self.assertEqual(follow["execution_evidence"]["metadata_checks"], [])
+        self.assertEqual(follow["execution_evidence"]["files"][0]["acquisition"], "snapshot")
+        self.assertFalse(follow["execution_evidence"]["files"][0]["latest_visible_verified"])
+        self.assertEqual(follow["sources"], first["sources"])
+        self.assertEqual(len(self.browser.transport.calls), calls)
+
+    def test_execution_evidence_excludes_unselected_children_from_retained_impact_snapshot(self):
+        extra = {
+            "ID": "OR:wt.doc.WTDocument:4", "VersionID": "VR:wt.doc.WTDocument:4",
+            "Number": "D200", "Revision": "D", "Version": "D.1",
+            "State": {"Display": "Released"},
+        }
+        self.browser.transport.documents.append(extra)
+        self.browser.transport.bodies["4"] = self.browser.transport.bodies["3"]
+        self.browser.transport.relations[("2", "ancestors")] = ["3", "4"]
+        first = self.ask_planned("分析所有直接下游", plan_for("impact_analysis"))["turns"][-1]
+        self.assertEqual(first["status"], "complete", first.get("error"))
+        focused = self.ask_planned("只分析 D100", plan_for(
+            "impact_analysis", [{"number": "D100", "version": "C.1"}],
+        ))["turns"][-1]
+        self.assertEqual(focused["status"], "complete", focused.get("error"))
+        self.assertEqual(
+            {item["number"] for item in focused["execution_evidence"]["files"]}, {NUMBER, "D100"},
+        )
+        self.assertEqual(len(focused["execution_evidence"]["files"]), 3)
 
     def test_no_retrieved_evidence_and_missing_reference_do_not_make_impact_cards(self):
         selection = [{"number": "D100", "version": ""}]
@@ -260,7 +505,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(result["turns"][-1]["answer"]["documents"], [])
         result = self.ask_planned("获取引用的指令", plan_for("document_qa", [{"number": "D2000034047", "version": ""}]))
         self.assertEqual(result["turns"][-1]["status"], "error")
-        self.assertIn("不在本次 Document Tree", result["turns"][-1]["error"])
+        self.assertIn("No visible document records", result["turns"][-1]["error"])
 
     def test_unknown_child_and_requested_version_never_substituted(self):
         for selection in ({"number": "D999", "version": ""}, {"number": "D100", "version": "Z.2"}):
@@ -268,12 +513,83 @@ class ConversationTests(unittest.TestCase):
             self.assertEqual(result["turns"][-1]["status"], "error")
         self.assertFalse(any(binary for _, binary in self.browser.transport.calls))
 
+    def test_other_root_and_next_layer_followup_use_api_and_preserve_direction(self):
+        descendant = {
+            "ID": "OR:wt.doc.WTDocument:4", "VersionID": "VR:wt.doc.WTDocument:4",
+            "Number": "D200", "Revision": "D", "Version": "D.12",
+            "State": {"Display": "Released"},
+        }
+        self.browser.transport.documents.append(descendant)
+        self.browser.transport.relations[("3", "ancestors")] = ["4"]
+        first = self.ask_planned("根文件下游", plan_for("tree_list", root=NUMBER))
+        self.assertEqual(first["turns"][-1]["tool_evidence"]["children"][0]["number"], "D100")
+        next_layer = self.ask_planned(
+            "这个子文件的子文件呢",
+            plan_for("tree_list", [{"number": "D100", "version": "C.1"}], root="D100"),
+        )
+        self.assertEqual(next_layer["turns"][-1]["status"], "complete")
+        self.assertEqual(next_layer["turns"][-1]["tool_evidence"]["root"], "D100")
+        self.assertEqual(next_layer["turns"][-1]["tool_evidence"]["children"][0]["version"], "D.12")
+        upstream = self.ask_planned("它的上游呢", plan_for("tree_list", root="D100", direction="upstream"))
+        self.assertEqual(upstream["turns"][-1]["tool_evidence"]["children"][0]["number"], NUMBER)
+        calls = self.browser.tree_calls
+        listed = self.ask_planned("再列一下", plan_for("tree_list", direction="upstream"))
+        self.assertEqual(listed["turns"][-1]["tool_evidence"]["root"], "D100")
+        self.assertEqual(self.browser.tree_calls, calls)
+        self.assertEqual(self.last_route_call.args[1]["direction"], "upstream")
+        self.assertFalse(any(binary for _, binary in self.browser.transport.calls))
+
+    def test_non_sample_file_qa_and_comparison_are_not_download_allowlisted(self):
+        other = {
+            "ID": "OR:wt.doc.WTDocument:4", "VersionID": "VR:wt.doc.WTDocument:4",
+            "Number": "P200", "Revision": "D", "Version": "D.7",
+            "State": {"Display": "Released"},
+        }
+        newer = {**other, "ID": "OR:wt.doc.WTDocument:5", "VersionID": "VR:wt.doc.WTDocument:5",
+                 "Revision": "E", "Version": "E.11"}
+        self.browser.transport.documents.extend([other, newer])
+        self.browser.transport.bodies["4"] = self.browser.transport.bodies["1"]
+        self.browser.transport.bodies["5"] = self.browser.transport.bodies["2"]
+        result = self.ask_planned("比较 P200", plan_for("change_summary", root="P200"))
+        self.assertEqual(result["turns"][-1]["status"], "complete", result["turns"][-1].get("error"))
+        data = self.workspace.snapshot(self.session["id"])
+        self.assertEqual(data["parents"]["new"]["provenance"]["number"], "P200")
+        self.assertEqual(data["parents"]["new"]["provenance"]["version"], "E.11")
+        self.assertEqual(self.browser.tree_calls, 0)
+        self.assertEqual(sum(binary for _, binary in self.browser.transport.calls), 2)
+
+    def test_existing_relation_without_primary_content_remains_queryable(self):
+        self.browser.transport.fail_file = "3"
+        relation = self.ask_planned("D100 的上游", plan_for("tree_list", root="D100", direction="upstream"))
+        self.assertEqual(relation["turns"][-1]["status"], "complete")
+        failed = self.ask_planned("下载并解释 D100", plan_for("document_qa", [{"number": "D100", "version": ""}]))
+        self.assertEqual(failed["turns"][-1]["status"], "error")
+        self.assertIn("Content file not found", failed["turns"][-1]["error"])
+        self.assertEqual(self.workspace.store.load(self.session["id"])["wrs_context"]["number"], "D100")
+
+    def test_environment_switch_does_not_reuse_other_origin_sessions_or_library(self):
+        self.ask("比较新旧版本")
+        other = WrsConversation(
+            "https://other.seagate.com/Windchill", self.directory,
+            self.factory, lambda base: self.browser,
+        )
+        try:
+            self.assertEqual(other.store.list(), [])
+            self.assertEqual(other.library.list(), [])
+            with self.assertRaisesRegex(ChatError, "different source"):
+                other.store.load(self.session["id"])
+        finally:
+            other.close()
+
     def test_router_cannot_inject_urls_unknown_fields_or_conversation_reads(self):
         invalid = [
             {**plan_for("conversation"), "url": "https://example.test"},
             plan_for("metadata", [{"number": "https://example.test", "version": ""}]),
             plan_for("conversation", [{"number": NUMBER, "version": ""}]),
             plan_for("follow_up", freshness="refresh"),
+            plan_for("tree_list", root="https://example.test"),
+            plan_for("tree_list", direction="recursive"),
+            plan_for("impact_analysis", direction="upstream"),
         ]
         for plan in invalid:
             with self.subTest(plan=plan), self.assertRaises(ChatError):
@@ -281,11 +597,8 @@ class ConversationTests(unittest.TestCase):
         self.assertFalse(self.browser.transport.calls)
 
     def test_zero_direct_children_is_a_count_not_an_impact_clearance(self):
-        with patch.object(self.browser, "tree", return_value={
-            "source": "authenticated_document_tree_ui", "view": "Latest", "scope": "direct_children",
-            "root_id": "OR:wt.doc.WTDocument:2", "root_number": NUMBER, "children": [],
-        }):
-            result = self.ask_planned("下游数量", plan_for("tree_count"))
+        self.browser.transport.relations.clear()
+        result = self.ask_planned("下游数量", plan_for("tree_count"))
         self.assertIn("直接下游数量：0", result["turns"][-1]["answer"]["summary"])
         result = self.ask("对下游有什么影响？")
         self.assertEqual(result["turns"][-1]["status"], "error")
@@ -294,7 +607,8 @@ class ConversationTests(unittest.TestCase):
         first = self.ask("ST1126-2 最近有没有更新？")
         self.assertEqual(first["turns"][-1]["mode"], "version_check")
         self.assertFalse(any(binary for _, binary in self.browser.transport.calls))
-        self.model.complete.assert_not_called()
+        self.model.complete.assert_called_once()
+        self.assertEqual(self.model.complete.call_args.args[0]["tool_result"]["operation"], "version_check")
         self.ask("新版本和旧版本发生了什么改变？")
         self.assertEqual(sum(binary for _, binary in self.browser.transport.calls), 2)
         self.assertEqual(self.browser.tree_calls, 0)
@@ -304,8 +618,8 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(self.browser.tree_calls, 1)
         data = self.workspace.snapshot(self.session["id"])
         self.assertEqual(len(data["children"]), 1)
-        self.assertEqual(data["scenario"]["document_tree"]["view"], "Latest")
-        self.assertIn("Document Tree", data["scenario"]["relationship_source"])
+        self.assertEqual(data["scenario"]["document_tree"]["view"], "API default")
+        self.assertIn("Structure API", data["scenario"]["relationship_source"])
         saved = self.workspace.store.load(self.session["id"])
         self.assertEqual(saved["wrs_context"]["new"]["Version"], "B.1")
         previous = saved["turns"][1]["snapshot_id"]
@@ -327,7 +641,8 @@ class ConversationTests(unittest.TestCase):
         self.browser.authenticated = False
         failed = self.ask("ST1126-2 最近有没有更新？")
         self.assertEqual(failed["turns"][-1]["status"], "error")
-        self.assertIn("登录", failed["turns"][-1]["error"])
+        self.assertIn("not authenticated", failed["turns"][-1]["error"])
+        self.assertNotRegex(failed["turns"][-1]["error"], r"[\u3400-\u9fff]")
         self.assertFalse(self.workspace.status()["busy"])
         self.browser.authenticated = True
         self.ask("新旧版本有什么区别？")
@@ -346,7 +661,7 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("Content file not found", result["turns"][-1]["error"])
         self.assertEqual(self.workspace.snapshot(self.session["id"])["case_id"], before)
 
-    def test_real_browser_original_ui_three_turns_and_tree_reader(self):
+    def test_real_browser_original_ui_three_turns_and_api_sources(self):
         from playwright.sync_api import expect, sync_playwright
 
         class Handler(LocalHandler):
@@ -374,22 +689,57 @@ class ConversationTests(unittest.TestCase):
                     expect(page.locator(".answer-body")).to_have_count(index, timeout=30000)
                 expect(page.locator("#source-count")).to_have_text("3")
                 expect(page.locator(".turn-error")).to_have_count(0)
+                expect(page.locator(".execution-evidence")).to_have_count(0)
+                expect(page.locator(".document-scope")).to_have_count(3)
+                expect(page.locator(".document-scope").nth(1)).to_contain_text(f"{NUMBER} A.1")
+                expect(page.locator(".document-scope").nth(1)).to_contain_text(f"{NUMBER} B.1")
+                for diagnostic in ("SHA-256", " bytes", "No live metadata check", "Reused from",
+                                   "Original acquired", "Generated with", "API ancestors", BASE):
+                    self.assertNotIn(diagnostic, page.locator("#messages").inner_text())
+                ui_session = self.workspace.store.list()[0]["id"]
+                comparison = next(
+                    turn for turn in self.workspace.store.load(ui_session)["turns"]
+                    if turn["mode"] == "change_summary"
+                )
+                primary = [group for group in comparison["answer"]["change_groups"] if group["kind"] == "substantive"]
+                raw_count = len(comparison["revision_changes"])
+                expect(page.locator(".comparison-overview")).to_have_text(
+                    f"{len(primary)} key {'change' if len(primary) == 1 else 'changes'}",
+                )
+                self.assertNotIn("Other changes", page.locator("#messages").inner_text())
+                raw = page.locator("details.chat-diff")
+                expect(raw.locator("summary").first).to_contain_text(f"Inspect all {raw_count} text differences")
+                raw.locator("summary").first.click()
+                expect(raw).to_contain_text(comparison["revision_changes"][-1]["id"])
                 self.assertEqual(errors, [])
                 page.reload()
                 expect(page.locator(".answer-body")).to_have_count(3)
                 page.locator(".citation").first.click()
                 expect(page.locator("#source-dialog")).to_be_visible()
-                tree_page = browser.new_page()
-                tree_page.set_content("""
-                  <div id="table__whereUsed.view_TABLE"><input type="text" value="Latest">
-                    <div class="x-grid3-row ux-maximgb-tg-level-0"><div class="x-grid3-col-number">ST1126-2</div></div>
-                    <div class="x-grid3-row ux-maximgb-tg-level-1"><div class="x-grid3-col-number">D100</div>
-                      <div class="x-grid3-col-groupedVersions"><a>C.1</a></div></div>
-                  </div><script>window.Ext={getCmp:()=>({getStore:()=>({getCount:()=>2,getTotalCount:()=>2})})};</script>
-                """)
-                self.assertEqual(tree_selection(tree_page.evaluate(TREE_READ), NUMBER), [{"number": "D100", "version": "C.1"}])
-                tree_page.locator("input").fill("All")
-                self.assertIn("Latest", tree_page.evaluate(TREE_READ)["error"])
+                expect(page.locator("#source-metadata")).not_to_contain_text("SHA-256")
+                expect(page.locator("#source-metadata")).not_to_contain_text("WRS object")
+                page.locator("#source-dialog").evaluate("dialog => dialog.close()")
+                ui_session = self.workspace.store.list()[0]["id"]
+                with patch.object(self.model, "plan", return_value=plan_for(
+                    "tree_list", root="D100", direction="upstream",
+                )):
+                    result = self.workspace.ask(ui_session, "D100 的直接上游")
+                self.assertEqual(result["turns"][-1]["status"], "complete")
+                page.reload()
+                expect(page.locator(".model-tag").last).to_have_text("Direct upstream list")
+                expect(page.locator(".answer-summary").last).not_to_contain_text("API descendants")
+                expect(page.locator(".answer-body").last.locator(".document-scope")).to_contain_text("D100 C.1")
+                expect(page.locator(".answer-body").last).not_to_contain_text("descendants")
+                saved = self.workspace.store.load(ui_session)
+                saved["turns"].append({
+                    **comparison, "id": "test-incomplete-answer", "status": "error", "answer": None,
+                    "error": "The requested document could not be opened.",
+                })
+                self.workspace.store.save(saved)
+                page.reload()
+                expect(page.locator(".turn-error")).to_contain_text("The requested document could not be opened.")
+                expect(page.locator(".execution-evidence")).to_have_count(0)
+                expect(page.locator(".turn-error")).not_to_contain_text("SHA-256")
                 browser.close()
         finally:
             server.shutdown()

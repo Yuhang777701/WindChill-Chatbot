@@ -4,6 +4,12 @@
 
 适用项目：WindChill Chatbot / Windchill Impact Copilot。
 
+> **2026-11-09 实现更新：** Demo 默认环境已切换至 `windchilldev`；关系已接入 Structure `ancestors` / `descendants` API，不再读取 Document Tree 页面。DocMgmt v5 根据结构返回的精确 OR ID 解析编号、版本和状态，所有可见文档都可作为查询根，支持按追问继续查询下一层。请求保留浏览器会话认证，OAuth 尚未打通。九个已上传文件不是下载白名单；其他文档若有获准的 Word 主内容也允许获取。服务器来源隔离和查询边界见 [Demo 使用说明](./demo/README.md#development-server-chat-and-api-relations)。下文 v7 与页面树描述是历史验证记录。
+
+> **2026-11-06 只读验证补充：** 对 ST1126-2 AD.9 的实际 VR，DocMgmt v5 `DocUsageLinks/DocUses` 与 REST Structure `descendants` 都返回 ST1126 U.7；REST Structure **`ancestors`** 则返回七个对象，其精确 ID 经 WRS 查询后，编号和版本全部匹配此前 Document Tree / Latest 的七项记录。这是反向发现入口的样本验证，尚未接入 Demo，未重新核对当前 UI，也不代表后端 OAuth 已打通。请求、对象身份、状态及环境限制见[会议记录第 8 节](./api_meeting/MEETING-NOTES.zh-CN.md#8-2026-11-06-后续只读实测反向结构入口)。下文较早的“反向入口待确认”描述保留为历史记录。
+
+> **OAuth 目标已确认：** mentor 指定 `https://windchilldev.seagate.com/Windchill/` 为后端 OAuth 接入环境，应用使用已注册的 `http://localhost:8501/callback`。不能假定其他 Windchill 环境具备相同 OAuth 配置。上述七项精确版本匹配来自 `windchill13`，不能直接视为 `windchilldev` 的验证；两环境对象、iteration、状态和内容须分别核对。配置说明见[会议记录第 3 节](./api_meeting/MEETING-NOTES.zh-CN.md#3-oauth-登录与应用接入)。
+
 > 本文记录当前内部环境中已查阅的 WRS 接口定义，以及面向文档变更影响分析的接入建议，不是全部 WRS 接口的完整手册。
 >
 > 首次调研读取了登录后的文档、生成的 API 定义及 DocMgmt 元数据。早间三个样本下载返回 HTTP 500；之后用户上传文件，AC.4 已返回 HTTP 200 并取得完整 DOCX 字节。两次结果对应不同 iteration，不能互相替代。早期独立 Edge 登录和手动文件包原型已退役；它们不代表后端获得了企业服务端认证。
@@ -113,9 +119,9 @@ $expand
 - 必需请求头：`CSRF_NONCE`。
 - 成功响应类型：`PTC.DocMgmt.DocStructure`。
 
-本次定义中未列出 `requestBody`。不要自行编造结构查询 payload；层级、展开方式、版本解析规则及 nonce 获取方式，应依据完整说明和实际验证补充。
+本次定义中未列出 `requestBody`。不要自行编造结构查询 payload；层级、展开方式及版本解析规则应依据完整说明和实际验证补充。
 
-这里仅记录 `CSRF_NONCE` 的要求，不提供未经确认的 nonce 获取接口，也不执行该 action。
+2026-11-03 已依据 Common Domain v5 元数据确认 nonce 获取接口，并成功执行该只读 action，详见第 17.6 节。此前仅记录定义，不代表当时已经执行。
 
 ## 5. 已确认的重要数据字段
 
@@ -514,6 +520,14 @@ Accept: application/json
 
 ### 17.5 尚未解决的自动发现入口
 
+2026-11-03 复测：现有 Windchill 页面上的请求最初被重定向至 SSO。刷新同一标签页并由用户完成身份验证后，重新附加现有浏览器连接器成功；按编号查询 ST1126-2 和下列关系查询均返回 HTTP 200：
+
+```http
+GET /Documents('OR:wt.doc.WTDocument:1192633403')/DocUsageLinks?$expand=DocUses($select=ID,Number,Name,Version)&$count=true
+```
+
+返回 `@odata.count=1`，无 `@odata.nextLink`。唯一链接为 `OR:wt.doc.WTDocumentUsageLink:1192633409`，展开的 `DocUses` 是 ST1126 U.7（`OR:wt.doc.WTDocument:1111803734`，WINDCHILL PRODUCT LIFECYCLE MANAGEMENT OVERVIEW）。这不是 Document Tree / Latest 中的七个直接子项；不能将该导航的返回方向与 UI 树的显示方向混为一谈。本次查询未修改 Windchill 数据，也未重新核对 UI 树。
+
 本轮确认的是“已知七个测试编号 → 对应结构链接 → ST1126-2”，不是“只给 ST1126-2 → 自动枚举全部业务下游”。
 
 尝试用 `Documents` 集合过滤反向查找：
@@ -525,6 +539,31 @@ DocUsageLinks/any(link:link/DocUses/Number eq 'ST1126-2')
 实际返回 HTTP 400，错误代码 `EMPTY_TRAVERSAL_ERROR`，消息 `No traversal provided for the navigation property DocUsageLinks.`。不能把该请求写成已可用的自动下游发现方案，也不能用返回为空替代错误。
 
 后续接入必须验证结构关系的受支持反向读取方法；只用定制引用导航会遗漏上述部分测试文档。若首版仅在已知测试编号内逐个核对结构，必须明确展示“测试范围内关系核对”，不能宣称已经自动发现全部下游。本文记录这一边界，不默认退回手工维护关系或扫描整个 Windchill 文档库。
+
+### 17.6 GetDocStructure 只读 action 实测
+
+2026-11-03，在用户重新完成 SSO 并重新附加浏览器桥接后，读取当前环境的 DocMgmt v7 元数据和生成的 OpenAPI 定义。元数据将 `GetDocStructure` 标记为 `PTC.ReadOnly`；action 只有绑定的 `Document` 参数，OpenAPI 未声明请求体。
+
+Common Domain v5 元数据确认 `GetCSRFToken()` 返回 `NonceKey` 和 `NonceValue`。以下请求在同一已认证浏览器会话内执行，nonce 只在调用内存中使用，未记录其值：
+
+```http
+GET /Windchill/servlet/odata/v5/PTC/GetCSRFToken()
+
+POST /Windchill/servlet/odata/v7/DocMgmt/Documents('OR:wt.doc.WTDocument:1192633403')/PTC.DocMgmt.GetDocStructure?$expand=Document($select=ID,Number,Name,Version),Structure($expand=Document($select=ID,Number,Name,Version))
+Accept: application/json
+CSRF_NONCE: <本次会话返回的 NonceValue>
+```
+
+POST 未发送请求体，返回 HTTP 200：
+
+| 层级 | 编号 | 版本 | 对象 ID | HasChildren |
+|---|---|---|---|---|
+| 根 | ST1126-2 | AD.9 | `OR:wt.doc.WTDocument:1192633403` | true |
+| Structure 第一层 | ST1126 | U.7 | `OR:wt.doc.WTDocument:1111803734` | false |
+
+唯一第一层节点的 `DocumentUseID` 为 `OR:wt.doc.WTDocumentUsageLink:1192633409`，`TreeId` 为 `/ST1126-1192633409`。根节点 `HasUnresolvedObjectsByAccessRights=false`；该子节点对应字段为 null，不应将 null 描述为 false。响应没有下一页链接。
+
+该 action 在本案例中返回的第一层与 `DocUsageLinks/DocUses` 指向同一文档，并没有返回此前 Document Tree / Latest 中的七个直接子项。因此，结构读取 API 已验证可用，但默认方向不能替代页面的 where-used 关系视图。本次只展开第一层，不宣称验证了任意深度、其他版本配置或七个子项的反向发现；没有修改 Windchill 数据。
 
 ## 18. 用户确认的大版本规则与 Document Tree 核对
 

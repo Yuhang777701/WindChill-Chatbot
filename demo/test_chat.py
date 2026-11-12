@@ -78,6 +78,36 @@ def answer_for(context: dict, *, model_response: bool = False) -> dict:
 
 
 class RoutingTransportTests(unittest.TestCase):
+    def test_wrs_routing_retries_when_model_only_supports_default_temperature(self) -> None:
+        catalog = {"wrs_scope": "ST1126-2", "active_selections": []}
+        plan = {
+            "mode": "impact_analysis", "selections": [], "query": "Assess the selected impact.",
+            "clarification": "", "freshness": "reuse",
+        }
+        opener = Mock()
+        opener.open.side_effect = [
+            HTTPError(
+                "https://example.test/v1/chat/completions", 400, "unsupported temperature", {},
+                io.BytesIO(json.dumps({"error": {"message":
+                    "Unsupported value: 'temperature' does not support 0.2 with this model. "
+                    "Only the default (1) value is supported."
+                }}).encode()),
+            ),
+            io.BytesIO(json.dumps({
+            "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(plan)}}],
+            }).encode()),
+        ]
+        config = ModelConfig(
+            "test-only", provider="openai", base_url="https://example.test/v1",
+        )
+        with patch("llm.build_opener", return_value=opener):
+            result = ModelClient(config).plan("Assess the impact.", catalog, [])
+        self.assertEqual(result, plan)
+        requests = [json.loads(call.args[0].data) for call in opener.open.call_args_list]
+        self.assertEqual(requests[0]["temperature"], 0.2)
+        self.assertNotIn("temperature", requests[1])
+        self.assertEqual(requests[0]["response_format"]["json_schema"]["name"], "wrs_question_route")
+
     def test_routing_uses_provider_protocol_and_bounded_timeout(self) -> None:
         catalog = {
             "documents": [{"id": "PARENT_AD", "role": "parent_new"}],
@@ -495,6 +525,10 @@ class ComparisonTests(unittest.TestCase):
         self.assertTrue(all("old_text" not in change and "action" not in change for change in evidence["changes"]))
         self.assertEqual(len(evidence["changes"]), 8)
         self.assertEqual(evidence["secondary_counts"], {"administrative": 8, "editorial": 7, "uncertain": 1})
+        self.assertIn("identify each one by its exact", payload["messages"][0]["content"])
+        source_text = " ".join(source["text"] for source in evidence["sources"])
+        self.assertIn("D2000034047 Temporary ECN Processing Work Instructions", source_text)
+        self.assertIn("D2000034046 PRE-DRAFT ECN PROCESSING WORK INSTRUCTIONS", source_text)
         direct_sources = {source for change in self.context["changes"]
                           if change["kind"] == "substantive"
                           for source in change["old_sources"] + change["new_sources"]}
@@ -1074,6 +1108,10 @@ class ProviderTests(unittest.TestCase):
                         {"sources": [], "required_document_ids": []}, [], "hello",
                     )
                 payload = json.loads(opener.open.call_args.args[0].data)
+                self.assertIn(
+                    "short, natural questions the USER could send next",
+                    payload["messages"][0]["content"],
+                )
                 if provider == "openai":
                     schema = payload["response_format"]["json_schema"]["schema"]
                 else:

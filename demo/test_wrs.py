@@ -11,12 +11,13 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+from xml.etree import ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from chat import ChatService
 from llm import ChatError
-from wrs import MAX_FILE_BYTES, WrsClient, prepare_case, validate_request
+from wrs import CORE_NS, STRUCTURE_NS, MAX_FILE_BYTES, WrsClient, prepare_case, structure_nodes, validate_request
 
 BASE = "https://unit.seagate.com/Windchill"
 
@@ -29,6 +30,30 @@ def word_bytes(text: str) -> bytes:
     return output.getvalue()
 
 
+def structure_xml(root: dict, children: list[dict], *, has_children: bool = False) -> str:
+    tree = ET.Element(STRUCTURE_NS + "descendantList")
+    items = ET.SubElement(tree, STRUCTURE_NS + "items")
+    for index, child in enumerate(children, 1):
+        node = ET.SubElement(items, STRUCTURE_NS + "descendant")
+        for key, value in (
+            ("id", child["ID"]), ("parentId", root["ID"]),
+            ("hasChildren", str(has_children).lower()), ("hasUnresolvedObjectsByAccessRights", "false"),
+        ):
+            ET.SubElement(node, STRUCTURE_NS + key).text = value
+        obj = ET.SubElement(node, STRUCTURE_NS + "object")
+        ET.SubElement(obj, STRUCTURE_NS + "id").text = child["ID"]
+        attrs = ET.SubElement(obj, STRUCTURE_NS + "attributes")
+        entry = ET.SubElement(attrs, CORE_NS + "entry", key="Number")
+        ET.SubElement(entry, CORE_NS + "value").text = child["Number"]
+        link_id = f"OR:wt.doc.WTDocumentUsageLink:{index}"
+        link = ET.SubElement(ET.SubElement(node, STRUCTURE_NS + "links"), STRUCTURE_NS + "links")
+        ET.SubElement(link, STRUCTURE_NS + "id").text = link_id
+        path = ET.SubElement(ET.SubElement(node, STRUCTURE_NS + "paths"), STRUCTURE_NS + "paths")
+        for key, value in (("parentTreeId", "/"), ("treeId", "/" + child["Number"]), ("link", link_id)):
+            ET.SubElement(path, STRUCTURE_NS + key).text = value
+    return ET.tostring(tree, encoding="unicode")
+
+
 class FixtureTransport:
     def __init__(self):
         self.documents = [
@@ -36,6 +61,8 @@ class FixtureTransport:
             {"ID": "OR:wt.doc.WTDocument:2", "Number": "P100", "Name": "Synthetic parent", "Revision": "B", "Version": "B.1", "State": {"Value": "DRAFT", "Display": "Draft"}},
             {"ID": "OR:wt.doc.WTDocument:3", "Number": "D100", "Name": "Synthetic downstream", "Revision": "C", "Version": "C.1", "State": {"Value": "RELEASED", "Display": "Released"}},
         ]
+        for document in self.documents:
+            document["VersionID"] = document["ID"].replace("OR:", "VR:", 1)
         self.bodies = {
             "1": word_bytes("All temporary changes require review."),
             "2": word_bytes("All temporary changes require approved review."),
@@ -44,6 +71,8 @@ class FixtureTransport:
         self.calls = []
         self.fail_file = ""
         self.wrong_size = False
+        self.relations = {("2", "ancestors"): ["3"], ("3", "descendants"): ["2"]}
+        self.structure_error = False
 
     def __call__(self, url: str, binary: bool) -> dict:
         self.calls.append((url, binary))
@@ -52,6 +81,15 @@ class FixtureTransport:
             if identity == self.fail_file:
                 return {"error": "HTTP 500: Content file not found", "status": 500}
             return {"status": 200, "encoded": base64.b64encode(self.bodies[identity]).decode()}
+        if "/servlet/rest/structure/objects/" in url:
+            if self.structure_error:
+                return {"error": "Tree unavailable", "status": 502}
+            identity = url.split("WTDocument:", 1)[1].split("/", 1)[0]
+            direction = urlsplit(url).path.rsplit("/", 1)[-1]
+            root = next(row for row in self.documents if row["ID"].endswith(":" + identity))
+            ids = self.relations.get((identity, direction), [])
+            children = [row for row in self.documents if row["ID"].rsplit(":", 1)[-1] in ids]
+            return {"status": 200, "text": structure_xml(root, children, has_children=True)}
         if "/PrimaryContent" in url:
             identity = url.split("WTDocument:", 1)[1].split("'", 1)[0]
             return {"status": 200, "data": {
@@ -61,8 +99,90 @@ class FixtureTransport:
             }}
         if "/Versions" in url:
             return {"status": 200, "data": {"value": self.documents}}
-        number = parse_qs(urlsplit(url).query)["$filter"][0].split("'")[1]
-        return {"status": 200, "data": {"value": [row for row in self.documents if row["Number"] == number]}}
+        query = parse_qs(urlsplit(url).query)["$filter"][0]
+        if query.startswith("ID eq"):
+            ids = [part.split("'")[1] for part in query.split(" or ")]
+            rows = [row for row in self.documents if row["ID"] in ids]
+        else:
+            number = query.split("'")[1]
+            rows = [row for row in self.documents if row["Number"] == number]
+        return {"status": 200, "data": {"@odata.count": len(rows), "value": rows}}
+
+
+class StructureTests(unittest.TestCase):
+    def setUp(self):
+        self.transport = FixtureTransport()
+        self.client = WrsClient(BASE, self.transport)
+        self.root = self.transport.documents[1]
+
+    def test_both_directions_resolve_exact_versions_without_downloading(self):
+        downstream = self.client.tree(self.root)
+        self.assertEqual(downstream["source"], "windchill_structure_api")
+        self.assertEqual(downstream["api_direction"], "ancestors")
+        self.assertEqual(downstream["children"][0]["version"], "C.1")
+        self.assertEqual(downstream["children"][0]["object_id"], "OR:wt.doc.WTDocument:3")
+        self.assertTrue(downstream["children"][0]["has_children"])
+        upstream = self.client.tree(self.transport.documents[2], "upstream")
+        self.assertEqual(upstream["api_direction"], "descendants")
+        self.assertEqual(upstream["children"][0]["number"], "P100")
+        self.assertFalse(any(binary for _, binary in self.transport.calls))
+
+    def test_numeric_iterations_are_taken_from_metadata_not_old_environment(self):
+        self.transport.documents[2]["Version"] = "C.12"
+        tree = self.client.tree(self.root)
+        self.assertEqual(tree["children"][0]["version"], "C.12")
+        self.assertEqual(tree["root_version_id"], self.root["VersionID"])
+
+    def test_empty_structure_is_valid_without_metadata_requests(self):
+        self.transport.relations.clear()
+        tree = self.client.tree(self.root)
+        self.assertEqual(tree["children"], [])
+        self.assertEqual(len(self.transport.calls), 1)
+
+    def test_incomplete_or_mismatching_metadata_is_rejected(self):
+        original = self.transport.__call__
+        for rows in ([], [self.transport.documents[2]] * 2, [{**self.transport.documents[2], "Number": "WRONG"}]):
+            def request(url, binary):
+                if "/Documents?" in url:
+                    return {"data": {"value": rows}}
+                return original(url, binary)
+            with self.subTest(rows=rows), self.assertRaises(ChatError):
+                WrsClient(BASE, request).tree(self.root)
+
+    def test_invalid_xml_scope_rights_and_paths_are_rejected(self):
+        good = structure_xml(self.root, [self.transport.documents[2]])
+        self.assertEqual(len(structure_nodes(good, self.root["ID"])), 1)
+        root = ET.fromstring(good)
+        invalid = [good[:-8], "<html/>", '<!DOCTYPE x><x/>']
+        for name, value in (
+            ("parentId", "OR:wt.doc.WTDocument:999"), ("hasUnresolvedObjectsByAccessRights", "true"),
+            ("hasChildren", "unknown"), ("parentTreeId", "/deeper"),
+        ):
+            changed = ET.fromstring(good)
+            changed.find(".//" + STRUCTURE_NS + name).text = value
+            invalid.append(ET.tostring(changed, encoding="unicode"))
+        child = root.find(".//" + STRUCTURE_NS + "descendant")
+        items = root.find(STRUCTURE_NS + "items")
+        for _ in range(200):
+            items.append(ET.fromstring(ET.tostring(child, encoding="unicode")))
+        invalid.append(ET.tostring(root, encoding="unicode"))
+        for text in invalid:
+            with self.subTest(text=text[:90]), self.assertRaises(ChatError):
+                structure_nodes(text, self.root["ID"])
+
+    def test_missing_vr_never_guesses_from_or(self):
+        with self.assertRaisesRegex(ChatError, "VersionID"):
+            self.client.tree({key: value for key, value in self.root.items() if key != "VersionID"})
+        self.assertFalse(self.transport.calls)
+
+    def test_duplicate_link_rows_count_a_document_once(self):
+        child = self.transport.documents[2]
+        xml = structure_xml(self.root, [child, child])
+        def request(url, binary):
+            return {"text": xml} if "/structure/" in url else self.transport(url, binary)
+        tree = WrsClient(BASE, request).tree(self.root)
+        self.assertEqual(len(tree["children"]), 1)
+        self.assertEqual(len(tree["edges"]), 2)
 
 
 class AcquisitionTests(unittest.TestCase):
@@ -182,6 +302,43 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(evidence["changes"][0]["category"], "content")
         self.assertIn("User-declared", evidence["relationship_source"])
         self.assertEqual(evidence["comparison"]["new"]["provenance"]["version"], "B.1")
+
+    def test_document_qa_prompt_distinguishes_acquired_files_from_latest_live_data(self):
+        from llm import ModelClient, ModelConfig
+
+        data = prepare_case(self.client, self.directory, self.payload, lambda message: None)
+        context = ChatService(data, self.directory / "sessions", None).index.context(
+            "Summarize this document", "", "", "document_qa", data["parents"]["new"]["id"],
+        )
+        with patch.object(ModelClient, "_completion", return_value={}) as completion:
+            ModelClient(ModelConfig("synthetic-test-only")).complete(context, [], "Download and explain")
+        messages = completion.call_args.args[0]
+        self.assertIn("acquisition of those original files has already succeeded", messages[0]["content"])
+        self.assertIn("not a new download or proof of the latest live version", messages[0]["content"])
+        evidence = json.loads(messages[1]["content"].split("\n", 1)[1])
+        self.assertTrue(evidence["sources"][0]["provenance"]["origin"])
+        self.assertEqual(len(evidence["sources"][0]["provenance"]["sha256"]), 64)
+
+    def test_execution_facts_are_included_in_qa_and_compact_comparison_prompts(self):
+        from llm import ModelClient, ModelConfig
+
+        data = prepare_case(self.client, self.directory, self.payload, lambda message: None)
+        service = ChatService(data, self.directory / "sessions", None)
+        facts = {"origin": BASE, "refresh_requested": True, "metadata_checks": [], "files": []}
+        for mode in ("document_qa", "change_summary"):
+            with self.subTest(mode=mode):
+                context = service.index.context("Summarize", "", "", mode, "")
+                context["execution_evidence"] = facts
+                context["answer_language"] = "Chinese"
+                with patch.object(ModelClient, "_completion", return_value={}) as completion:
+                    ModelClient(ModelConfig("synthetic-test-only")).complete(context, [], "请概述")
+                messages = completion.call_args.args[0]
+                self.assertIn("authoritative for actions in THIS request", messages[0]["content"])
+                self.assertIn("not as a checklist to show the customer", messages[0]["content"])
+                self.assertIn("Still explain a material limitation", messages[0]["content"])
+                self.assertIn("Chinese", messages[0]["content"])
+                evidence = json.loads(messages[1]["content"].split("\n", 1)[1])
+                self.assertEqual(evidence["execution_evidence"], facts)
 
     def test_input_validation_and_untrusted_origins(self):
         for values in [

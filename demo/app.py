@@ -11,9 +11,11 @@ from urllib.parse import parse_qs, urlsplit
 from analysis import build
 from chat import ChatService
 from llm import ChatError, ModelClient, ModelConfig
+from oauth_probe import BASE, MAX_CALLBACK_BYTES, Config, ProbeError, parse_callback
 from retrieval import HybridEvidenceIndex
-from wrs_chat import CASE_ID as WRS_CHAT_CASE_ID, WrsConversation
+from wrs_chat import WrsConversation
 from wrs_bridge import MAX_BRIDGE_BYTES, BrowserBridge, bridge_script
+from wrs_oauth import OAuthConnection
 
 DEMO = Path(__file__).resolve().parent
 ROOT = DEMO.parent
@@ -41,6 +43,11 @@ class LocalHandler(SimpleHTTPRequestHandler):
     service: ChatService | None = None
     conversation: WrsConversation | None = None
     bridge: BrowserBridge | None = None
+    oauth: OAuthConnection | None = None
+
+    def log_message(self, format: str, *args) -> None:
+        if urlsplit(getattr(self, "path", "")).path not in {"/login", "/callback"}:
+            super().log_message(format, *args)
 
     def active_service(self) -> ChatService:
         if self.service is None:
@@ -73,16 +80,53 @@ class LocalHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def check_origin(self) -> None:
+    def check_local_host(self) -> set[str]:
         host = self.headers.get("Host", "")
         allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
         if host not in allowed:
             raise ChatError("This service accepts local requests only.", 403)
+        return allowed
+
+    def check_origin(self) -> None:
+        allowed = self.check_local_host()
         origin = self.headers.get("Origin")
         if origin and origin not in {f"http://{item}" for item in allowed}:
             raise ChatError("Cross-origin requests are not allowed.", 403)
         if self.headers.get("Sec-Fetch-Site") == "cross-site":
             raise ChatError("Cross-site requests are not allowed.", 403)
+
+    def redirect(self, target: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def check_auth_idle(self) -> None:
+        if self.conversation and self.conversation.status()["busy"]:
+            raise ChatError("Wait until the current answer finishes before changing the OAuth sign-in.", 409)
+
+    def oauth_callback(self) -> None:
+        self.check_local_host()
+        if self.oauth is None:
+            raise ChatError("OAuth login is not enabled.", 404)
+        try:
+            length = self.headers.get("Content-Length", "")
+            if (
+                not length.isascii() or not length.isdigit() or len(length) > 5
+                or not 0 < int(length) <= MAX_CALLBACK_BYTES or self.headers.get("Transfer-Encoding")
+            ):
+                raise ChatError("OAuth callback requires a body within the 16 KiB limit.", 400)
+            self.connection.settimeout(10)
+            try:
+                body = self.rfile.read(int(length))
+            except (TimeoutError, OSError):
+                raise ChatError("OAuth callback body could not be read within the time limit.", 400) from None
+            if len(body) != int(length):
+                raise ChatError("OAuth callback body is incomplete.", 400)
+            self.oauth.finish(parse_callback(body, self.headers.get("Content-Type", "")))
+        except (ProbeError, ChatError) as error:
+            self.oauth.report_error(error)
+        self.redirect("/")
 
     def check_browser_origin(self) -> BrowserBridge:
         if self.bridge is None:
@@ -118,16 +162,30 @@ class LocalHandler(SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(script)
                 return
-            self.check_origin()
+            if (
+                self.oauth and path in {"/", "/index.html"}
+                and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                and self.headers.get("Sec-Fetch-Dest") == "document"
+            ):
+                self.check_local_host()
+            else:
+                self.check_origin()
+            if path == "/login" and self.oauth:
+                self.check_auth_idle()
+                self.redirect(self.oauth.start())
+                return
             if self.conversation:
                 if path == "/api/status":
                     acquisition = self.conversation.status()
                     if self.bridge:
                         acquisition.update(self.bridge.status())
                         acquisition["connection_mode"] = "existing_browser"
+                    if self.oauth:
+                        acquisition.update(self.oauth.status())
                     self.json_response({
-                        "ready": True, "case_ready": False, "case_id": WRS_CHAT_CASE_ID,
+                        "ready": True, "case_ready": False, "case_id": self.conversation.store.case_id,
                         "chat_acquisition": True,
+                        "windchill_url": self.conversation.base,
                         "model": "WRS + configured analysis model", "error": "",
                         "retrieval_mode": "lexical_only",
                         "acquisition": acquisition,
@@ -141,6 +199,24 @@ class LocalHandler(SimpleHTTPRequestHandler):
                     return
                 if path == "/api/sessions":
                     self.json_response({"sessions": self.conversation.store.list()})
+                    return
+                if path == "/api/library":
+                    self.json_response({"files": self.conversation.library.list()})
+                    return
+                library_file = re.fullmatch(r"/api/library/([a-f0-9]{64})/(preview|download)", path)
+                if library_file:
+                    identity, action = library_file.groups()
+                    if action == "preview":
+                        self.json_response(self.conversation.library.preview(identity))
+                    else:
+                        record, source = self.conversation.library.file(identity)
+                        body = source.read_bytes()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if source.suffix == ".docx" else "application/msword")
+                        self.send_header("Content-Disposition", f'attachment; filename="{record["filename"]}"')
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
                     return
                 if re.fullmatch(r"/api/sessions/[a-f0-9]{32}", path):
                     self.json_response(self.conversation.store.load(path.rsplit("/", 1)[-1]))
@@ -171,6 +247,9 @@ class LocalHandler(SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         try:
             path = urlsplit(self.path).path
+            if path == "/callback":
+                self.oauth_callback()
+                return
             browser_action = path in {"/api/browser/connect", "/api/browser/poll", "/api/browser/result"}
             bridge = None
             if browser_action:
@@ -203,10 +282,15 @@ class LocalHandler(SimpleHTTPRequestHandler):
                     bridge.submit(payload)
                     self.json_response({"accepted": True})
                 return
+            if path == "/api/oauth/logout" and self.oauth:
+                self.check_auth_idle()
+                self.oauth.close()
+                self.json_response({"signed_out": True})
+                return
             if self.conversation:
                 if path not in {"/api/sessions", "/api/chat"}:
                     raise ChatError("Manual source operations are disabled in conversational WRS mode.", 404)
-                if payload.get("case_id") != WRS_CHAT_CASE_ID:
+                if payload.get("case_id") != self.conversation.store.case_id:
                     raise ChatError("This request belongs to a different workspace. Reload the page.", 409)
                 if path == "/api/sessions":
                     self.json_response(self.conversation.store.create(), 201)
@@ -237,6 +321,31 @@ class LocalHandler(SimpleHTTPRequestHandler):
         except OSError:
             self.log_error("Local storage operation failed during POST.")
             self.json_response({"error": "Could not save local conversation files. Check storage permissions."}, 500)
+
+    def do_DELETE(self) -> None:
+        try:
+            self.check_origin()
+            path = urlsplit(self.path).path
+            library_file = re.fullmatch(r"/api/library/([a-f0-9]{64})", path)
+            if library_file and self.conversation:
+                self.conversation.delete_library_file(library_file.group(1))
+                self.json_response({"deleted": True})
+                return
+            match = re.fullmatch(r"/api/sessions/([a-f0-9]{32})", path)
+            if not match:
+                raise ChatError("Not found.", 404)
+            session_id = match.group(1)
+            if self.conversation:
+                self.conversation.delete_session(session_id)
+            else:
+                self.active_service().delete_session(session_id)
+            self.json_response({"deleted": True})
+        except ChatError as error:
+            self.log_message("Request failed: HTTP %s", error.status)
+            self.json_response({"error": str(error)}, error.status)
+        except OSError:
+            self.log_error("Local storage operation failed during DELETE.")
+            self.json_response({"error": "Could not delete the local item. Check storage permissions."}, 500)
 
 
 def create_service(data: dict, *, semantic: bool = True) -> ChatService:
@@ -269,28 +378,50 @@ def create_service(data: dict, *, semantic: bool = True) -> ChatService:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Document impact chatbot; localhost only")
     parser.add_argument("--build-only", action="store_true")
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--wrs-chat", action="store_true", help="Chat-driven ST1126-2 revision lookup, comparison and Document Tree impact")
-    parser.add_argument("--windchill-url", default="https://windchill13.seagate.com/Windchill")
+    parser.add_argument("--port", type=int, help="Local-file mode defaults to 8765; OAuth WRS chat requires 8501.")
+    parser.add_argument("--wrs-chat", action="store_true", help="Chat-driven document metadata, API relations, comparison and impact")
+    parser.add_argument("--windchill-url", default="https://windchilldev.seagate.com/Windchill")
+    parser.add_argument("--oauth-config", type=Path, default=ROOT / "api_meeting" / ".env.oauth.local")
+    parser.add_argument("--docmgmt-url", help="Explicit same-origin DocMgmt root; defaults to OAuth v5.")
+    parser.add_argument("--structure-url", help="Explicit same-origin Structure API objects root.")
     args = parser.parse_args()
     if args.wrs_chat and args.build_only:
         parser.error("--build-only is for the existing local-file scenario, not interactive WRS mode")
+    port = args.port if args.port is not None else 8501 if args.wrs_chat else 8765
+    if args.wrs_chat and (port != 8501 or args.windchill_url.rstrip("/") != BASE):
+        parser.error("OAuth WRS chat requires port 8501 and the approved windchilldev server.")
+    LocalHandler.bridge = None
+    LocalHandler.oauth = None
+    LocalHandler.conversation = None
     if args.wrs_chat:
         LocalHandler.service = None
-        bridge = BrowserBridge(args.windchill_url)
-        LocalHandler.bridge = bridge
+        try:
+            config = Config.load(args.oauth_config)
+            connection = OAuthConnection(config, api_root=args.docmgmt_url, structure_root=args.structure_url)
+        except (ProbeError, ChatError) as error:
+            parser.exit(1, f"OAuth startup failed: {error}\n")
+        LocalHandler.oauth = connection
         LocalHandler.conversation = WrsConversation(
             args.windchill_url, DEMO / "state" / "wrs-chat",
             lambda data: create_service(data, semantic=False),
-            lambda base: bridge,
+            lambda base: connection, api_root=connection.api_root, structure_root=connection.structure_root,
         )
     else:
         data = generate()
         if args.build_only:
             return
         LocalHandler.service = create_service(data)
-    with ThreadingHTTPServer(("127.0.0.1", args.port), LocalHandler) as server:
-        print(f"Open http://127.0.0.1:{args.port} (Ctrl+C to stop)", flush=True)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), LocalHandler)
+    except OSError:
+        if LocalHandler.conversation:
+            LocalHandler.conversation.close()
+        if LocalHandler.oauth:
+            LocalHandler.oauth.close()
+        parser.exit(1, f"Cannot bind local port {port}. Stop any OAuth probe or other service using that port.\n")
+    with server:
+        host = "localhost" if args.wrs_chat else "127.0.0.1"
+        print(f"Open http://{host}:{port} (Ctrl+C to stop)", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -300,6 +431,8 @@ def main() -> None:
                 if LocalHandler.bridge:
                     LocalHandler.bridge.close()
                 LocalHandler.conversation.close()
+            if LocalHandler.oauth:
+                LocalHandler.oauth.close()
 
 
 if __name__ == "__main__":
