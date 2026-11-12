@@ -26,8 +26,10 @@ Request wording, without asserting a 365-day clause. **All 261 tests passed**
 after this change. Production extraction never uses historical test fallbacks;
 the original local-file startup still needs its exact scenario files.
 
-Phases 1-3 are implemented: the full suite passes **288 tests**. Phase 4
-continues below this checkpoint; Phase 5 RAG/retrieval remains out of scope.
+Phases 1-4 are implemented: the full suite passes **303 tests**. Phase 2's real
+Excel/FMEA business acceptance remains pending as described below. Phase 4's
+three-mode baseline is saved in [Evaluation](#evaluation); Phase 5 RAG/retrieval
+has not been started and remains out of scope.
 Historical acceptance results below are not claims of current business accuracy.
 
 ### Unified content acquisition and continuity
@@ -82,7 +84,7 @@ The original documents stay unchanged. Local Python code extracts evidence and c
 
 Python 3.10+ is required. From the project root:
 
-The repository does not include the original business documents, generated source-text snapshots, conversation history or real credentials. Obtain the inputs through an authorized channel and place them in the root-level `parent_document` and `child_document` folders using the filenames in [`scenario.json`](./scenario.json). All scenario inputs are required to build the case and run the real-file regression tests.
+The repository does not include original business documents, conversation history or real credentials. The explicitly frozen historical N/AY test fixtures are the exception for retained extracted source text. Obtain the original inputs through an authorized channel and place them in the root-level `parent_document` and `child_document` folders using the filenames in [`scenario.json`](./scenario.json). Production local startup requires every exact scenario original; legacy tests and developer evaluation alone may use the historical fallback described above.
 
 ```powershell
 python -m pip install -r .\demo\requirements.txt --index-url https://pypi.tuna.tsinghua.edu.cn/simple
@@ -527,19 +529,17 @@ python -m unittest discover -s .\demo -p 'test*.py' -v
 
 Focused tests cover real document extraction, parent diffs, citation integrity, complete requested coverage, provider-specific configuration, DeepSeek JSON mode, conversation persistence, explicit error handling, and local API restrictions. They do not measure business accuracy of a live model.
 
-To compare lexical and hybrid top-eight seed retrieval using five source-checked developer smoke cases:
-
-```powershell
-python .\demo\evaluate_retrieval.py --live
-```
-
-This command makes real embedding requests, not chat-generation requests. In the initial check, lexical retrieval found the expected seed in 2/5 cases and hybrid retrieval in 4/5. One miss is intentionally retained. This small, developer-curated set is **not** a human-labelled evaluation of precision, false positives, or business impact correctness; expand it with process-owner labels before making quality claims.
+The Phase 4 full suite passed **303 tests** in 103.341 seconds. Fifteen new
+evaluation tests cover metric arithmetic, invalid cases, source/version checks,
+structured evidence locations, unchanged production ranking, persistent reports
+and the offline/live command boundary. See [Evaluation](#evaluation) for the
+separate embedding-only baseline.
 
 Provider tests cover the Seagate gateway's request URL, model, token-limit parameter, schema mode, and explicit failures without endpoint fallback. They do not use the real `.env` token. The welcome screen now retains only the downstream-impact and revision-comparison cards; the 60-day example and document-question cards are removed, without removing those conversational capabilities.
 
 The citation fix passed **36 targeted grounding, provider, session and HTTP tests**. Regressions cover evidence-free greeting schemas, source-ID constraints, document-specific citations, one validated correction, rejection after a second invalid answer, and no retry on transport errors. The authorized live checks described above are separate from fixture-based tests.
 
-The current full suite passed **95 tests**, including cache checksums/invalidation, exact-version routing, per-change impact citations, grouped comparison coverage, independent theme categories, exact word limits, deterministic source binding, one bounded correction and legacy-history compatibility. Historical real calls verified scoped Q&A, targeted and seven-document impact, and revision summaries; these are connectivity/source-linkage checks, not business-accuracy guarantees. The current comparison implementation also has a separately authorized live browser check using the user's original parent-version question.
+At the earlier citation checkpoint, the suite passed **95 tests**, including cache checksums/invalidation, exact-version routing, per-change impact citations, grouped comparison coverage, independent theme categories, exact word limits, deterministic source binding, one bounded correction and legacy-history compatibility. Historical real calls verified scoped Q&A, targeted and seven-document impact, and revision summaries; these are connectivity/source-linkage checks, not business-accuracy guarantees. The current comparison implementation also has a separately authorized live browser check using the user's original parent-version question.
 
 The final live acceptance call was blocked by gateway HTTP 429 (rate/quota), so it is not reported as a final model-quality pass. An isolated, explicitly labeled UI fixture verified the final comparison renderer, full change accounting, source navigation, history restoration, QA/impact rendering, error display and narrow-screen layout without live model requests.
 
@@ -551,12 +551,109 @@ VS Code command palette → **Tasks: Run Task**:
 
 The chat UI needs the running Python server; opening the HTML through `file://` is not supported.
 
+## Evaluation
+
+From the repository root, one command evaluates lexical-only, semantic-only and
+the **unchanged production hybrid ranker**, then saves a timestamped JSON report:
+
+```powershell
+& '.\.venv\Scripts\python.exe' .\demo\evaluate_retrieval.py --live
+```
+
+`--live` permits document/query embedding requests to the configured endpoint in
+the server-only `.env`; there are no chat-generation or Windchill requests.
+Stored block vectors are reused through the Phase 3 store. The default corpus is
+the historical local scenario with the explicitly authorized frozen N/AY test
+fallback, **not current M/AV evidence**. Production loading is unchanged.
+
+For an offline lexical report:
+
+```powershell
+& '.\.venv\Scripts\python.exe' .\demo\evaluate_retrieval.py --modes lexical
+```
+
+Reports default to Git-ignored `demo/state/evaluations`. `--output-dir` changes
+the destination. Each exclusive timestamped file contains Recall@1/3/5/10, MRR,
+label-relative false-positive IDs/counts, per-case misses, top-ten IDs, first
+relevant rank, source/case-definition hashes, model identity, timing and caveats.
+MRR includes relevant hits beyond ten; recall does not count unreturned labels.
+Reports contain no document excerpts or credentials. Failure is explicit: a
+failed or missing mode is never presented as a completed baseline.
+
+### Case data
+
+The [five migrated smoke cases](./evaluation/smoke_cases.json) retain the
+original queries and exact relevance anchors. Add or edit JSON cases without
+changing Python:
+
+```powershell
+& '.\.venv\Scripts\python.exe' .\demo\evaluate_retrieval.py --live --cases .\my-cases.json --snapshot .\my-retained-case.json
+```
+
+`--snapshot` accepts a retained case containing the normal `case_id`, `parents`,
+`children` and `changes` structure; it does not fetch new documents. The case
+file contains `schema_version: 1` and a nonempty `cases` array. Example:
+
+```json
+{
+  "schema_version": 1,
+  "cases": [{
+    "id": "duration-impact",
+    "task": "impact",
+    "parent": {"number": "P100", "old_version": "A", "new_version": "B"},
+    "parent_change": {"change_id": "CHG-01"},
+    "child": {"number": "D100", "version": "A"},
+    "target_document_id": "D100_A",
+    "query": "temporary process maximum duration",
+    "expected": {"block_ids": ["P0001"]},
+    "expected_impact_label": "needs update"
+  }]
+}
+```
+
+IDs must be unique filename-safe identifiers. Use `parent_change.text` instead
+of `change_id` for a supplied change description. Optional `source_sha256` pins
+the original bytes' recorded hash. Relevant evidence may instead/additionally
+use `expected.locations`, for example `{"sheet": "FMEA", "row": 12}`,
+`{"page": 3}`, `{"section": "Policy"}` or `{"location_contains": "6.3.3"}`.
+Combined location fields must match the same block; separate locations are
+unioned. All expected anchors/locations must exist in the exact snapshot.
+`task: "qa_smoke"` permits cases without parent/change context. Expected impact
+labels are retained for future evaluation, **not predicted or scored now**.
+
+### Retained baseline (2026-11-12)
+
+[Full JSON baseline](./evaluation/baselines/20261112T050852.954625Z-6f2405876dc6c9d48505.json):
+five cases, `azure/text-embedding-3-small`, 512 dimensions, configured Seagate
+gateway, 7.826 seconds total including corpus loading and embeddings.
+
+| Mode | Recall@1 | Recall@3 | Recall@5 | Recall@10 | MRR | Label-relative FP@10 |
+|---|---:|---:|---:|---:|---:|---:|
+| Lexical | 0% | 20% | 40% | 40% | 0.1500 | 22 |
+| Semantic | 0% | 40% | 40% | 60% | 0.2579 | 47 |
+| Hybrid | 0% | 60% | 60% | 80% | 0.3063 | 46 |
+
+Label-relative false positives at cutoffs 1/3/5/10 total **4/9/14/22** lexical,
+**5/13/23/47** semantic and **5/12/22/46** hybrid. These mean blocks outside
+the supplied labels, not proven irrelevant business evidence.
+
+At ten, lexical misses all three child cases; semantic misses the parent
+effectivity-end-date and child temporary-deviation cases; hybrid misses only
+child temporary-deviation (the relevant block ranks 18). The miss is retained,
+not fixed by a Phase 5 ranking change. This measures seed retrieval before
+neighbor expansion/generation, not routing, generated answers or business
+impact correctness. Five incomplete developer labels do not establish precision
+or general accuracy; expand them with process-owner judgments and real FMEA
+examples before making quality claims. No chunking, ranking, thresholds, fusion,
+embedding text or reranking was changed.
+
 ## Main implementation files
 
 - [documents.py](./documents.py): read-only DOCX/DOC extraction.
 - [analysis.py](./analysis.py): parent diff and baseline evidence ledger.
 - [retrieval.py](./retrieval.py): local binary embedding cache, lexical/semantic rank fusion and per-change candidates.
-- [evaluate_retrieval.py](./evaluate_retrieval.py): explicit live retrieval smoke comparison.
+- [evaluate_retrieval.py](./evaluate_retrieval.py): data-driven three-mode evaluation and timestamped reports.
+- [evaluation/smoke_cases.json](./evaluation/smoke_cases.json): versioned relevance labels for the five historical smoke queries.
 - [chat.py](./chat.py): query context, citation validation and local conversation files.
 - [llm.py](./llm.py): server-only configuration and model requests.
 - [app.py](./app.py): localhost HTTP API and static UI.

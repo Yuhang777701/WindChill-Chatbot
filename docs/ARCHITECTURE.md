@@ -1,8 +1,8 @@
 # Windchill chatbot architecture
 
-Last updated: 2026-11-12, Phase 3. This document describes the **current
+Last updated: 2026-11-12, Phase 4. This document describes the **current
 implementation**, not the proposed system. The migration design is in
-[PHASE0_REVIEW.md](./PHASE0_REVIEW.md). Phase 4 is not yet implemented.
+[PHASE0_REVIEW.md](./PHASE0_REVIEW.md). Phase 5 has not been started.
 
 ## Entry points and modules
 
@@ -25,7 +25,7 @@ implementation**, not the proposed system. The migration design is in
 | `demo/wrs_oauth.py`, `demo/oauth_probe.py` | Backend OAuth session, token renewal, validated same-origin read transport and optional standalone diagnostic. |
 | `demo/wrs_bridge.py`, `demo/wrs_bridge.js` | Historical browser bridge and regression coverage; not the normal OAuth chat startup. |
 | `demo/web/` | Chat, comparison/task evidence, library and citation-source UI. |
-| `demo/evaluate_retrieval.py` | Five hard-coded developer smoke queries comparing lexical/hybrid top-eight seeds; explicit live embedding opt-in. |
+| `demo/evaluate_retrieval.py`, `demo/evaluation/` | Data-driven lexical/semantic/hybrid seed-retrieval evaluation, exact source/version checks, timestamped metrics and retained baseline. Live embedding opt-in remains explicit. |
 
 ## Modes and routes
 
@@ -183,7 +183,7 @@ Phase 0 writes the design and this current-state architecture first. Full-suite
 results and any continuation blocker are recorded in the roadmap and demo guide.
 No Phase 5 retrieval changes are authorized by the current task.
 
-The final unmodified full-suite run on 2026-11-12 executed **201 passing tests**
+Phase 0's initial unmodified full-suite run on 2026-11-12 executed **201 passing tests**
 in 62.265 seconds, with **five class setup errors** (zero assertion failures).
 Those setup errors prevent 57 of the 258 discovered tests from running because
 `QPR00029_N.docx` is missing. `RQIDC001_AY.docx` is also absent from the input
@@ -287,3 +287,56 @@ without changing business callers. SQL remains inside store implementations.
 Full suite: **288 tests pass**, including restart/case-combination reuse,
 zero repeat source downloads/extractions/document embeddings, identity
 invalidation, deletion, corruption and byte-identical/rank-identical migration.
+
+## Phase 4: evaluation baseline
+
+[The harness](../demo/evaluate_retrieval.py) loads schema-versioned JSON cases.
+The [default five cases](../demo/evaluation/smoke_cases.json) preserve every
+original smoke query and its source-checked block labels. Each case identifies
+the target document, supplied retrieval query, expected block IDs and/or
+sheet/row/page/section/location labels. Impact cases require parent number and
+before/after versions, parent change text or change ID, and child number/version;
+an expected impact label may be recorded but is not scored. QA smoke cases may
+omit impact context. The harness verifies supplied source hashes, parent/child
+versions, change IDs and relevance-anchor availability against the corpus.
+
+The default corpus explicitly uses the historical test/developer-evaluation
+loader, with checksummed N/AY blocks only when exact originals are unavailable.
+This does not make production acquisition fall back to historical text.
+`--snapshot` selects an explicit retained case; `--cases` adds labels without
+Python changes. Labels must correspond to that exact snapshot, not current
+M/AV content or similarly named versions.
+
+Lexical and hybrid evaluation call the existing production rankers unchanged.
+Semantic-only evaluation is an adapter over the same block/query vectors,
+dot-product ordering and 0.2 semantic floor. No production retrieval behavior,
+chunking, embedding input, threshold, fusion weight or reranker was changed.
+`--live` authorizes configured embedding requests (not chat generation);
+`--modes lexical` is offline. WRS startup remains lexical-only as before.
+
+For each mode, reports include macro Recall@1/3/5/10, MRR over all eligible
+ranked candidates, top-ten IDs, first relevant rank, label-relative false
+positives at each cutoff, and per-case misses. Reports retain corpus/source and
+case-definition hashes, embedding endpoint/model/dimensions, timing, configuration
+and limitations. They contain no document excerpts or credentials. New runs
+write exclusive timestamped JSON files under `demo/state/evaluations` by default;
+one selected baseline is retained in version control.
+
+The [2026-11-12 baseline](../demo/evaluation/baselines/20261112T050852.954625Z-6f2405876dc6c9d48505.json)
+used `azure/text-embedding-3-small`, 512 dimensions, on the configured Seagate
+gateway; total runtime was 7.826 seconds including corpus loading and embeddings.
+
+| Mode | Recall@1 | Recall@3 | Recall@5 | Recall@10 | MRR | Label-relative FP@10 |
+|---|---:|---:|---:|---:|---:|---:|
+| Lexical | 0% | 20% | 40% | 40% | 0.1500 | 22 |
+| Semantic | 0% | 40% | 40% | 60% | 0.2579 | 47 |
+| Hybrid | 0% | 60% | 60% | 80% | 0.3063 | 46 |
+
+Hybrid's temporary-deviation case remains missed at ten (first relevant rank
+18); no ranking adjustment was made to hide it. These are five incomplete
+developer relevance labels, not business precision, routing, answer accuracy or
+impact correctness. Process-owner labeling and real Excel/FMEA acceptance
+remain outstanding. Full suite: **303 tests pass** in 103.341 seconds, including
+15 evaluation tests covering metric math, malformed cases, exact source/version
+checks, structured locations, production-ranker parity, persistent reports and
+offline/live CLI boundaries.

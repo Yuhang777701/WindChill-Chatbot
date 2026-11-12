@@ -1,0 +1,1063 @@
+{
+  "schema_version": 1,
+  "status": "complete",
+  "corpus_case_id": "6f2405876dc6c9d48505",
+  "case_count": 5,
+  "source": "Historical local scenario; missing N/AY originals use explicitly frozen test blocks. Not current M/AV evidence.",
+  "label_quality": "Source-checked developer smoke labels, not exhaustive business-user relevance judgments.",
+  "metric_scope": "Seed blocks before neighbor expansion/generation; MRR over all eligible ranked candidates.",
+  "limitations": [
+    "False positives mean retrieved blocks outside the supplied labels; incomplete smoke labels do not establish true business precision.",
+    "This is retrieval evaluation, not routing, generated-answer accuracy or predicted impact-label scoring.",
+    "Historical N/AY evidence is not current M/AV evidence. Process-owner relevance labels are still needed."
+  ],
+  "aggregates": {
+    "lexical": {
+      "recall_at": {
+        "1": 0.0,
+        "3": 0.2,
+        "5": 0.4,
+        "10": 0.4
+      },
+      "mrr": 0.15,
+      "false_positive_counts_at": {
+        "1": 4,
+        "3": 9,
+        "5": 14,
+        "10": 22
+      },
+      "cases_missing_at_10": [
+        "child-temporary-deviation",
+        "child-waiver-year",
+        "child-exception-validity"
+      ]
+    },
+    "semantic": {
+      "recall_at": {
+        "1": 0.0,
+        "3": 0.4,
+        "5": 0.4,
+        "10": 0.6
+      },
+      "mrr": 0.2578643578643579,
+      "false_positive_counts_at": {
+        "1": 5,
+        "3": 13,
+        "5": 23,
+        "10": 47
+      },
+      "cases_missing_at_10": [
+        "parent-effectivity-end-date",
+        "child-temporary-deviation"
+      ]
+    },
+    "hybrid": {
+      "recall_at": {
+        "1": 0.0,
+        "3": 0.6,
+        "5": 0.6,
+        "10": 0.8
+      },
+      "mrr": 0.3063492063492063,
+      "false_positive_counts_at": {
+        "1": 5,
+        "3": 12,
+        "5": 22,
+        "10": 46
+      },
+      "cases_missing_at_10": [
+        "child-temporary-deviation"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "parent-temporary-period",
+      "task": "qa_smoke",
+      "query": "What is the maximum permitted period for a provisional engineering modification?",
+      "parent": {
+        "number": "ST1126-2",
+        "old_version": "AC",
+        "new_version": "AD"
+      },
+      "parent_change": {
+        "change_id": "CHG-11"
+      },
+      "child": null,
+      "target_document_id": "ST1126-2_AD",
+      "source_sha256": "1a4a426e372a0fda08ce7c74d16ff433593bd3b71e6c1485d1e6bd18a6e68c7a",
+      "expected_block_ids": [
+        "P0261"
+      ],
+      "expected_impact_label": null,
+      "modes": {
+        "lexical": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "reciprocal_rank": 0.5,
+          "false_positives_at": {
+            "1": [
+              "P0469"
+            ],
+            "3": [
+              "P0469",
+              "P0474"
+            ],
+            "5": [
+              "P0469",
+              "P0474",
+              "P0029",
+              "P0361"
+            ],
+            "10": [
+              "P0469",
+              "P0474",
+              "P0029",
+              "P0361",
+              "P0357",
+              "P0365",
+              "P0372"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0261"
+            ],
+            "3": [],
+            "5": [],
+            "10": []
+          },
+          "ranked_block_ids": [
+            "P0469",
+            "P0261",
+            "P0474",
+            "P0029",
+            "P0361",
+            "P0357",
+            "P0365",
+            "P0372"
+          ],
+          "first_relevant_rank": 2,
+          "eligible_candidates": 8
+        },
+        "semantic": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 0.0,
+            "5": 0.0,
+            "10": 1.0
+          },
+          "reciprocal_rank": 0.14285714285714285,
+          "false_positives_at": {
+            "1": [
+              "P0092"
+            ],
+            "3": [
+              "P0092",
+              "P0474",
+              "P0028"
+            ],
+            "5": [
+              "P0092",
+              "P0474",
+              "P0028",
+              "P0264",
+              "P0957"
+            ],
+            "10": [
+              "P0092",
+              "P0474",
+              "P0028",
+              "P0264",
+              "P0957",
+              "P0029",
+              "P0470",
+              "P0473",
+              "P0361"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0261"
+            ],
+            "3": [
+              "P0261"
+            ],
+            "5": [
+              "P0261"
+            ],
+            "10": []
+          },
+          "ranked_block_ids": [
+            "P0092",
+            "P0474",
+            "P0028",
+            "P0264",
+            "P0957",
+            "P0029",
+            "P0261",
+            "P0470",
+            "P0473",
+            "P0361"
+          ],
+          "first_relevant_rank": 7,
+          "eligible_candidates": 814
+        },
+        "hybrid": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "reciprocal_rank": 0.5,
+          "false_positives_at": {
+            "1": [
+              "P0474"
+            ],
+            "3": [
+              "P0474",
+              "P0029"
+            ],
+            "5": [
+              "P0474",
+              "P0029",
+              "P0469",
+              "P0361"
+            ],
+            "10": [
+              "P0474",
+              "P0029",
+              "P0469",
+              "P0361",
+              "P0357",
+              "P0365",
+              "P0372",
+              "P0092",
+              "P0028"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0261"
+            ],
+            "3": [],
+            "5": [],
+            "10": []
+          },
+          "ranked_block_ids": [
+            "P0474",
+            "P0261",
+            "P0029",
+            "P0469",
+            "P0361",
+            "P0357",
+            "P0365",
+            "P0372",
+            "P0092",
+            "P0028"
+          ],
+          "first_relevant_rank": 2,
+          "eligible_candidates": 814
+        }
+      },
+      "duration_ms": 132.954
+    },
+    {
+      "id": "parent-effectivity-end-date",
+      "task": "qa_smoke",
+      "query": "Which end date should be used for a short-lived engineering change?",
+      "parent": {
+        "number": "ST1126-2",
+        "old_version": "AC",
+        "new_version": "AD"
+      },
+      "parent_change": {
+        "change_id": "CHG-15"
+      },
+      "child": null,
+      "target_document_id": "ST1126-2_AD",
+      "source_sha256": "1a4a426e372a0fda08ce7c74d16ff433593bd3b71e6c1485d1e6bd18a6e68c7a",
+      "expected_block_ids": [
+        "P0474"
+      ],
+      "expected_impact_label": null,
+      "modes": {
+        "lexical": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 0.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "reciprocal_rank": 0.25,
+          "false_positives_at": {
+            "1": [
+              "P0262"
+            ],
+            "3": [
+              "P0262",
+              "P0261",
+              "P0382"
+            ],
+            "5": [
+              "P0262",
+              "P0261",
+              "P0382",
+              "P0669"
+            ],
+            "10": [
+              "P0262",
+              "P0261",
+              "P0382",
+              "P0669",
+              "P0029",
+              "P0371",
+              "P0360",
+              "P0364",
+              "P0356"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0474"
+            ],
+            "3": [
+              "P0474"
+            ],
+            "5": [],
+            "10": []
+          },
+          "ranked_block_ids": [
+            "P0262",
+            "P0261",
+            "P0382",
+            "P0474",
+            "P0669",
+            "P0029",
+            "P0371",
+            "P0360",
+            "P0364",
+            "P0356"
+          ],
+          "first_relevant_rank": 4,
+          "eligible_candidates": 18
+        },
+        "semantic": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "reciprocal_rank": 0.09090909090909091,
+          "false_positives_at": {
+            "1": [
+              "P0233"
+            ],
+            "3": [
+              "P0233",
+              "P0361",
+              "P0357"
+            ],
+            "5": [
+              "P0233",
+              "P0361",
+              "P0357",
+              "P0365",
+              "P0372"
+            ],
+            "10": [
+              "P0233",
+              "P0361",
+              "P0357",
+              "P0365",
+              "P0372",
+              "P0261",
+              "P0262",
+              "P0029",
+              "P0092",
+              "P0348"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0474"
+            ],
+            "3": [
+              "P0474"
+            ],
+            "5": [
+              "P0474"
+            ],
+            "10": [
+              "P0474"
+            ]
+          },
+          "ranked_block_ids": [
+            "P0233",
+            "P0361",
+            "P0357",
+            "P0365",
+            "P0372",
+            "P0261",
+            "P0262",
+            "P0029",
+            "P0092",
+            "P0348"
+          ],
+          "first_relevant_rank": 11,
+          "eligible_candidates": 848
+        },
+        "hybrid": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 0.0,
+            "5": 0.0,
+            "10": 1.0
+          },
+          "reciprocal_rank": 0.14285714285714285,
+          "false_positives_at": {
+            "1": [
+              "P0261"
+            ],
+            "3": [
+              "P0261",
+              "P0361",
+              "P0262"
+            ],
+            "5": [
+              "P0261",
+              "P0361",
+              "P0262",
+              "P0357",
+              "P0365"
+            ],
+            "10": [
+              "P0261",
+              "P0361",
+              "P0262",
+              "P0357",
+              "P0365",
+              "P0029",
+              "P0372",
+              "P0348",
+              "P0669"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0474"
+            ],
+            "3": [
+              "P0474"
+            ],
+            "5": [
+              "P0474"
+            ],
+            "10": []
+          },
+          "ranked_block_ids": [
+            "P0261",
+            "P0361",
+            "P0262",
+            "P0357",
+            "P0365",
+            "P0029",
+            "P0474",
+            "P0372",
+            "P0348",
+            "P0669"
+          ],
+          "first_relevant_rank": 7,
+          "eligible_candidates": 848
+        }
+      },
+      "duration_ms": 160.164
+    },
+    {
+      "id": "child-temporary-deviation",
+      "task": "qa_smoke",
+      "query": "Can a temporary engineering deviation remain active beyond its normal term?",
+      "parent": {
+        "number": "ST1126-2",
+        "old_version": "AC",
+        "new_version": "AD"
+      },
+      "parent_change": {
+        "change_id": "CHG-11"
+      },
+      "child": {
+        "number": "RQIDC001",
+        "version": "AY"
+      },
+      "target_document_id": "RQIDC001_AY",
+      "source_sha256": "6d40162e0b77914492d3cf4a972aa7347430eca2bbe7baf81e8c8ddcab822c73",
+      "expected_block_ids": [
+        "P0239"
+      ],
+      "expected_impact_label": null,
+      "modes": {
+        "lexical": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "reciprocal_rank": 0.0,
+          "false_positives_at": {
+            "1": [
+              "P0235"
+            ],
+            "3": [
+              "P0235",
+              "P0233",
+              "P0242"
+            ],
+            "5": [
+              "P0235",
+              "P0233",
+              "P0242",
+              "P0238",
+              "P0243"
+            ],
+            "10": [
+              "P0235",
+              "P0233",
+              "P0242",
+              "P0238",
+              "P0243"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0239"
+            ],
+            "3": [
+              "P0239"
+            ],
+            "5": [
+              "P0239"
+            ],
+            "10": [
+              "P0239"
+            ]
+          },
+          "ranked_block_ids": [
+            "P0235",
+            "P0233",
+            "P0242",
+            "P0238",
+            "P0243"
+          ],
+          "first_relevant_rank": null,
+          "eligible_candidates": 5
+        },
+        "semantic": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "reciprocal_rank": 0.05555555555555555,
+          "false_positives_at": {
+            "1": [
+              "P0238"
+            ],
+            "3": [
+              "P0238",
+              "P0235",
+              "P0242"
+            ],
+            "5": [
+              "P0238",
+              "P0235",
+              "P0242",
+              "P0033",
+              "P0246"
+            ],
+            "10": [
+              "P0238",
+              "P0235",
+              "P0242",
+              "P0033",
+              "P0246",
+              "P0241",
+              "P0243",
+              "P0247",
+              "P0240",
+              "P0019"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0239"
+            ],
+            "3": [
+              "P0239"
+            ],
+            "5": [
+              "P0239"
+            ],
+            "10": [
+              "P0239"
+            ]
+          },
+          "ranked_block_ids": [
+            "P0238",
+            "P0235",
+            "P0242",
+            "P0033",
+            "P0246",
+            "P0241",
+            "P0243",
+            "P0247",
+            "P0240",
+            "P0019"
+          ],
+          "first_relevant_rank": 18,
+          "eligible_candidates": 469
+        },
+        "hybrid": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "reciprocal_rank": 0.05555555555555555,
+          "false_positives_at": {
+            "1": [
+              "P0235"
+            ],
+            "3": [
+              "P0235",
+              "P0238",
+              "P0242"
+            ],
+            "5": [
+              "P0235",
+              "P0238",
+              "P0242",
+              "P0243",
+              "P0233"
+            ],
+            "10": [
+              "P0235",
+              "P0238",
+              "P0242",
+              "P0243",
+              "P0233",
+              "P0033",
+              "P0246",
+              "P0241",
+              "P0247",
+              "P0240"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0239"
+            ],
+            "3": [
+              "P0239"
+            ],
+            "5": [
+              "P0239"
+            ],
+            "10": [
+              "P0239"
+            ]
+          },
+          "ranked_block_ids": [
+            "P0235",
+            "P0238",
+            "P0242",
+            "P0243",
+            "P0233",
+            "P0033",
+            "P0246",
+            "P0241",
+            "P0247",
+            "P0240"
+          ],
+          "first_relevant_rank": 18,
+          "eligible_candidates": 469
+        }
+      },
+      "duration_ms": 160.36
+    },
+    {
+      "id": "child-waiver-year",
+      "task": "qa_smoke",
+      "query": "May a waiver last a full year?",
+      "parent": {
+        "number": "ST1126-2",
+        "old_version": "AC",
+        "new_version": "AD"
+      },
+      "parent_change": {
+        "change_id": "CHG-11"
+      },
+      "child": {
+        "number": "RQIDC001",
+        "version": "AY"
+      },
+      "target_document_id": "RQIDC001_AY",
+      "source_sha256": "6d40162e0b77914492d3cf4a972aa7347430eca2bbe7baf81e8c8ddcab822c73",
+      "expected_block_ids": [
+        "P0239"
+      ],
+      "expected_impact_label": null,
+      "modes": {
+        "lexical": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "reciprocal_rank": 0.0,
+          "false_positives_at": {
+            "1": [
+              "P0283"
+            ],
+            "3": [
+              "P0283"
+            ],
+            "5": [
+              "P0283"
+            ],
+            "10": [
+              "P0283"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0239"
+            ],
+            "3": [
+              "P0239"
+            ],
+            "5": [
+              "P0239"
+            ],
+            "10": [
+              "P0239"
+            ]
+          },
+          "ranked_block_ids": [
+            "P0283"
+          ],
+          "first_relevant_rank": null,
+          "eligible_candidates": 1
+        },
+        "semantic": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "reciprocal_rank": 0.5,
+          "false_positives_at": {
+            "1": [
+              "P0238"
+            ],
+            "3": [
+              "P0238",
+              "P0235"
+            ],
+            "5": [
+              "P0238",
+              "P0235",
+              "P0287",
+              "P0306"
+            ],
+            "10": [
+              "P0238",
+              "P0235",
+              "P0287",
+              "P0306",
+              "P0240",
+              "P0063",
+              "P0016",
+              "P0248",
+              "P0175"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0239"
+            ],
+            "3": [],
+            "5": [],
+            "10": []
+          },
+          "ranked_block_ids": [
+            "P0238",
+            "P0239",
+            "P0235",
+            "P0287",
+            "P0306",
+            "P0240",
+            "P0063",
+            "P0016",
+            "P0248",
+            "P0175"
+          ],
+          "first_relevant_rank": 2,
+          "eligible_candidates": 176
+        },
+        "hybrid": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "reciprocal_rank": 0.3333333333333333,
+          "false_positives_at": {
+            "1": [
+              "P0283"
+            ],
+            "3": [
+              "P0283",
+              "P0238"
+            ],
+            "5": [
+              "P0283",
+              "P0238",
+              "P0235",
+              "P0287"
+            ],
+            "10": [
+              "P0283",
+              "P0238",
+              "P0235",
+              "P0287",
+              "P0306",
+              "P0240",
+              "P0063",
+              "P0016",
+              "P0248"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0239"
+            ],
+            "3": [],
+            "5": [],
+            "10": []
+          },
+          "ranked_block_ids": [
+            "P0283",
+            "P0238",
+            "P0239",
+            "P0235",
+            "P0287",
+            "P0306",
+            "P0240",
+            "P0063",
+            "P0016",
+            "P0248"
+          ],
+          "first_relevant_rank": 3,
+          "eligible_candidates": 176
+        }
+      },
+      "duration_ms": 129.28
+    },
+    {
+      "id": "child-exception-validity",
+      "task": "qa_smoke",
+      "query": "What is the longest time an exception can remain valid?",
+      "parent": {
+        "number": "ST1126-2",
+        "old_version": "AC",
+        "new_version": "AD"
+      },
+      "parent_change": {
+        "change_id": "CHG-11"
+      },
+      "child": {
+        "number": "RQIDC001",
+        "version": "AY"
+      },
+      "target_document_id": "RQIDC001_AY",
+      "source_sha256": "6d40162e0b77914492d3cf4a972aa7347430eca2bbe7baf81e8c8ddcab822c73",
+      "expected_block_ids": [
+        "P0239"
+      ],
+      "expected_impact_label": null,
+      "modes": {
+        "lexical": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "reciprocal_rank": 0.0,
+          "false_positives_at": {
+            "1": [],
+            "3": [],
+            "5": [],
+            "10": []
+          },
+          "missed_at": {
+            "1": [
+              "P0239"
+            ],
+            "3": [
+              "P0239"
+            ],
+            "5": [
+              "P0239"
+            ],
+            "10": [
+              "P0239"
+            ]
+          },
+          "ranked_block_ids": [],
+          "first_relevant_rank": null,
+          "eligible_candidates": 0
+        },
+        "semantic": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "reciprocal_rank": 0.5,
+          "false_positives_at": {
+            "1": [
+              "P0238"
+            ],
+            "3": [
+              "P0238",
+              "P0019"
+            ],
+            "5": [
+              "P0238",
+              "P0019",
+              "P0014",
+              "P0235"
+            ],
+            "10": [
+              "P0238",
+              "P0019",
+              "P0014",
+              "P0235",
+              "P0022",
+              "P0410",
+              "P0016",
+              "P0063",
+              "P0039"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0239"
+            ],
+            "3": [],
+            "5": [],
+            "10": []
+          },
+          "ranked_block_ids": [
+            "P0238",
+            "P0239",
+            "P0019",
+            "P0014",
+            "P0235",
+            "P0022",
+            "P0410",
+            "P0016",
+            "P0063",
+            "P0039"
+          ],
+          "first_relevant_rank": 2,
+          "eligible_candidates": 131
+        },
+        "hybrid": {
+          "recall_at": {
+            "1": 0.0,
+            "3": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "reciprocal_rank": 0.5,
+          "false_positives_at": {
+            "1": [
+              "P0238"
+            ],
+            "3": [
+              "P0238",
+              "P0019"
+            ],
+            "5": [
+              "P0238",
+              "P0019",
+              "P0014",
+              "P0235"
+            ],
+            "10": [
+              "P0238",
+              "P0019",
+              "P0014",
+              "P0235",
+              "P0022",
+              "P0410",
+              "P0016",
+              "P0063",
+              "P0039"
+            ]
+          },
+          "missed_at": {
+            "1": [
+              "P0239"
+            ],
+            "3": [],
+            "5": [],
+            "10": []
+          },
+          "ranked_block_ids": [
+            "P0238",
+            "P0239",
+            "P0019",
+            "P0014",
+            "P0235",
+            "P0022",
+            "P0410",
+            "P0016",
+            "P0063",
+            "P0039"
+          ],
+          "first_relevant_rank": 2,
+          "eligible_candidates": 131
+        }
+      },
+      "duration_ms": 125.547
+    }
+  ],
+  "embedding": {
+    "endpoint": "https://models.agents.seagate.com/v1",
+    "name": "azure/text-embedding-3-small",
+    "dimensions": 512
+  },
+  "case_definition_sha256": "2005c65ac42101bc33b9d33a9ad194f20f1fbc835cfbf53484d1ee38ec7a7b28",
+  "total_duration_ms": 7825.815,
+  "retrieval_configuration": {
+    "semantic_floor": 0.2,
+    "fusion": "unchanged production rank method"
+  },
+  "generated_at": "2026-11-12T05:08:52.962480+00:00"
+}

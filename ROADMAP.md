@@ -187,7 +187,7 @@ Also record runtime and token usage on large documents.
 | 1 Core refactor | Complete | `feature/phase1-refactor` | Shared acquisition and DOC/DOCX extractor interface; configurable content scope; explicit multi-file content routing; origin-scoped verified evidence on planner, conversation and follow-up paths. Full suite: 269 tests passed. Word blocks, citation anchors and retrieval ranking unchanged. |
 | 2 Multi-format extraction | Implemented; real FMEA acceptance pending | `feature/phase2-formats` | Actual-format detection; XLSX row/header evidence and row diff; PDF page evidence/no-text-layer errors; configurable limits; library/UI/MIME/citation support. Full suite: 280 tests pass. Real Word/PDF checked; real Excel and the three named FMEA versions are unavailable locally, so their live extraction/summaries remain unverified. No retrieval ranking changes. |
 | 3 Persistent local store | Complete | `feature/phase3-store` | Injectable DocumentStore/VectorStore; SQLite extracted JSON and per-block float32 BLOBs; exact version/source/parser/model identities; reuse across restarts/new case combinations; binary-cache migration, deletion and integrity handling. Full suite: 288 tests pass. No ranking/chunking/embedding-text changes or PostgreSQL dependency; existing WRS lexical-only startup preserved. |
-| 4 Evaluation harness | Not started | | No baseline report or metrics generated. |
+| 4 Evaluation harness | Complete | `feature/phase4-evaluation` | Five original smoke cases migrated to JSON; unchanged lexical/hybrid rankers plus semantic-only evaluation; Recall@1/3/5/10, MRR, label-relative false positives and per-case misses; timestamped reports. Real three-mode baseline retained; full suite: 303 tests pass. See baseline note below. |
 | 5 Large-document RAG | Not started | | |
 | 6 Output relevance | Not started | | |
 
@@ -217,3 +217,38 @@ without imposing the 365-day clause on AV. Full suite: **261 tests passed**.
 Production acquisition never substitutes historical snapshots for current files.
 Continue Phases 1-4 using this explicit historical test/evaluation baseline;
 stop before Phase 5.
+
+### 2026-11-12 Phase 4 baseline and stopping point
+
+Implemented [the evaluation harness](demo/evaluate_retrieval.py) and
+[data-driven cases](demo/evaluation/smoke_cases.json). Queries and expected
+anchors exactly match the old five smoke cases. Parent/child versions, optional
+source hashes, change IDs and expected evidence locations are checked against
+the selected corpus. Additional cases require data changes only. Reports retain
+expected impact labels for later scoring, but do not claim to evaluate generated
+answers or impact decisions.
+
+The [retained baseline](demo/evaluation/baselines/20261112T050852.954625Z-6f2405876dc6c9d48505.json)
+ran successfully against the configured Seagate gateway using
+`azure/text-embedding-3-small`, 512 dimensions, in 7.826 seconds:
+
+| Mode | Recall@1 | Recall@3 | Recall@5 | Recall@10 | MRR | Label-relative FP@10 |
+|---|---:|---:|---:|---:|---:|---:|
+| Lexical | 0% | 20% | 40% | 40% | 0.1500 | 22 |
+| Semantic | 0% | 40% | 40% | 60% | 0.2579 | 47 |
+| Hybrid | 0% | 60% | 60% | 80% | 0.3063 | 46 |
+
+The JSON includes all cutoff false positives and per-case misses. At ten,
+lexical misses all three child queries, semantic misses parent end-date and
+child temporary-deviation, and hybrid misses only child temporary-deviation
+(first relevant rank 18). MRR uses all eligible ranked candidates. Labels are
+incomplete developer smoke judgments, not proof of business precision or
+accuracy. Historical N/AY relevance is not transferred to current M/AV.
+
+Full suite: **303 tests passed** in 103.341 seconds, including 15 new harness
+tests. Architecture and demo guide are updated. Phase 2's real Excel and named
+FMEA versions remain unavailable, so live extraction, generated summaries and
+business acceptance for those documents are still unverified.
+
+**Stopped before Phase 5.** No production ranking, chunking, threshold, fusion,
+embedding-input or reranking changes were made. No merge, tag or push performed.

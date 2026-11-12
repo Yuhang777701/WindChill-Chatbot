@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "name": "Historical five-case developer seed-retrieval baseline",
+  "source": "Historical local scenario; missing N/AY originals use explicitly frozen test blocks. Not current M/AV evidence.",
+  "label_quality": "Source-checked developer smoke labels, not exhaustive business-user relevance judgments.",
+  "cases": [
+    {
+      "id": "parent-temporary-period",
+      "task": "qa_smoke",
+      "parent": {"number": "ST1126-2", "old_version": "AC", "new_version": "AD"},
+      "parent_change": {"change_id": "CHG-11"},
+      "child": null,
+      "target_document_id": "ST1126-2_AD",
+      "source_sha256": "1a4a426e372a0fda08ce7c74d16ff433593bd3b71e6c1485d1e6bd18a6e68c7a",
+      "query": "What is the maximum permitted period for a provisional engineering modification?",
+      "expected": {"block_ids": ["P0261"], "locations": []},
+      "expected_impact_label": null
+    },
+    {
+      "id": "parent-effectivity-end-date",
+      "task": "qa_smoke",
+      "parent": {"number": "ST1126-2", "old_version": "AC", "new_version": "AD"},
+      "parent_change": {"change_id": "CHG-15"},
+      "child": null,
+      "target_document_id": "ST1126-2_AD",
+      "source_sha256": "1a4a426e372a0fda08ce7c74d16ff433593bd3b71e6c1485d1e6bd18a6e68c7a",
+      "query": "Which end date should be used for a short-lived engineering change?",
+      "expected": {"block_ids": ["P0474"], "locations": []},
+      "expected_impact_label": null
+    },
+    {
+      "id": "child-temporary-deviation",
+      "task": "qa_smoke",
+      "parent": {"number": "ST1126-2", "old_version": "AC", "new_version": "AD"},
+      "parent_change": {"change_id": "CHG-11"},
+      "child": {"number": "RQIDC001", "version": "AY"},
+      "target_document_id": "RQIDC001_AY",
+      "source_sha256": "6d40162e0b77914492d3cf4a972aa7347430eca2bbe7baf81e8c8ddcab822c73",
+      "query": "Can a temporary engineering deviation remain active beyond its normal term?",
+      "expected": {"block_ids": ["P0239"], "locations": []},
+      "expected_impact_label": null
+    },
+    {
+      "id": "child-waiver-year",
+      "task": "qa_smoke",
+      "parent": {"number": "ST1126-2", "old_version": "AC", "new_version": "AD"},
+      "parent_change": {"change_id": "CHG-11"},
+      "child": {"number": "RQIDC001", "version": "AY"},
+      "target_document_id": "RQIDC001_AY",
+      "source_sha256": "6d40162e0b77914492d3cf4a972aa7347430eca2bbe7baf81e8c8ddcab822c73",
+      "query": "May a waiver last a full year?",
+      "expected": {"block_ids": ["P0239"], "locations": []},
+      "expected_impact_label": null
+    },
+    {
+      "id": "child-exception-validity",
+      "task": "qa_smoke",
+      "parent": {"number": "ST1126-2", "old_version": "AC", "new_version": "AD"},
+      "parent_change": {"change_id": "CHG-11"},
+      "child": {"number": "RQIDC001", "version": "AY"},
+      "target_document_id": "RQIDC001_AY",
+      "source_sha256": "6d40162e0b77914492d3cf4a972aa7347430eca2bbe7baf81e8c8ddcab822c73",
+      "query": "What is the longest time an exception can remain valid?",
+      "expected": {"block_ids": ["P0239"], "locations": []},
+      "expected_impact_label": null
+    }
+  ]
+}
