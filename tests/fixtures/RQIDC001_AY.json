@@ -1,0 +1,4016 @@
+{
+  "schema_version": 1,
+  "source": "Historical extracted blocks retained in demo/web/report.json before 2026-11-12; not an original DOCX and not equivalent to current M/AV.",
+  "source_case_id": "6f2405876dc6c9d48505",
+  "text_sha256": "2b7d8d73feb73c24ce5527c6ade9b41b4487783adc1d5fa74c817a7719673c59",
+  "document": {
+    "id": "RQIDC001_AY",
+    "filename": "RQIDC001_AY.docx",
+    "role": "child",
+    "sha256": "6d40162e0b77914492d3cf4a972aa7347430eca2bbe7baf81e8c8ddcab822c73",
+    "bytes": 267759,
+    "blocks": [
+      {
+        "id": "P0001",
+        "text": "title:",
+        "location": "Table 1 / row 1 / cell 1",
+        "style": "CoverProperty"
+      },
+      {
+        "id": "P0002",
+        "text": "RECORDING MEDIA OPERATIONS (RMO) DOCUMENTATION PROCEDURE",
+        "location": "Table 1 / row 1 / cell 2",
+        "style": "Title"
+      },
+      {
+        "id": "P0003",
+        "text": "DOCUMENT #:",
+        "location": "Table 1 / row 2 / cell 1",
+        "style": "CoverProperty"
+      },
+      {
+        "id": "P0004",
+        "text": "RQidc001",
+        "location": "Table 1 / row 2 / cell 2",
+        "style": "CoverDocNum"
+      },
+      {
+        "id": "P0005",
+        "text": "rev:",
+        "location": "Table 1 / row 3 / cell 1",
+        "style": "CoverProperty"
+      },
+      {
+        "id": "P0006",
+        "text": "AY",
+        "location": "Table 1 / row 3 / cell 2",
+        "style": "CoverRev"
+      },
+      {
+        "id": "P0007",
+        "text": "Rev",
+        "location": "Table 2 / row 2 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0008",
+        "text": "Description",
+        "location": "Table 2 / row 2 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0009",
+        "text": "PCA Number",
+        "location": "Table 2 / row 2 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0010",
+        "text": "Release Date",
+        "location": "Table 2 / row 2 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0011",
+        "text": "Author",
+        "location": "Table 2 / row 2 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0012",
+        "text": "AY",
+        "location": "Table 2 / row 3 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0013",
+        "text": "Update Figure 5AA to 5AB- Add EG-Cerium Glass, Add IG- Bagging/Packout Glass",
+        "location": "Table 2 / row 3 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0014",
+        "text": "Update 6.3.3 ECN Deviation Duration Days.",
+        "location": "Table 2 / row 3 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0015",
+        "text": "PCA2075088",
+        "location": "Table 2 / row 3 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0016",
+        "text": "20 Aug 2026",
+        "location": "Table 2 / row 3 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0017",
+        "text": "Azalisa",
+        "location": "Table 2 / row 3 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0018",
+        "text": "AW",
+        "location": "Table 2 / row 4 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0019",
+        "text": "Add 6.3.1.4 ECN Deviation Requirement for Period Longer Than 60days",
+        "location": "Table 2 / row 4 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0020",
+        "text": "Revise Fig 9A to 9B- Remove the Design Word from The Title, Rename the 3rd Tab From Effectivity to Detection and Add the Formula for the RPN Calculation",
+        "location": "Table 2 / row 4 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0021",
+        "text": "PCA2070417",
+        "location": "Table 2 / row 4 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0022",
+        "text": "3 Apr 2026",
+        "location": "Table 2 / row 4 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0023",
+        "text": "Sarah Seah",
+        "location": "Table 2 / row 4 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0024",
+        "text": "Azalisa",
+        "location": "Table 2 / row 4 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0025",
+        "text": "AV",
+        "location": "Table 2 / row 5 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0026",
+        "text": "Remove 6.20 Recovery Planner-RPX",
+        "location": "Table 2 / row 5 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0027",
+        "text": "Remove Inactive Doc: ST1126-7 - Windchill Site and Lifecycle Administration",
+        "location": "Table 2 / row 5 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0028",
+        "text": "PCA2066419",
+        "location": "Table 2 / row 5 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0029",
+        "text": "19 Nov 2025",
+        "location": "Table 2 / row 5 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0030",
+        "text": "Sarah Seah/ Azalisa",
+        "location": "Table 2 / row 5 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0031",
+        "text": "AU",
+        "location": "Table 2 / row 6 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0032",
+        "text": "Add",
+        "location": "Table 2 / row 6 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0033",
+        "text": "Para 6.4.6 for Emergency Deviation",
+        "location": "Table 2 / row 6 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0034",
+        "text": "Para 6.22 Document Governance Guideline & Definition",
+        "location": "Table 2 / row 6 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0035",
+        "text": "Update Table 3 Fig 5Y to 5AA:",
+        "location": "Table 2 / row 6 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0036",
+        "text": "Description of Documents - PJ- Product Engineering",
+        "location": "Table 2 / row 6 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0037",
+        "text": "Type of Document- RS- Restricted Document",
+        "location": "Table 2 / row 6 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0038",
+        "text": "PCA2058921",
+        "location": "Table 2 / row 6 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0039",
+        "text": "27 Mar 2025",
+        "location": "Table 2 / row 6 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0040",
+        "text": "Azalisa/ Sarah Seah",
+        "location": "Table 2 / row 6 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0041",
+        "text": "AT",
+        "location": "Table 2 / row 7 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0042",
+        "text": "Update Table 3 Description of Document -Figure 5W to 5Y.",
+        "location": "Table 2 / row 7 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0043",
+        "text": "Update 6.1.1, Include exception for BCP doc format.",
+        "location": "Table 2 / row 7 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0044",
+        "text": "Update Document History Page. Remove Effective Date Change to PCA Number (PI/MI) & ECN Number (Proc Spec) -Figure 1G to 1H",
+        "location": "Table 2 / row 7 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0045",
+        "text": "PCA2049338",
+        "location": "Table 2 / row 7 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0046",
+        "text": "15 May 2024",
+        "location": "Table 2 / row 7 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0047",
+        "text": "Azalisa/ Sarah Seah",
+        "location": "Table 2 / row 7 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0048",
+        "text": "Rev",
+        "location": "Table 2 / row 10 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0049",
+        "text": "Description",
+        "location": "Table 2 / row 10 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0050",
+        "text": "Effective",
+        "location": "Table 2 / row 10 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0051",
+        "text": "Date",
+        "location": "Table 2 / row 10 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0052",
+        "text": "Release Date",
+        "location": "Table 2 / row 10 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0053",
+        "text": "Author",
+        "location": "Table 2 / row 10 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0054",
+        "text": "AR",
+        "location": "Table 2 / row 11 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0055",
+        "text": "Edit para 6.12- Master Listing from RMO Doc Ctrl Home Page to SDI",
+        "location": "Table 2 / row 11 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0056",
+        "text": "Remove para 6.13.4- Bi Annual Review (2Yearly) for Proc Spec & Media Spec",
+        "location": "Table 2 / row 11 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0057",
+        "text": "Change word Obsolete to Inactive",
+        "location": "Table 2 / row 11 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0058",
+        "text": "26 Oct 2023",
+        "location": "Table 2 / row 11 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0059",
+        "text": "26 Oct 2023",
+        "location": "Table 2 / row 11 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0060",
+        "text": "Azalisa Taib",
+        "location": "Table 2 / row 11 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0061",
+        "text": "AP",
+        "location": "Table 2 / row 12 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0062",
+        "text": "Edit para 6.14 – Control of Obsolete doc",
+        "location": "Table 2 / row 12 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0063",
+        "text": "Edit para 6.3 – Change DA max days from 60 to 90 days for PCA & 60 days for ECN",
+        "location": "Table 2 / row 12 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0064",
+        "text": "02 Nov 2022",
+        "location": "Table 2 / row 12 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0065",
+        "text": "02 Nov 2022",
+        "location": "Table 2 / row 12 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0066",
+        "text": "PohLing Tan",
+        "location": "Table 2 / row 12 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0067",
+        "text": "AN",
+        "location": "Table 2 / row 13 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0068",
+        "text": "Migration from Seascape to Windchill",
+        "location": "Table 2 / row 13 / cell 2",
+        "style": "Caption"
+      },
+      {
+        "id": "P0069",
+        "text": "Update procedure based on Windchill workflow",
+        "location": "Table 2 / row 13 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0070",
+        "text": "29 Dec 2020",
+        "location": "Table 2 / row 13 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0071",
+        "text": "29 Dec 2020",
+        "location": "Table 2 / row 13 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0072",
+        "text": "PohLing Tan",
+        "location": "Table 2 / row 13 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0073",
+        "text": "AM",
+        "location": "Table 2 / row 14 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0074",
+        "text": "Added new applicable documents:",
+        "location": "Table 2 / row 14 / cell 2",
+        "style": "Caption"
+      },
+      {
+        "id": "P0075",
+        "text": "3.18 – Woodlands Ramp Gate Procedure",
+        "location": "Table 2 / row 14 / cell 2",
+        "style": "Caption"
+      },
+      {
+        "id": "P0076",
+        "text": "3.19 – FMEA Methodology",
+        "location": "Table 2 / row 14 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0077",
+        "text": "Edit para 6.1.1 – Format for system manual",
+        "location": "Table 2 / row 14 / cell 2",
+        "style": "Caption"
+      },
+      {
+        "id": "P0078",
+        "text": "Added para 6.20 on RPX",
+        "location": "Table 2 / row 14 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0079",
+        "text": "Added para 6.21 on FMEA",
+        "location": "Table 2 / row 14 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0080",
+        "text": "Added Fig 9A – FMEA Template",
+        "location": "Table 2 / row 14 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0081",
+        "text": "Edit Fig 5V to 5W :",
+        "location": "Table 2 / row 14 / cell 2",
+        "style": "Caption"
+      },
+      {
+        "id": "P0082",
+        "text": "Table 2 add EN- Energy Management System.",
+        "location": "Table 2 / row 14 / cell 2",
+        "style": "Caption"
+      },
+      {
+        "id": "P0083",
+        "text": "Table 3 add RG- Remanufacturing Glass, SG- Release Glass, CG-Cutting Glass",
+        "location": "Table 2 / row 14 / cell 2",
+        "style": "Caption"
+      },
+      {
+        "id": "P0084",
+        "text": "27 Mar 2020",
+        "location": "Table 2 / row 14 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0085",
+        "text": "27 Mar 2020",
+        "location": "Table 2 / row 14 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0086",
+        "text": "Azalisa Taib",
+        "location": "Table 2 / row 14 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0087",
+        "text": "Sarah Seah",
+        "location": "Table 2 / row 14 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0088",
+        "text": "al",
+        "location": "Table 2 / row 15 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0089",
+        "text": "Edit para 6.1.2 to clarify the use of the PM Task table",
+        "location": "Table 2 / row 15 / cell 2",
+        "style": "Caption"
+      },
+      {
+        "id": "P0090",
+        "text": "Edit para 6.17.6 change Woodlands EHS website to sites EHS Website",
+        "location": "Table 2 / row 15 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0091",
+        "text": "Edit para 6.5.2 – add letter X",
+        "location": "Table 2 / row 15 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0092",
+        "text": "13 Feb 2019",
+        "location": "Table 2 / row 15 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0093",
+        "text": "13 Feb 2019",
+        "location": "Table 2 / row 15 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0094",
+        "text": "Sarah Seah",
+        "location": "Table 2 / row 15 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0095",
+        "text": "ak",
+        "location": "Table 2 / row 16 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0096",
+        "text": "Added 1.2 to make reference to ST1126 series documentation.",
+        "location": "Table 2 / row 16 / cell 2",
+        "style": "Caption"
+      },
+      {
+        "id": "P0097",
+        "text": "Added 3.16 WFIFC027 – Display of Poster, Banner and Temporary Sign Procedure",
+        "location": "Table 2 / row 16 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0098",
+        "text": "Added 3.17 D0000413849 – Data Storage Engineering and R&D Critical Information",
+        "location": "Table 2 / row 16 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0099",
+        "text": "Added 6.1.2 Reference of PM Task Table",
+        "location": "Table 2 / row 16 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0100",
+        "text": "Added section 6.17 Control of Information on Display",
+        "location": "Table 2 / row 16 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0101",
+        "text": "Added section 6.18 Control of Engineering and R&D Critical Information",
+        "location": "Table 2 / row 16 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0102",
+        "text": "Revise Fig 1F to Fig 1G – Edit sect 8",
+        "location": "Table 2 / row 16 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0103",
+        "text": "09 Jan 2019",
+        "location": "Table 2 / row 16 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0104",
+        "text": "09 Jan 2019",
+        "location": "Table 2 / row 16 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0105",
+        "text": "Sarah Seah",
+        "location": "Table 2 / row 16 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0106",
+        "text": "Rev",
+        "location": "Table 2 / row 17 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0107",
+        "text": "Description",
+        "location": "Table 2 / row 17 / cell 2",
+        "style": "Caption"
+      },
+      {
+        "id": "P0108",
+        "text": "Effective",
+        "location": "Table 2 / row 17 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0109",
+        "text": "Date",
+        "location": "Table 2 / row 17 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0110",
+        "text": "Release Date",
+        "location": "Table 2 / row 17 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0111",
+        "text": "Author",
+        "location": "Table 2 / row 17 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0112",
+        "text": "AJ",
+        "location": "Table 2 / row 18 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0113",
+        "text": "Edit Fig 5U to 5V Table 3- add GG, LG, PG, & WG. Remove LG-Logistic & PG- Planning",
+        "location": "Table 2 / row 18 / cell 2",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0114",
+        "text": "20 Aug 2018",
+        "location": "Table 2 / row 18 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0115",
+        "text": "20 Aug 2018",
+        "location": "Table 2 / row 18 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0116",
+        "text": "Azalisa Taib",
+        "location": "Table 2 / row 18 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0117",
+        "text": "AH",
+        "location": "Table 2 / row 19 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0118",
+        "text": "Edit Sec 6.13.3",
+        "location": "Table 2 / row 19 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0119",
+        "text": "Add Sec 6.13.4 - Material Proc Spec and Media Spec will be subjected to 2 yearly annual review.",
+        "location": "Table 2 / row 19 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0120",
+        "text": "Add Sec 6.6.7 - Training Instruction & Manual approvers",
+        "location": "Table 2 / row 19 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0121",
+        "text": "Add Sec 6.6.8 & 6.6.9 – UAI & Obsolete doc approval",
+        "location": "Table 2 / row 19 / cell 2",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0122",
+        "text": "Edit Fig 5T to 5U – add IE, LG, MR, OH, PE, SE, SQ in Table 3",
+        "location": "Table 2 / row 19 / cell 2",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0123",
+        "text": "21 Jun 2018",
+        "location": "Table 2 / row 19 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0124",
+        "text": "21 Jun 2018",
+        "location": "Table 2 / row 19 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0125",
+        "text": "Azalisa Taib",
+        "location": "Table 2 / row 19 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0126",
+        "text": "PohLing Tan",
+        "location": "Table 2 / row 19 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0127",
+        "text": "AG",
+        "location": "Table 2 / row 20 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0128",
+        "text": "Major re-write to reflect the current practices.",
+        "location": "Table 2 / row 20 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0129",
+        "text": "Edit Figure 1E to 1F – Remove “Responsibility” from Section 2 Scope & add into Section 7.",
+        "location": "Table 2 / row 20 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0130",
+        "text": "Edit Figure 5S to 5T – Add TM in Table 2.",
+        "location": "Table 2 / row 20 / cell 2",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0131",
+        "text": "10 Apr 2017",
+        "location": "Table 2 / row 20 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0132",
+        "text": "10 Apr 2017",
+        "location": "Table 2 / row 20 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0133",
+        "text": "PohLing Tan",
+        "location": "Table 2 / row 20 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0134",
+        "text": "AF",
+        "location": "Table 2 / row 21 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0135",
+        "text": "Edit Sec 3 – remove D0000108131 & D0000109485, replaced by ST1126-5",
+        "location": "Table 2 / row 21 / cell 2",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0136",
+        "text": "Edit Sec 6.10.2",
+        "location": "Table 2 / row 21 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0137",
+        "text": "Edit Sec 6.12.1 – Update SDI link",
+        "location": "Table 2 / row 21 / cell 2",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0138",
+        "text": "Edit Sec 6.12.5 – Update SDI process",
+        "location": "Table 2 / row 21 / cell 2",
+        "style": "Heading5"
+      },
+      {
+        "id": "P0139",
+        "text": "Remove Sec 6.13 – QSP",
+        "location": "Table 2 / row 21 / cell 2",
+        "style": "Heading6"
+      },
+      {
+        "id": "P0140",
+        "text": "Edit Sec 6.14.1 – Update QMS link",
+        "location": "Table 2 / row 21 / cell 2",
+        "style": "Heading7"
+      },
+      {
+        "id": "P0141",
+        "text": "03 Feb 2017",
+        "location": "Table 2 / row 21 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0142",
+        "text": "03 Feb 2017",
+        "location": "Table 2 / row 21 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0143",
+        "text": "PohLing Tan",
+        "location": "Table 2 / row 21 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0144",
+        "text": "AE",
+        "location": "Table 2 / row 22 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0145",
+        "text": "Edit Fig 5R to 5S",
+        "location": "Table 2 / row 22 / cell 2",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0146",
+        "text": "Table 3 – Add Research Lab into RL",
+        "location": "Table 2 / row 22 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0147",
+        "text": "05 Apr 2016",
+        "location": "Table 2 / row 22 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0148",
+        "text": "05 Apr 2016",
+        "location": "Table 2 / row 22 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0149",
+        "text": "PohLing Tan",
+        "location": "Table 2 / row 22 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0150",
+        "text": "AD",
+        "location": "Table 2 / row 23 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0151",
+        "text": "Edit Fig 5Q to 5R",
+        "location": "Table 2 / row 23 / cell 2",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0152",
+        "text": "Table 2 - add BC (Business Continuity)",
+        "location": "Table 2 / row 23 / cell 2",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0153",
+        "text": "Table 3 – add RD (R&D)",
+        "location": "Table 2 / row 23 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0154",
+        "text": "Add Sec 3.16 – D0000357301",
+        "location": "Table 2 / row 23 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0155",
+        "text": "Edit Sec 6.2.1",
+        "location": "Table 2 / row 23 / cell 2",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0156",
+        "text": "09 Oct 2015",
+        "location": "Table 2 / row 23 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0157",
+        "text": "09 Oct 2015",
+        "location": "Table 2 / row 23 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0158",
+        "text": "PohLing Tan",
+        "location": "Table 2 / row 23 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0159",
+        "text": "AC",
+        "location": "Table 2 / row 24 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0160",
+        "text": "Removed para 6.7.5.",
+        "location": "Table 2 / row 24 / cell 2",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0161",
+        "text": "Add para 6.12.5 – after “Use As Is” 3 times, doc will need to revise via ECR/PCA with Manager approval",
+        "location": "Table 2 / row 24 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0162",
+        "text": "16 Jul 2015",
+        "location": "Table 2 / row 24 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0163",
+        "text": "16 Jul 2015",
+        "location": "Table 2 / row 24 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0164",
+        "text": "PohLing Tan",
+        "location": "Table 2 / row 24 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0165",
+        "text": "AB",
+        "location": "Table 2 / row 25 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0166",
+        "text": "Edit Fig 5Q –add Flash into Table 3",
+        "location": "Table 2 / row 25 / cell 2",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0167",
+        "text": "Remove Sec 3.5 – RQIQA007",
+        "location": "Table 2 / row 25 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0168",
+        "text": "18 Sept 2014",
+        "location": "Table 2 / row 25 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0169",
+        "text": "18 Sept 2014",
+        "location": "Table 2 / row 25 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0170",
+        "text": "PohLing Tan",
+        "location": "Table 2 / row 25 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0171",
+        "text": "AA",
+        "location": "Table 2 / row 26 / cell 1",
+        "style": "RevList"
+      },
+      {
+        "id": "P0172",
+        "text": "Edit para 3.14 & 3.15 – SDI",
+        "location": "Table 2 / row 26 / cell 2",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0173",
+        "text": "Edit para 6.12.2 – change review notification to 8 weeks",
+        "location": "Table 2 / row 26 / cell 2",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0174",
+        "text": "Edit para 6.12.3 – change to 3 months to update doc",
+        "location": "Table 2 / row 26 / cell 2",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0175",
+        "text": "Edit para 6.12.5 –Annual Review process",
+        "location": "Table 2 / row 26 / cell 2",
+        "style": "Heading5"
+      },
+      {
+        "id": "P0176",
+        "text": "Add para 6.16 – Control of External Document",
+        "location": "Table 2 / row 26 / cell 2",
+        "style": "Heading5"
+      },
+      {
+        "id": "P0177",
+        "text": "Edit para 6.15.4 – require creator’s Manager Approval to obsolete doc",
+        "location": "Table 2 / row 26 / cell 2",
+        "style": "Heading6"
+      },
+      {
+        "id": "P0178",
+        "text": "Add para 6.13 – QSP",
+        "location": "Table 2 / row 26 / cell 2",
+        "style": "Heading7"
+      },
+      {
+        "id": "P0179",
+        "text": "Add para 6.14 – QMS Grid UI",
+        "location": "Table 2 / row 26 / cell 2",
+        "style": "Heading8"
+      },
+      {
+        "id": "P0180",
+        "text": "Removed para 7.3 – Control of External doc",
+        "location": "Table 2 / row 26 / cell 2",
+        "style": "Heading7"
+      },
+      {
+        "id": "P0181",
+        "text": "Removed para 8.5 Signature Authority Flow Chart & Figure 9A",
+        "location": "Table 2 / row 26 / cell 2",
+        "style": "Heading7"
+      },
+      {
+        "id": "P0182",
+        "text": "28 May 2013",
+        "location": "Table 2 / row 26 / cell 3",
+        "style": "RevList"
+      },
+      {
+        "id": "P0183",
+        "text": "28 May 2013",
+        "location": "Table 2 / row 26 / cell 4",
+        "style": "RevList"
+      },
+      {
+        "id": "P0184",
+        "text": "PohLing Tan/",
+        "location": "Table 2 / row 26 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0185",
+        "text": "Sarah",
+        "location": "Table 2 / row 26 / cell 5",
+        "style": "RevList"
+      },
+      {
+        "id": "P0186",
+        "text": "Refer to Y for previous revision history A-Y",
+        "location": "Table 2 / row 27 / cell 2",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0187",
+        "text": "1. PURPOSE 6",
+        "location": "Body",
+        "style": "TOC1"
+      },
+      {
+        "id": "P0188",
+        "text": "2. SCOPE 6",
+        "location": "Body",
+        "style": "TOC1"
+      },
+      {
+        "id": "P0189",
+        "text": "3. APPLICABLE and/or REFERENCE DOCUMENTS 6",
+        "location": "Body",
+        "style": "TOC1"
+      },
+      {
+        "id": "P0190",
+        "text": "4. MATERIALS REQUIRED 6",
+        "location": "Body",
+        "style": "TOC1"
+      },
+      {
+        "id": "P0191",
+        "text": "5. SAFETY 6",
+        "location": "Body",
+        "style": "TOC1"
+      },
+      {
+        "id": "P0192",
+        "text": "6. PROCEDURE 7",
+        "location": "Body",
+        "style": "TOC1"
+      },
+      {
+        "id": "P0193",
+        "text": "7. MISCELLANEOUS REQUIREMENTS 11",
+        "location": "Body",
+        "style": "TOC2"
+      },
+      {
+        "id": "P0194",
+        "text": "8 ATTACHMENTS 11",
+        "location": "Body",
+        "style": "TOC1"
+      },
+      {
+        "id": "P0195",
+        "text": "PURPOSE",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0196",
+        "text": "Define the general requirements for the writing, revising, deviating, obsoleting, approving, distributing and electronic storage of controlled documents.",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0197",
+        "text": "RMO Document Control department shall adopt the guidelines as defined in the respective CSOPs under the ST1126 series in relation to Windchill Product Data Management unless otherwise specify in this procedure.",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0198",
+        "text": "SCOPE",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0199",
+        "text": "This procedure applies to all Recording Media Operations (RMO) sites in Fremont, Woodlands and JBS.",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0200",
+        "text": "APPLICABLE and/or REFERENCE DOCUMENTS",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0201",
+        "text": "ST1126 – Windchill Product Lifecycle Management Overview",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0202",
+        "text": "ST1126-2 –Windchill Change Process",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0203",
+        "text": "ST1126-4 - Windchill Document Process",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0204",
+        "text": "ST1126-5 - Document Review Process and SDI Portal",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0205",
+        "text": "ST1126-6 - Windchill Process Flow Diagrams",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0206",
+        "text": "ST1126-17 - Windchill Process Change Authorization",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0207",
+        "text": "RQIPM001 - STRMO Process Management Plan (PMP) for Customers",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0208",
+        "text": "DQIDC002 - RMO Media Customer Notification Procedure",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0209",
+        "text": "JQIQA007 CREATING A PCA (PROCESS CHANGE AUTHORIZATION)",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0210",
+        "text": "RPSGL001 - RMO ECN PROCEDURE FOR PARTS, AMLR, BOM, AND MATERIAL SPECIFICATIONS",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0211",
+        "text": "WQSGL007 – Record Keeping Procedure (Woodlands)",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0212",
+        "text": "ZQIGL001 – RECORD KEEPING PROCEDURE (Fremont)",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0213",
+        "text": "3.13 JQIQA008 – RECORDS KEEPING PROCEDURE",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0214",
+        "text": "3.14. WSIGL082 - Windchill Documentation Procedure for Equipment",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0215",
+        "text": "3.15 Training materials for creating ECN and PCA in Windchill is in the Document Control Home Page",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0216",
+        "text": "3.16 WFIFC027 – Display of Poster, Banner and Temporary Sign Procedure",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0217",
+        "text": "3.17 D0000413849 – Data Storage Engineering and R&D Critical Information",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0218",
+        "text": "3.18 WPIGL034 – Woodlands Ramp Gate Procedure",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0219",
+        "text": "3.19 D0000246398 – Failure Mode Effect Analysis Methodology (FMEA)",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0220",
+        "text": "MATERIALS REQUIRED",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0221",
+        "text": "None",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0222",
+        "text": "SAFETY",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0223",
+        "text": "None",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0224",
+        "text": "PROCEDURE",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0225",
+        "text": "REQUIREMENTS FOR WRITING A NEW PROCEDURE OR A REVISION",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0226",
+        "text": "In general document format may follow the guideline as specified in Figure 1. However, for system manual type of documentation and the business continuity plan (BCP) type of documents, the format may not necessarily follow the section guidelines but will need to have the revision history, header, and footer as a minimum requirement.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0227",
+        "text": "Note: BCP document have its own document format adopted from legacy RPx system.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0228",
+        "text": "For Maintenance Instruction (MI), document author can refer to the guideline of the PM (Preventive Maintenance) task table in Fig 8. This format of PM Task Table is applicable to equipment that uses the EDCS 2000 online PM system in Woodlands. Other sites may adopt as appropriate.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0229",
+        "text": "DCC will make sure that every attachment has a figure number with a revision letter (assigned in alphabetical order). The Document Number also shall appear at the bottom of each attachment page.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0230",
+        "text": "For historical integrity, figures shall not be re-numbered when attachments are added or removed.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0231",
+        "text": "A new procedure or revision always requires an approved PCA.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0232",
+        "text": "PROCESS CHANGE AUTHORISATION (PCA)",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0233",
+        "text": "The initiator shall create a PCA in Windchill for the approval of documents that are new, revised or deviated. Permanent PCA is applicable for new document or revision. Temporary PCA is applicable for Deviation and Emergency Deviation.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0234",
+        "text": "Login to Windchill using the link https://windchill.seagate.com/Windchill/app/#ptc1/homepage/ Refer to the training material for processing a PCA.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0235",
+        "text": "When a revision is made to a document, all existing Deviations will be maintained, with unchanged expiration dates. The originator of the revision will ensure that the revision does not invalidate an active Deviation. In case of conflict, the PCA must specify which Deviations are canceled and which are still active.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0236",
+        "text": "DEVIATION AUTHORIZATIONS (DA)",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0237",
+        "text": "The initiator shall create a temporary PCA or ECN in Windchill to document any temporary change to a procedure or specification.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0238",
+        "text": "6.3.2 All PCA DAs are temporary, with a maximum life of 90 days. Extension of deviation would require new PCA",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0239",
+        "text": "6.3.3 All ECN DAs will have a Windchill system default duration of 60 days and extended up to 365 days on case by case basis.New ECN is required for any any extension for more 365 days.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0240",
+        "text": "6.3.4 To cancel a deviation before the expiration date, a new PCA/ECN shall be issued with the reason for cancellation.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0241",
+        "text": "EMERGENCY DEVIATION",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0242",
+        "text": "Emergency Deviation is applicable to issues that require immediate change and are only raised after normal office hours and/or in case of a line down situation.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0243",
+        "text": "6.4.2. Emergency Deviation requires the originator to complete the DA Request form (Figure 7) with sufficient information to clearly describe the temporary change.",
+        "location": "Body",
+        "style": "Heading6"
+      },
+      {
+        "id": "P0244",
+        "text": "6.4.3. The originator shall indicate the Deviation Number as the document number being deviated and the applicable PCA/ECN number. Example: RQIDC001-01234.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0245",
+        "text": "6.4.4. Approval of an Emergency Deviation requires the hardcopy signatures of the Manufacturing manager/supervisor on duty, Process and Quality Assurance. (Signature from Training shall be included if operator training is required.) In case the manager/supervisor is not available, he shall sign it electronically in Windchill with the rest of the approval parties on the next working day.",
+        "location": "Body",
+        "style": "Heading6"
+      },
+      {
+        "id": "P0246",
+        "text": "6.4.5. Emergency Deviation is generally not allowed for changes that require prior customer approval. However, a Site may make a business decision to build product on an Emergency Deviation without customer approval, provided the product be held on a DMR, until customer approval is obtained.",
+        "location": "Body",
+        "style": "Heading6"
+      },
+      {
+        "id": "P0247",
+        "text": "6.4.6. If any of the approval party rejects the Emergency Deviation, the Deviation is CANCELLED, and all products produced under the Deviation MUST be disposition by a Discrepant Material Request (DMR).",
+        "location": "Body",
+        "style": "Heading6"
+      },
+      {
+        "id": "P0248",
+        "text": "6.4.7 Emergency Deviation requestor should provide email or hard copy approval. Actual Effectivity Start Date will be based on Deviation form.",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0249",
+        "text": "DOCUMENT NUMBERING",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0250",
+        "text": "Document Control Center shall assign a document number to all new Documents, using the numbering scheme shown in Figure 5.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0251",
+        "text": "Document changes will be tracked with a revision number. The revision number shall begin with A, and shall move to the next alphabetical order, with each successive revision. (Note: Letter “O, I, S, Q, X & Z” is skipped in the Revision lettering.)",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0252",
+        "text": "DCC may issue one PCA to inactive groups of Site documents that are no longer in use.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0253",
+        "text": "APPROVAL PROCEDURE",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0254",
+        "text": "Approval is required on the PCA, via electronic signature. Signatures shall be from the appropriate managers/department heads or their designated representatives.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0255",
+        "text": "It is the requester’s responsibility to ensure that the PCA is approved within 10 working days. DCC has the authority to cancel any PCA that has not been fully approved within 10 working days of submittal unless there is a reason for the delay.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0256",
+        "text": "A requestor shall not approve his/her own PCA as Reviewer.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0257",
+        "text": "For Manufacturing related documentation e.g., PI and MI, approval is required from",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0258",
+        "text": "Manufacturing",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0259",
+        "text": "Quality",
+        "location": "Body",
+        "style": "Text4"
+      },
+      {
+        "id": "P0260",
+        "text": "Engineering (Process/Test/Equipment)",
+        "location": "Body",
+        "style": "Text4"
+      },
+      {
+        "id": "P0261",
+        "text": "and any other department if applicable",
+        "location": "Body",
+        "style": "Text4"
+      },
+      {
+        "id": "P0262",
+        "text": "For non-manufacturing documentation (e.g. Materials, Purchasing, Human Resources and Finance, etc) only related department management approval is required. However, originator may add more approval parties if other departments are affected.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0263",
+        "text": "EHS approval is required for any new or revision to the risk assessment in the PI or MI.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0264",
+        "text": "For Training Instruction and Training Manual, approval is required from.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0265",
+        "text": "Related department",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0266",
+        "text": "Document Owner’s Manager",
+        "location": "Body",
+        "style": "Heading5"
+      },
+      {
+        "id": "P0267",
+        "text": "6.6.8. For document with “No Change”, will only need Department Manager approval.",
+        "location": "Body",
+        "style": "Heading6"
+      },
+      {
+        "id": "P0268",
+        "text": "6.6.9. To inactive document, will only require Department Manager approval.",
+        "location": "Body",
+        "style": "Heading7"
+      },
+      {
+        "id": "P0269",
+        "text": "CHANGES REQUIRED FOR Bills of Material (BOM), Procurement Specifications, Media Specifications, and Parts:",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0270",
+        "text": "Refer to RPSGL001.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0271",
+        "text": "6.8. CHANGES REQUIRED FOR Equipment tooling Procurement Specifications, Parts and BOM:",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0272",
+        "text": "6.8.1 Refer to WSIGL082.",
+        "location": "Body",
+        "style": "Heading5"
+      },
+      {
+        "id": "P0273",
+        "text": "CUSTOMER NOTIFICATION",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0274",
+        "text": "Refer to DQIDC002 for media site changes.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0275",
+        "text": "Refer to JQIQA007 for substrate site changes.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0276",
+        "text": "DOCUMENT DISTRIBUTION",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0277",
+        "text": "Document revision and Deviation shall be vaulted into Windchill after PCA approval and are available to view online through the Windchill System.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0278",
+        "text": "The Originator of the revision or deviation will be notified when document is released if they did a “Subscription” to the document in Windchill.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0279",
+        "text": "There will not be any hardcopy distribution of documents unless specially request.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0280",
+        "text": "MASTER LISTING",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0281",
+        "text": "The official master listing of all current documents can be found in the Seagate Data Index-SDI.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0282",
+        "text": "DOCUMENT REVIEW",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0283",
+        "text": "Documents shall be revised as and when changes are made to the procedure. In line with corporate requirement, a document that has not been revised for the last 1 year will be subjected to Annual Review. Document review yearly provides an opportunity for the owner to evaluate the effectiveness of the current procedure and make appropriate changes to keep the document up-to-date or inactive the document when it is no longer valid.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0284",
+        "text": "Refer to ST1126-5 - Document Review Process and SDI Portal, for detailed instruction of annual review. Link to SDI via https://sdi.seagate.com/sdi/",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0285",
+        "text": "Annual document review system excludes the following categories of documents: Material Procurement Specification, Media Specification, Tooling Specification and Drawings.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0286",
+        "text": "6.14 CONTROL OF INACTIVE DOCUMENT",
+        "location": "Body",
+        "style": ""
+      },
+      {
+        "id": "P0287",
+        "text": "6.14.1 Upon receiving the Annual Review request, if the document is no longer in use, Doc Owner will need to select “Inactive”. PCA is not required for inactive of document during the Annual Review. Alternative, Doc Owner can create a PCA to “Inactive” document, if it is not due for Annual Review yet.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0288",
+        "text": "6.14.2 The latest revision document will supercede all the older revisions. Only the latest revision document will appear on the SDI view, to prevent inadvertent use of downlevel revision documents. A downlevel revision document or inactive document can be retrieved via the on-line Windchill search function.",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0289",
+        "text": "6.15 CONTROL OF EXTERNAL DOCUMENT",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0290",
+        "text": "6.15.1 External document herein refers to document of external origin used as reference documents in the course of work. It is the responsibility of the respective department to maintain its own external documents.",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0291",
+        "text": "6.16 CONTROL OF e-CHECKLISTS",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0292",
+        "text": "6.16.1 Engineering and/or Maintenance departments that use the e-checklist (electronic checklist) shall be responsible for the implementation and maintenance of their respective e-checklist.",
+        "location": "Body",
+        "style": "Heading5"
+      },
+      {
+        "id": "P0293",
+        "text": "6.17 CONTROL OF INFORMATION ON DISPLAY",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0294",
+        "text": "6.17.1 Information on display such as Poster, Banner, Signage, Label, Notice, Log Sheet, Form or Instruction within the company shall be subjected to certain level of control appropriate to the nature or content of its information. Below are the general guidelines:",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0295",
+        "text": "6.17.2 Refer to WFIFC027 for the control of Poster, Banner and Temporary Sign on display.",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0296",
+        "text": "6.17.3 Display of information for general awareness that is non-time critical or non-time sensitive does not require a date stamp and can be displayed for as long as the information remains valid or current. It is the responsibility of the information owner to update and remove as appropriate.",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0297",
+        "text": "6.17.4 Display of information that is Time Critical or Time Sensitive or contains names information requires certain level of control in term of date stamp and the originator. It is the responsibility of the originator to ensure the display is updated or remove whenever the information expires or becomes inactive.",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0298",
+        "text": "6.17.5 Display of information containing instruction that are critical to the operation of a process or will have an impact to the product quality will require specific control such as the issue date, the originator, and/or reference to a documented procedure number. The originator is to ensure the timely update or removal of the information as appropriate. As far as possible, users are encouraged to refer to the on-line documentation system for reference to the detailed work instruction.",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0299",
+        "text": "6.17.6 Display of Signage or Label that are safety related will have to comply with the site EHS labelling requirements, refer to site EHS website. All other labels such as asset tag or equipment calibration labels/stickers will be issued and controlled by the respective owners as appropriate. Owners should perform periodic check to replace worn out label.",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0300",
+        "text": "6.17.7 Display of Log Sheet or Form will be at the discretion of the respective process owners. If it is necessary to display such information, the respective users or owners of the log sheet or form must ensure timely and accurate update of the information.",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0301",
+        "text": "6.17.8 It is the ultimate responsibility of area or process owner to perform regular review or audit of the information on display and liaise with the originator to ensure information provided is accurate, valid and current.",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0302",
+        "text": "6.18 CONTROL OF Engineering and R&D Critical Information",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0303",
+        "text": "6.18.1 Refer to CSOP D0000413849, OPER, PROD & TECH, AND CTO ORG CRITICAL INFOR PROTECTION",
+        "location": "Body",
+        "style": ""
+      },
+      {
+        "id": "P0304",
+        "text": "6.19 STORAGE AND ACCESSIBILITY",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0305",
+        "text": "6.19.1 Both Current and downlevel documents are stored in Windchill. Corporate Information Technology (IT) will perform a backup of the Windchill files.",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0306",
+        "text": "6.19.2 The retention period of the Windchill PCA & Document is in accordance with the IAM requirement. (refer to site SOP - WQSGL007 (Woodlands), ZQ1GL001 (Fremont), JQIQA008 (JBS))",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0307",
+        "text": "6.20 Failure Mode Effect Analysis (FMEA)",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0308",
+        "text": "6.20.1 Per Ramp Gate Procedure, all critical process changes must have a proper FMEA done prior to implementation. Process owners may refer to CSOP on FMEA Methodology (Doc # D0000246398) for guidelines and use the FMEA template in Fig 9.",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0309",
+        "text": "6.21 Document Governance Guideline & Definition",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0310",
+        "text": "6.21.1 The approval process for SOPs and Work Instructions requires the same steps and is necessary for PCA and ECN, utilizing electronic signatures.",
+        "location": "Body",
+        "style": "Heading5"
+      },
+      {
+        "id": "P0311",
+        "text": "7. MISCELLANEOUS REQUIREMENTS",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0312",
+        "text": "DEFINITIONS",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0313",
+        "text": "DCC: Document Control Center",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0314",
+        "text": "SDI: Seagate Document Index",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0315",
+        "text": "P1: Process Instruction",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0316",
+        "text": "MI: Maintenance Instruction",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0317",
+        "text": "7.1.5 CSOP: Corporate Standard Operating Procedure",
+        "location": "Body",
+        "style": "Caption"
+      },
+      {
+        "id": "P0318",
+        "text": "7.1.6 PCA: Process Change Authorization",
+        "location": "Body",
+        "style": ""
+      },
+      {
+        "id": "P0319",
+        "text": "7.1.7 ECN: Engineering Change Notice",
+        "location": "Body",
+        "style": ""
+      },
+      {
+        "id": "P0320",
+        "text": "ATTACHMENTS",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0321",
+        "text": "Documentation Format Figure 1H",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0322",
+        "text": "Document Numbering System Figure 5Y",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0323",
+        "text": "Deviation Authorization Figure 7E",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0324",
+        "text": "PM Task Table Figure 8B",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0325",
+        "text": "8.5 Media Design FMEA Template Figure 9B",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0326",
+        "text": "Figure 1H",
+        "location": "Table 3 / row 1 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0327",
+        "text": "Figure 7E",
+        "location": "Table 3 / row 1 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0328",
+        "text": "Figure 8B",
+        "location": "Table 3 / row 1 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0329",
+        "text": "Figure 9B",
+        "location": "Table 3 / row 1 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0330",
+        "text": "Document Numbering System",
+        "location": "Body",
+        "style": ""
+      },
+      {
+        "id": "P0331",
+        "text": "A - BB - CC - DDD",
+        "location": "Body",
+        "style": ""
+      },
+      {
+        "id": "P0332",
+        "text": "A",
+        "location": "Table 4 / row 1 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0333",
+        "text": "BB",
+        "location": "Table 4 / row 1 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0334",
+        "text": "CC",
+        "location": "Table 4 / row 1 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0335",
+        "text": "DDD",
+        "location": "Table 4 / row 1 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0336",
+        "text": "Site Location",
+        "location": "Table 4 / row 2 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0337",
+        "text": "or R for Global",
+        "location": "Table 4 / row 2 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0338",
+        "text": "Refers to Table 1",
+        "location": "Table 4 / row 2 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0339",
+        "text": "Type of Document",
+        "location": "Table 4 / row 2 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0340",
+        "text": "Refers to Table 2",
+        "location": "Table 4 / row 2 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0341",
+        "text": "Description of Site Document",
+        "location": "Table 4 / row 2 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0342",
+        "text": "Refers to Table 3",
+        "location": "Table 4 / row 2 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0343",
+        "text": "Sequential numbering system that correlates to ABBCC. i.e. 001, 002, 003 etc. (Note: may skip numbers in sequence.)",
+        "location": "Table 4 / row 2 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0344",
+        "text": "Example: Document # (FPIWA001)",
+        "location": "Body",
+        "style": ""
+      },
+      {
+        "id": "P0345",
+        "text": "Table 1: Site Designations (A)",
+        "location": "Table 5 / row 1 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0346",
+        "text": "F",
+        "location": "Table 5 / row 2 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0347",
+        "text": "Fremont",
+        "location": "Table 5 / row 2 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0348",
+        "text": "R",
+        "location": "Table 5 / row 2 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0349",
+        "text": "All Sites",
+        "location": "Table 5 / row 2 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0350",
+        "text": "N",
+        "location": "Table 5 / row 2 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0351",
+        "text": "Substrate EPI",
+        "location": "Table 5 / row 2 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0352",
+        "text": "L",
+        "location": "Table 5 / row 3 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0353",
+        "text": "Limavady",
+        "location": "Table 5 / row 3 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0354",
+        "text": "D",
+        "location": "Table 5 / row 3 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0355",
+        "text": "All Media",
+        "location": "Table 5 / row 3 / cell 4",
+        "style": "Controlled"
+      },
+      {
+        "id": "P0356",
+        "text": "P",
+        "location": "Table 5 / row 3 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0357",
+        "text": "Media EPI",
+        "location": "Table 5 / row 3 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0358",
+        "text": "M",
+        "location": "Table 5 / row 4 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0359",
+        "text": "Milpitas",
+        "location": "Table 5 / row 4 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0360",
+        "text": "S",
+        "location": "Table 5 / row 4 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0361",
+        "text": "All Substrate",
+        "location": "Table 5 / row 4 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0362",
+        "text": "B",
+        "location": "Table 5 / row 4 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0363",
+        "text": "All Singapore Media",
+        "location": "Table 5 / row 4 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0364",
+        "text": "W",
+        "location": "Table 5 / row 5 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0365",
+        "text": "Woodlands",
+        "location": "Table 5 / row 5 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0366",
+        "text": "Z",
+        "location": "Table 5 / row 5 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0367",
+        "text": "All US Media",
+        "location": "Table 5 / row 5 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0368",
+        "text": "J",
+        "location": "Table 5 / row 5 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0369",
+        "text": "Johor",
+        "location": "Table 5 / row 5 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0370",
+        "text": "Table 2 : Type of Document (BB)",
+        "location": "Table 6 / row 1 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0371",
+        "text": "BC",
+        "location": "Table 6 / row 2 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0372",
+        "text": "Business Continuity",
+        "location": "Table 6 / row 2 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0373",
+        "text": "ES",
+        "location": "Table 6 / row 2 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0374",
+        "text": "Equipment Support",
+        "location": "Table 6 / row 2 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0375",
+        "text": "QI",
+        "location": "Table 6 / row 2 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0376",
+        "text": "Quality Instructions",
+        "location": "Table 6 / row 2 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0377",
+        "text": "BM",
+        "location": "Table 6 / row 3 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0378",
+        "text": "Bill of Material",
+        "location": "Table 6 / row 3 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0379",
+        "text": "FI",
+        "location": "Table 6 / row 3 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0380",
+        "text": "Facilities Instructions",
+        "location": "Table 6 / row 3 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0381",
+        "text": "QS",
+        "location": "Table 6 / row 3 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0382",
+        "text": "Quality System",
+        "location": "Table 6 / row 3 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0383",
+        "text": "CI",
+        "location": "Table 6 / row 4 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0384",
+        "text": "Calibration Instructions",
+        "location": "Table 6 / row 4 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0385",
+        "text": "FM",
+        "location": "Table 6 / row 4 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0386",
+        "text": "Forms",
+        "location": "Table 6 / row 4 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0387",
+        "text": "RS",
+        "location": "Table 6 / row 4 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0388",
+        "text": "Restricted Document",
+        "location": "Table 6 / row 4 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0389",
+        "text": "CM",
+        "location": "Table 6 / row 5 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0390",
+        "text": "Contamination Management",
+        "location": "Table 6 / row 5 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0391",
+        "text": "FN",
+        "location": "Table 6 / row 5 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0392",
+        "text": "Finance",
+        "location": "Table 6 / row 5 / cell 4",
+        "style": "Controlled"
+      },
+      {
+        "id": "P0393",
+        "text": "SI",
+        "location": "Table 6 / row 5 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0394",
+        "text": "Support Instruction",
+        "location": "Table 6 / row 5 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0395",
+        "text": "CR",
+        "location": "Table 6 / row 6 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0396",
+        "text": "Customer Related",
+        "location": "Table 6 / row 6 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0397",
+        "text": "HR",
+        "location": "Table 6 / row 6 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0398",
+        "text": "Human Resource Instructions",
+        "location": "Table 6 / row 6 / cell 4",
+        "style": "Controlled"
+      },
+      {
+        "id": "P0399",
+        "text": "TI",
+        "location": "Table 6 / row 6 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0400",
+        "text": "Training Instructions",
+        "location": "Table 6 / row 6 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0401",
+        "text": "DE",
+        "location": "Table 6 / row 7 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0402",
+        "text": "Development",
+        "location": "Table 6 / row 7 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0403",
+        "text": "IR",
+        "location": "Table 6 / row 7 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0404",
+        "text": "Incident Response (Departmental)",
+        "location": "Table 6 / row 7 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0405",
+        "text": "TM",
+        "location": "Table 6 / row 7 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0406",
+        "text": "Training Manual",
+        "location": "Table 6 / row 7 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0407",
+        "text": "DC",
+        "location": "Table 6 / row 8 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0408",
+        "text": "Development Control Plan",
+        "location": "Table 6 / row 8 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0409",
+        "text": "MI",
+        "location": "Table 6 / row 8 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0410",
+        "text": "Maintenance Instruction",
+        "location": "Table 6 / row 8 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0411",
+        "text": "WI",
+        "location": "Table 6 / row 8 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0412",
+        "text": "Warehouse (Receiving/Shipping) Instructions",
+        "location": "Table 6 / row 8 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0413",
+        "text": "DM",
+        "location": "Table 6 / row 9 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0414",
+        "text": "Development Management Plan",
+        "location": "Table 6 / row 9 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0415",
+        "text": "MS",
+        "location": "Table 6 / row 9 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0416",
+        "text": "Miscellaneous",
+        "location": "Table 6 / row 9 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0417",
+        "text": "EE",
+        "location": "Table 6 / row 10 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0418",
+        "text": "Engineering Equipment",
+        "location": "Table 6 / row 10 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0419",
+        "text": "PC",
+        "location": "Table 6 / row 10 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0420",
+        "text": "Production Control Instructions",
+        "location": "Table 6 / row 10 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0421",
+        "text": "EI",
+        "location": "Table 6 / row 11 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0422",
+        "text": "Engineering Instructions",
+        "location": "Table 6 / row 11 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0423",
+        "text": "PI",
+        "location": "Table 6 / row 11 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0424",
+        "text": "Process Instruction",
+        "location": "Table 6 / row 11 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0425",
+        "text": "EM",
+        "location": "Table 6 / row 12 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0426",
+        "text": "Environmental, Health and Safety Management",
+        "location": "Table 6 / row 12 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0427",
+        "text": "PM",
+        "location": "Table 6 / row 12 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0428",
+        "text": "PMP",
+        "location": "Table 6 / row 12 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0429",
+        "text": "EN",
+        "location": "Table 6 / row 13 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0430",
+        "text": "Energy Management System",
+        "location": "Table 6 / row 13 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0431",
+        "text": "PR",
+        "location": "Table 6 / row 13 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0432",
+        "text": "Purchasing (site)",
+        "location": "Table 6 / row 13 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0433",
+        "text": "EP",
+        "location": "Table 6 / row 14 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0434",
+        "text": "Emergency Preparedness",
+        "location": "Table 6 / row 14 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0435",
+        "text": "PS",
+        "location": "Table 6 / row 14 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0436",
+        "text": "Procurement Instructions",
+        "location": "Table 6 / row 14 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0437",
+        "text": "Figure 5AA (Page 1 of 2)",
+        "location": "Body",
+        "style": ""
+      },
+      {
+        "id": "P0438",
+        "text": "Table 3: Description of Documents (CC)",
+        "location": "Table 7 / row 1 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0439",
+        "text": "AG",
+        "location": "Table 7 / row 2 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0440",
+        "text": "Alum Glass",
+        "location": "Table 7 / row 2 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0441",
+        "text": "GL",
+        "location": "Table 7 / row 2 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0442",
+        "text": "General or General Legder (Finance only)",
+        "location": "Table 7 / row 2 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0443",
+        "text": "PW",
+        "location": "Table 7 / row 2 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0444",
+        "text": "Polish Wash",
+        "location": "Table 7 / row 2 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0445",
+        "text": "AL",
+        "location": "Table 7 / row 3 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0446",
+        "text": "Analytical Lab",
+        "location": "Table 7 / row 3 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0447",
+        "text": "GR",
+        "location": "Table 7 / row 3 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0448",
+        "text": "Grind",
+        "location": "Table 7 / row 3 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0449",
+        "text": "QA",
+        "location": "Table 7 / row 3 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0450",
+        "text": "Quality",
+        "location": "Table 7 / row 3 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0451",
+        "text": "AM",
+        "location": "Table 7 / row 4 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0452",
+        "text": "Aluminum",
+        "location": "Table 7 / row 4 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0453",
+        "text": "GS",
+        "location": "Table 7 / row 4 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0454",
+        "text": "Glass Labs",
+        "location": "Table 7 / row 4 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0455",
+        "text": "QC",
+        "location": "Table 7 / row 4 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0456",
+        "text": "Quality Control",
+        "location": "Table 7 / row 4 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0457",
+        "text": "AO",
+        "location": "Table 7 / row 5 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0458",
+        "text": "AOI (Auto Optical Inspection)",
+        "location": "Table 7 / row 5 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0459",
+        "text": "GW",
+        "location": "Table 7 / row 5 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0460",
+        "text": "Grind Wash",
+        "location": "Table 7 / row 5 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0461",
+        "text": "RB",
+        "location": "Table 7 / row 5 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0462",
+        "text": "Robotics",
+        "location": "Table 7 / row 5 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0463",
+        "text": "AQ",
+        "location": "Table 7 / row 6 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0464",
+        "text": "Acquisition",
+        "location": "Table 7 / row 6 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0465",
+        "text": "HI",
+        "location": "Table 7 / row 6 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0466",
+        "text": "Hitachi AOI",
+        "location": "Table 7 / row 6 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0467",
+        "text": "RD",
+        "location": "Table 7 / row 6 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0468",
+        "text": "R&D",
+        "location": "Table 7 / row 6 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0469",
+        "text": "AS",
+        "location": "Table 7 / row 7 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0470",
+        "text": "Autosort",
+        "location": "Table 7 / row 7 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0471",
+        "text": "HR",
+        "location": "Table 7 / row 7 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0472",
+        "text": "Human Resources",
+        "location": "Table 7 / row 7 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0473",
+        "text": "RE",
+        "location": "Table 7 / row 7 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0474",
+        "text": "Receiving",
+        "location": "Table 7 / row 7 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0475",
+        "text": "AU",
+        "location": "Table 7 / row 8 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0476",
+        "text": "Automation",
+        "location": "Table 7 / row 8 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0477",
+        "text": "HS",
+        "location": "Table 7 / row 8 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0478",
+        "text": "Health/Safety",
+        "location": "Table 7 / row 8 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0479",
+        "text": "RG",
+        "location": "Table 7 / row 8 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0480",
+        "text": "Remanufacturing Glass",
+        "location": "Table 7 / row 8 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0481",
+        "text": "AW",
+        "location": "Table 7 / row 9 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0482",
+        "text": "Aluminum Wash",
+        "location": "Table 7 / row 9 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0483",
+        "text": "HT",
+        "location": "Table 7 / row 9 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0484",
+        "text": "Handling Tools",
+        "location": "Table 7 / row 9 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0485",
+        "text": "BA",
+        "location": "Table 7 / row 10 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0486",
+        "text": "Bake",
+        "location": "Table 7 / row 10 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0487",
+        "text": "IG",
+        "location": "Table 7 / row 10 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0488",
+        "text": "Bagging/Packout Glass",
+        "location": "Table 7 / row 10 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0489",
+        "text": "RI",
+        "location": "Table 7 / row 10 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0490",
+        "text": "Receiving Inspection",
+        "location": "Table 7 / row 10 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0491",
+        "text": "BC",
+        "location": "Table 7 / row 11 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0492",
+        "text": "Business Continuity",
+        "location": "Table 7 / row 11 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0493",
+        "text": "IE",
+        "location": "Table 7 / row 11 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0494",
+        "text": "Industrial Engineering",
+        "location": "Table 7 / row 11 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0495",
+        "text": "RL",
+        "location": "Table 7 / row 11 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0496",
+        "text": "Reliability Lab or Research Lab",
+        "location": "Table 7 / row 11 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0497",
+        "text": "BF",
+        "location": "Table 7 / row 12 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0498",
+        "text": "Buff",
+        "location": "Table 7 / row 12 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0499",
+        "text": "IN",
+        "location": "Table 7 / row 12 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0500",
+        "text": "MFG Inspection",
+        "location": "Table 7 / row 12 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0501",
+        "text": "SB",
+        "location": "Table 7 / row 12 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0502",
+        "text": "Substrates",
+        "location": "Table 7 / row 12 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0503",
+        "text": "BG",
+        "location": "Table 7 / row 13 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0504",
+        "text": "Burnish/Glide",
+        "location": "Table 7 / row 13 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0505",
+        "text": "IO",
+        "location": "Table 7 / row 13 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0506",
+        "text": "ID/OD",
+        "location": "Table 7 / row 13 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0507",
+        "text": "SC",
+        "location": "Table 7 / row 13 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0508",
+        "text": "Specifications",
+        "location": "Table 7 / row 13 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0509",
+        "text": "CA",
+        "location": "Table 7 / row 14 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0510",
+        "text": "Calibration or Costing (Finance only)",
+        "location": "Table 7 / row 14 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0511",
+        "text": "IP",
+        "location": "Table 7 / row 14 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0512",
+        "text": "Site Wide Emergency Procedures",
+        "location": "Table 7 / row 14 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0513",
+        "text": "SE",
+        "location": "Table 7 / row 14 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0514",
+        "text": "Security",
+        "location": "Table 7 / row 14 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0515",
+        "text": "CC",
+        "location": "Table 7 / row 15 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0516",
+        "text": "Corp Comm",
+        "location": "Table 7 / row 15 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0517",
+        "text": "IS",
+        "location": "Table 7 / row 15 / cell 3",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0518",
+        "text": "ISO",
+        "location": "Table 7 / row 15 / cell 4",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0519",
+        "text": "SF",
+        "location": "Table 7 / row 15 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0520",
+        "text": "Stone Fab",
+        "location": "Table 7 / row 15 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0521",
+        "text": "CG",
+        "location": "Table 7 / row 16 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0522",
+        "text": "Cutting Glass",
+        "location": "Table 7 / row 16 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0523",
+        "text": "IT",
+        "location": "Table 7 / row 16 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0524",
+        "text": "Information Technology",
+        "location": "Table 7 / row 16 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0525",
+        "text": "SG",
+        "location": "Table 7 / row 16 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0526",
+        "text": "Release Glass",
+        "location": "Table 7 / row 16 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0527",
+        "text": "CH",
+        "location": "Table 7 / row 17 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0528",
+        "text": "Chemical",
+        "location": "Table 7 / row 17 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0529",
+        "text": "KI",
+        "location": "Table 7 / row 17 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0530",
+        "text": "Kitting",
+        "location": "Table 7 / row 17 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0531",
+        "text": "SH",
+        "location": "Table 7 / row 17 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0532",
+        "text": "Shipping",
+        "location": "Table 7 / row 17 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0533",
+        "text": "CL",
+        "location": "Table 7 / row 18 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0534",
+        "text": "Clean",
+        "location": "Table 7 / row 18 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0535",
+        "text": "LB",
+        "location": "Table 7 / row 18 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0536",
+        "text": "Lube/Degrease",
+        "location": "Table 7 / row 18 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0537",
+        "text": "SP",
+        "location": "Table 7 / row 18 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0538",
+        "text": "Sputter (Mint/MDP)",
+        "location": "Table 7 / row 18 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0539",
+        "text": "CM",
+        "location": "Table 7 / row 19 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0540",
+        "text": "Cleanroom",
+        "location": "Table 7 / row 19 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0541",
+        "text": "LE",
+        "location": "Table 7 / row 19 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0542",
+        "text": "Launch Engineering",
+        "location": "Table 7 / row 19 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0543",
+        "text": "SO",
+        "location": "Table 7 / row 19 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0544",
+        "text": "Strategic & Operation Planning",
+        "location": "Table 7 / row 19 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0545",
+        "text": "CN",
+        "location": "Table 7 / row 20 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0546",
+        "text": "Contamination",
+        "location": "Table 7 / row 20 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0547",
+        "text": "LG",
+        "location": "Table 7 / row 20 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0548",
+        "text": "Lapping Glass",
+        "location": "Table 7 / row 20 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0549",
+        "text": "SQ",
+        "location": "Table 7 / row 20 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0550",
+        "text": "Supplier Quality Engineering",
+        "location": "Table 7 / row 20 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0551",
+        "text": "CO",
+        "location": "Table 7 / row 21 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0552",
+        "text": "Coolant",
+        "location": "Table 7 / row 21 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0553",
+        "text": "LM",
+        "location": "Table 7 / row 21 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0554",
+        "text": "Laser Mark",
+        "location": "Table 7 / row 21 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0555",
+        "text": "TM",
+        "location": "Table 7 / row 21 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0556",
+        "text": "Test & MDW",
+        "location": "Table 7 / row 21 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0557",
+        "text": "CQ",
+        "location": "Table 7 / row 22 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0558",
+        "text": "Customer Quality",
+        "location": "Table 7 / row 22 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0559",
+        "text": "LO",
+        "location": "Table 7 / row 22 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0560",
+        "text": "Load or Logistic",
+        "location": "Table 7 / row 22 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0561",
+        "text": "TS",
+        "location": "Table 7 / row 22 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0562",
+        "text": "Testing",
+        "location": "Table 7 / row 22 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0563",
+        "text": "CR",
+        "location": "Table 7 / row 23 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0564",
+        "text": "Certification",
+        "location": "Table 7 / row 23 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0565",
+        "text": "LT",
+        "location": "Table 7 / row 23 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0566",
+        "text": "LAT",
+        "location": "Table 7 / row 23 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0567",
+        "text": "TW",
+        "location": "Table 7 / row 23 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0568",
+        "text": "Track Writing",
+        "location": "Table 7 / row 23 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0569",
+        "text": "DC",
+        "location": "Table 7 / row 24 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0570",
+        "text": "Document Control",
+        "location": "Table 7 / row 24 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0571",
+        "text": "LZ",
+        "location": "Table 7 / row 24 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0572",
+        "text": "Laser",
+        "location": "Table 7 / row 24 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0573",
+        "text": "TX",
+        "location": "Table 7 / row 24 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0574",
+        "text": "Texture",
+        "location": "Table 7 / row 24 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0575",
+        "text": "DE",
+        "location": "Table 7 / row 25 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0576",
+        "text": "Development",
+        "location": "Table 7 / row 25 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0577",
+        "text": "MA",
+        "location": "Table 7 / row 25 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0578",
+        "text": "Materials",
+        "location": "Table 7 / row 25 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0579",
+        "text": "UF",
+        "location": "Table 7 / row 25 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0580",
+        "text": "Ultra Fab",
+        "location": "Table 7 / row 25 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0581",
+        "text": "DF",
+        "location": "Table 7 / row 26 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0582",
+        "text": "Defect Code Listing",
+        "location": "Table 7 / row 26 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0583",
+        "text": "MC",
+        "location": "Table 7 / row 26 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0584",
+        "text": "Mint Console",
+        "location": "Table 7 / row 26 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0585",
+        "text": "UL",
+        "location": "Table 7 / row 26 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0586",
+        "text": "Unload",
+        "location": "Table 7 / row 26 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0587",
+        "text": "DR",
+        "location": "Table 7 / row 27 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0588",
+        "text": "Drawing",
+        "location": "Table 7 / row 27 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0589",
+        "text": "MF",
+        "location": "Table 7 / row 27 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0590",
+        "text": "Mfg. Support",
+        "location": "Table 7 / row 27 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0591",
+        "text": "UV",
+        "location": "Table 7 / row 27 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0592",
+        "text": "UV Cure",
+        "location": "Table 7 / row 27 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0593",
+        "text": "DT",
+        "location": "Table 7 / row 28 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0594",
+        "text": "Training",
+        "location": "Table 7 / row 28 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0595",
+        "text": "MN",
+        "location": "Table 7 / row 28 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0596",
+        "text": "Manufacturing",
+        "location": "Table 7 / row 28 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0597",
+        "text": "WA",
+        "location": "Table 7 / row 28 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0598",
+        "text": "Wash",
+        "location": "Table 7 / row 28 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0599",
+        "text": "DW",
+        "location": "Table 7 / row 29 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0600",
+        "text": "Disc Writer",
+        "location": "Table 7 / row 29 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0601",
+        "text": "MR",
+        "location": "Table 7 / row 29 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0602",
+        "text": "Material Science/ Rel Lab",
+        "location": "Table 7 / row 29 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0603",
+        "text": "EE",
+        "location": "Table 7 / row 30 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0604",
+        "text": "Equipment Engineering",
+        "location": "Table 7 / row 30 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0605",
+        "text": "NI",
+        "location": "Table 7 / row 30 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0606",
+        "text": "Nickel",
+        "location": "Table 7 / row 30 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0607",
+        "text": "WG",
+        "location": "Table 7 / row 30 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0608",
+        "text": "Wash Glass",
+        "location": "Table 7 / row 30 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0609",
+        "text": "EG",
+        "location": "Table 7 / row 31 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0610",
+        "text": "Cerium Glass",
+        "location": "Table 7 / row 31 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0611",
+        "text": "OH",
+        "location": "Table 7 / row 31 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0612",
+        "text": "Occupational Health",
+        "location": "Table 7 / row 31 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0613",
+        "text": "WI",
+        "location": "Table 7 / row 31 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0614",
+        "text": "Material Movement",
+        "location": "Table 7 / row 31 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0615",
+        "text": "EM",
+        "location": "Table 7 / row 32 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0616",
+        "text": "Environment Management",
+        "location": "Table 7 / row 32 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0617",
+        "text": "PC",
+        "location": "Table 7 / row 32 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0618",
+        "text": "Process Control Plan",
+        "location": "Table 7 / row 32 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0619",
+        "text": "WS",
+        "location": "Table 7 / row 32 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0620",
+        "text": "Waste Treatment",
+        "location": "Table 7 / row 32 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0621",
+        "text": "ES",
+        "location": "Table 7 / row 33 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0622",
+        "text": "Equipment Support",
+        "location": "Table 7 / row 33 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0623",
+        "text": "PE",
+        "location": "Table 7 / row 33 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0624",
+        "text": "Process Engineering",
+        "location": "Table 7 / row 33 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0625",
+        "text": "WT",
+        "location": "Table 7 / row 33 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0626",
+        "text": "WIP Tracking",
+        "location": "Table 7 / row 33 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0627",
+        "text": "FA",
+        "location": "Table 7 / row 34 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0628",
+        "text": "Failure Analysis or Fixed Asset (Finance only)",
+        "location": "Table 7 / row 34 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0629",
+        "text": "PG",
+        "location": "Table 7 / row 34 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0630",
+        "text": "Polish Glass",
+        "location": "Table 7 / row 34 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0631",
+        "text": "WW",
+        "location": "Table 7 / row 34 / cell 5",
+        "style": ""
+      },
+      {
+        "id": "P0632",
+        "text": "Waste Water",
+        "location": "Table 7 / row 34 / cell 6",
+        "style": ""
+      },
+      {
+        "id": "P0633",
+        "text": "FC",
+        "location": "Table 7 / row 35 / cell 1",
+        "style": ""
+      },
+      {
+        "id": "P0634",
+        "text": "Facilities",
+        "location": "Table 7 / row 35 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0635",
+        "text": "PH",
+        "location": "Table 7 / row 35 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0636",
+        "text": "Polish",
+        "location": "Table 7 / row 35 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0637",
+        "text": "FG",
+        "location": "Table 7 / row 36 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0638",
+        "text": "Finished Goods",
+        "location": "Table 7 / row 36 / cell 2",
+        "style": ""
+      },
+      {
+        "id": "P0639",
+        "text": "PJ",
+        "location": "Table 7 / row 36 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0640",
+        "text": "Product Engineering",
+        "location": "Table 7 / row 36 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0641",
+        "text": "FI",
+        "location": "Table 7 / row 37 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0642",
+        "text": "Final Inspection",
+        "location": "Table 7 / row 37 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0643",
+        "text": "PL",
+        "location": "Table 7 / row 37 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0644",
+        "text": "Plating",
+        "location": "Table 7 / row 37 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0645",
+        "text": "FL",
+        "location": "Table 7 / row 38 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0646",
+        "text": "Flash",
+        "location": "Table 7 / row 38 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0647",
+        "text": "PM",
+        "location": "Table 7 / row 38 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0648",
+        "text": "Product PMP",
+        "location": "Table 7 / row 38 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0649",
+        "text": "FN",
+        "location": "Table 7 / row 39 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0650",
+        "text": "Finance",
+        "location": "Table 7 / row 39 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0651",
+        "text": "PS",
+        "location": "Table 7 / row 39 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0652",
+        "text": "Post Sputter",
+        "location": "Table 7 / row 39 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0653",
+        "text": "FP",
+        "location": "Table 7 / row 40 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0654",
+        "text": "Functional Procedure or Financial Planning & Analysis (Finance only)",
+        "location": "Table 7 / row 40 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0655",
+        "text": "PU",
+        "location": "Table 7 / row 40 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0656",
+        "text": "Purchasing",
+        "location": "Table 7 / row 40 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0657",
+        "text": "GG",
+        "location": "Table 7 / row 41 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0658",
+        "text": "Grind Glass",
+        "location": "Table 7 / row 41 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0659",
+        "text": "PO",
+        "location": "Table 7 / row 41 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0660",
+        "text": "Packout",
+        "location": "Table 7 / row 41 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0661",
+        "text": "GI",
+        "location": "Table 7 / row 42 / cell 1",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0662",
+        "text": "General Inspection Plan",
+        "location": "Table 7 / row 42 / cell 2",
+        "style": "PlainText"
+      },
+      {
+        "id": "P0663",
+        "text": "PR",
+        "location": "Table 7 / row 42 / cell 3",
+        "style": ""
+      },
+      {
+        "id": "P0664",
+        "text": "Preventive Maintenance",
+        "location": "Table 7 / row 42 / cell 4",
+        "style": ""
+      },
+      {
+        "id": "P0665",
+        "text": "Figure 5AB (Page 2 of 2)",
+        "location": "Body",
+        "style": ""
+      }
+    ],
+    "warnings": [
+      "Anchors identify extracted paragraphs, not Word page numbers. Automatic numbering, layout and images are not compared.",
+      "Only extracted text is checked. A retrieval miss does not establish that there is no impact.",
+      "The package contains 5 media files. OCR and visual comparison have not been performed.",
+      "Headers, footers, footnotes and endnotes are excluded from the body comparison."
+    ],
+    "stats": {
+      "media": 5,
+      "tables": 7
+    },
+    "text_length": 21769
+  }
+}

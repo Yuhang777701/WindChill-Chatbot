@@ -1,0 +1,908 @@
+{
+  "schema_version": 1,
+  "source": "Historical extracted blocks retained in demo/web/report.json before 2026-11-12; not an original DOCX and not equivalent to current M/AV.",
+  "source_case_id": "6f2405876dc6c9d48505",
+  "text_sha256": "dbd52fd76f0fbb6a9cc5498014387e11b80afea08578a2a0bb049c62df87e295",
+  "document": {
+    "id": "QPR00029_N",
+    "filename": "QPR00029_N.docx",
+    "role": "child",
+    "sha256": "58aaba252a671cf7bd326091a240ea1da96297686eb94badc793721db1c36d4b",
+    "bytes": 168688,
+    "blocks": [
+      {
+        "id": "P0001",
+        "text": "approvals",
+        "location": "Body",
+        "style": "approvals"
+      },
+      {
+        "id": "P0002",
+        "text": "(Electronically Approved in Windchill)",
+        "location": "Body",
+        "style": "Centered"
+      },
+      {
+        "id": "P0003",
+        "text": "Site",
+        "location": "Table 1 / row 1 / cell 1",
+        "style": "Plcellhdr"
+      },
+      {
+        "id": "P0004",
+        "text": "Name and Title",
+        "location": "Table 1 / row 1 / cell 2",
+        "style": "Plcellhdr"
+      },
+      {
+        "id": "P0005",
+        "text": "Longmont, Colorado",
+        "location": "Table 1 / row 2 / cell 1",
+        "style": "Tablecell0"
+      },
+      {
+        "id": "P0006",
+        "text": "Debbie Howe",
+        "location": "Table 1 / row 2 / cell 2",
+        "style": "Tablecell0"
+      },
+      {
+        "id": "P0007",
+        "text": "Sr. Staff Program/Project Manager, Corporate Quality",
+        "location": "Table 1 / row 2 / cell 2",
+        "style": "Tablecell0"
+      },
+      {
+        "id": "P0008",
+        "text": "Shakopee, Minnesota",
+        "location": "Table 1 / row 3 / cell 1",
+        "style": "Tablecell0"
+      },
+      {
+        "id": "P0009",
+        "text": "Steve Palks",
+        "location": "Table 1 / row 3 / cell 2",
+        "style": "Tablecell0"
+      },
+      {
+        "id": "P0010",
+        "text": "Sr. Director, Enterprise Compute TCM",
+        "location": "Table 1 / row 3 / cell 2",
+        "style": "Tablecell0"
+      },
+      {
+        "id": "P0011",
+        "text": "Shakopee, Minnesota",
+        "location": "Table 1 / row 4 / cell 1",
+        "style": "Tablecell0"
+      },
+      {
+        "id": "P0012",
+        "text": "Dallas Holm",
+        "location": "Table 1 / row 4 / cell 2",
+        "style": "Tablecell0"
+      },
+      {
+        "id": "P0013",
+        "text": "Engineering Director, Test Process and FW Engineering",
+        "location": "Table 1 / row 4 / cell 2",
+        "style": "Tablecell0"
+      },
+      {
+        "id": "P0014",
+        "text": "current revision",
+        "location": "Body",
+        "style": "revisionrecord"
+      },
+      {
+        "id": "P0015",
+        "text": "(See Windchill for Release Date)",
+        "location": "Body",
+        "style": "Centered"
+      },
+      {
+        "id": "P0016",
+        "text": "Rev",
+        "location": "Table 2 / row 1 / cell 1",
+        "style": "Plcellhdr"
+      },
+      {
+        "id": "P0017",
+        "text": "Description",
+        "location": "Table 2 / row 1 / cell 2",
+        "style": "Plcellhdr"
+      },
+      {
+        "id": "P0018",
+        "text": "Responsible Party",
+        "location": "Table 2 / row 1 / cell 3",
+        "style": "Plcellhdr"
+      },
+      {
+        "id": "P0019",
+        "text": "N",
+        "location": "Table 2 / row 2 / cell 1",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0020",
+        "text": "Annual Review – Updated approvers switching Colin Presly to Steve Palks; no other changes in content.",
+        "location": "Table 2 / row 2 / cell 2",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0021",
+        "text": "Jeff Fredrickson",
+        "location": "Table 2 / row 2 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0022",
+        "text": "revision record",
+        "location": "Body",
+        "style": "revisionrecord"
+      },
+      {
+        "id": "P0023",
+        "text": "(See Windchill for Release Date)",
+        "location": "Body",
+        "style": "Centered"
+      },
+      {
+        "id": "P0024",
+        "text": "Rev",
+        "location": "Table 3 / row 1 / cell 1",
+        "style": "revtablecellhead"
+      },
+      {
+        "id": "P0025",
+        "text": "Description",
+        "location": "Table 3 / row 1 / cell 2",
+        "style": "revtablecellhead"
+      },
+      {
+        "id": "P0026",
+        "text": "Responsible Party",
+        "location": "Table 3 / row 1 / cell 3",
+        "style": "revtablecellhead"
+      },
+      {
+        "id": "P0027",
+        "text": "A",
+        "location": "Table 3 / row 2 / cell 1",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0028",
+        "text": "Initial Release.",
+        "location": "Table 3 / row 2 / cell 2",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0029",
+        "text": "Percy Ellis",
+        "location": "Table 3 / row 2 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0030",
+        "text": "B",
+        "location": "Table 3 / row 3 / cell 1",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0031",
+        "text": "Annual Review: Step 4.2 Replaced ‘Seagate DDC’ with ‘Seagate Corporate’.",
+        "location": "Table 3 / row 3 / cell 2",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0032",
+        "text": "Percy Ellis",
+        "location": "Table 3 / row 3 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0033",
+        "text": "C",
+        "location": "Table 3 / row 4 / cell 1",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0034",
+        "text": "Annual Review; Updated Names/Titles on Approval Page; Section 2 added MDC021, MDC027; Step 4.3, Step 4.4 clarified that documents are in Seascape; Step 4.5, Section 6 added URL of Information Asset Mgmt guidelines; Reformatted Document into new template.",
+        "location": "Table 3 / row 4 / cell 2",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0035",
+        "text": "Percy Ellis",
+        "location": "Table 3 / row 4 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0036",
+        "text": "D",
+        "location": "Table 3 / row 5 / cell 1",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0037",
+        "text": "Annual Review; No Changes to Content of Document.",
+        "location": "Table 3 / row 5 / cell 2",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0038",
+        "text": "Percy Ellis",
+        "location": "Table 3 / row 5 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0039",
+        "text": "E",
+        "location": "Table 3 / row 6 / cell 1",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0040",
+        "text": "Complete rewrite based on current practices.",
+        "location": "Table 3 / row 6 / cell 2",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0041",
+        "text": "Percy Ellis",
+        "location": "Table 3 / row 6 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0042",
+        "text": "F",
+        "location": "Table 3 / row 7 / cell 1",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0043",
+        "text": "Annual Review – Updated Revision format, no changes to content of document.",
+        "location": "Table 3 / row 7 / cell 2",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0044",
+        "text": "Percy Ellis",
+        "location": "Table 3 / row 7 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0045",
+        "text": "G",
+        "location": "Table 3 / row 8 / cell 1",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0046",
+        "text": "Annual Review – No changes to content of document.",
+        "location": "Table 3 / row 8 / cell 2",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0047",
+        "text": "Percy Ellis",
+        "location": "Table 3 / row 8 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0048",
+        "text": "H",
+        "location": "Table 3 / row 9 / cell 1",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0049",
+        "text": "Updated title, reviewers, and content for this document.",
+        "location": "Table 3 / row 9 / cell 2",
+        "style": "tablecell"
+      },
+      {
+        "id": "P0050",
+        "text": "Percy Ellis",
+        "location": "Table 3 / row 9 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0051",
+        "text": "J",
+        "location": "Table 3 / row 10 / cell 1",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0052",
+        "text": "Annual Review – Update Approval Page, Changed TCO to EDG, Added EDG and ESO Definition in section 1.3, Added ST1126-18 to section 2, and Minor updates to section 1.3.1, 1.3.2 and 1.3.3.",
+        "location": "Table 3 / row 10 / cell 2",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0053",
+        "text": "Percy Ellis",
+        "location": "Table 3 / row 10 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0054",
+        "text": "K",
+        "location": "Table 3 / row 11 / cell 1",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0055",
+        "text": "Annual Review – Remove Percy Ellis, Steve Tobin and Gina Danner from approval list. No changes to content of document.",
+        "location": "Table 3 / row 11 / cell 2",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0056",
+        "text": "Jeff Fredrickson",
+        "location": "Table 3 / row 11 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0057",
+        "text": "L",
+        "location": "Table 3 / row 12 / cell 1",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0058",
+        "text": "Annual Review – Update approvers. Update document to reflect changes from Seascape to Windchill.",
+        "location": "Table 3 / row 12 / cell 2",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0059",
+        "text": "Jeff Fredrickson",
+        "location": "Table 3 / row 12 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0060",
+        "text": "M",
+        "location": "Table 3 / row 13 / cell 1",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0061",
+        "text": "Annual Review – Update approvers switching Todd Jackson to Dallas Holm; replaced Rich Segar with Colin Presly and Matt Parry to Debbie Howe; removed Bruce Stenhaug / Equip Development; removed from Section 2 ST1126-11 Doc as it was inactivated; updated sect 4 removing PDH, no other changes in content.",
+        "location": "Table 3 / row 13 / cell 2",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0062",
+        "text": "Jeff Fredrickson",
+        "location": "Table 3 / row 13 / cell 3",
+        "style": "Plcell"
+      },
+      {
+        "id": "P0063",
+        "text": "scope",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0064",
+        "text": "Purpose",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0065",
+        "text": "This Standard Operating Procedures (SOP) provides the Quality System Documentation Structure and Guidelines to promote Commonality within Product Development Group (PDG).",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0066",
+        "text": "Applicability",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0067",
+        "text": "This procedure applies to Product Development Group (PDG).",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0068",
+        "text": "Abbreviations/Definitions",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0069",
+        "text": "ISO International Standards Organization",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0070",
+        "text": "ESO Engineering Services Operations",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0071",
+        "text": "IMS Integrated Management System",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0072",
+        "text": "PDG Product Development Group",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0073",
+        "text": "QPR Quality Procedure",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0074",
+        "text": "QSR Quality System Review",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0075",
+        "text": "QWI Quality Work Instructions",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0076",
+        "text": "SDI Seagate Documentation Index",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0077",
+        "text": "Document: A set of information used to define configurations and/or processes.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0078",
+        "text": "Records: Data committed to any media form that is created or received by a Seagate entity or employee in the transaction of business. The business value of a record is derived from the operational, legal, regulatory, or fiscal significance of the content. Records must be retained according to Seagate Retention policies. https://seagatetechnology.sharepoint.com/sites/GMSites/legal/SitePages/information-governance-records-retention.aspx",
+        "location": "Body",
+        "style": "Para1a0"
+      },
+      {
+        "id": "P0079",
+        "text": "SDI - Seagate Documentation Index Portal provides an interface to Windchill that allows a common application to quickly access IMS Documentation and Review. https://sdi.seagate.com/sdi/",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0080",
+        "text": "Business Process",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0081",
+        "text": "A collection of related, structured activities or tasks that produce a specific service or product (serve a particular goal) for a particular customer or customers. It often can be visualized with a flowchart as a sequence of activities with interleaving decision points or with a Process Matrix as a sequence of activities with relevance rules based on the data in the process.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0082",
+        "text": "Example:",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0083",
+        "text": "Contamination Control",
+        "location": "Body",
+        "style": "list1a"
+      },
+      {
+        "id": "P0084",
+        "text": "Corrective and Preventive Action",
+        "location": "Body",
+        "style": "list1a"
+      },
+      {
+        "id": "P0085",
+        "text": "Sub-Process",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0086",
+        "text": "A business process can be broken down into several sub-processes which have their own attributes, but also contribute to achieving the goal of the business process. The analysis of business processes typically includes the mapping of processes and sub-processes down to activity level.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0087",
+        "text": "Example of sub-process under “Contamination Control”:",
+        "location": "Body",
+        "style": "list1a"
+      },
+      {
+        "id": "P0088",
+        "text": "Cleanroom protocol",
+        "location": "Body",
+        "style": "list1a"
+      },
+      {
+        "id": "P0089",
+        "text": "Cleanroom monitoring, etc.",
+        "location": "Body",
+        "style": "list1"
+      },
+      {
+        "id": "P0090",
+        "text": "Link to Business Process and Sub Process choices https://seagatetechnology.sharepoint.com/sites/GMSites/quality-management-system/sitepages/business-process.aspx",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0091",
+        "text": "applicable documents",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0092",
+        "text": "MDC021 Quality System Documentation Style and Format",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0093",
+        "text": "MDC027 Management of EDG Quality System Documentation",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0094",
+        "text": "QPR00028 Quality Records",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0095",
+        "text": "ST1126 Windchill Product Data Management Overview",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0096",
+        "text": "ST1126-2 Windchill Change Process",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0097",
+        "text": "ST1126-3 Windchill Part Process",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0098",
+        "text": "ST1126-4 Windchill Document Process",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0099",
+        "text": "ST1126-18 Structured Document Process",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0100",
+        "text": "Responsibility",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0101",
+        "text": "The authority for enforcing and interpreting this procedure is the Manager of Engineering Services Operations and the Site ISO Representative. The Quality Organization and Site ISO Representative are responsible for developing and maintaining the Quality System Manual.",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0102",
+        "text": "Document Numbers are assigned automatically within Windchill Product Data Management (PDM) System to manage documentation.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0103",
+        "text": "Engineering Services Operations Administrators work with the Document Responsible Party to create, update and release documents within Windchill Product Data Management (PDM) System.",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0104",
+        "text": "Document approvals are received electronically in the Windchill Product Data Management (PDM) System through a Promotion Request or ECN.",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0105",
+        "text": "Procedure",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0106",
+        "text": "EDG uses the Enterprise Wide Documentation Hierarchy Multi-Tiered Quality Management System that consists of Corporate Policies, Quality Management System Manual, Procedures (CSOPs, SOPs), Specification, Instructions (WI, PI, etc.) and Evidence. Documentation and Configuration Management is facilitated, controlled, released and resides in Seagate Product Data Management (PDM) System-(Windchill). PDM System (Windchill) is also used for Part Numbers, ASL, etc. The Quality System Manual meets the requirements of ISO Standards as related to Seagate.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0107",
+        "text": "Documentation is created, revised, reviewed, approved, and released using the PDM (Windchill) System. ECN Change Control is managed within the PDM (Windchill) System. Some documentation such as CSOPs, SOPs and Instructions are subject to an annual review cycle. Updates are completed based on input from the document Responsible Party for operational changes. Current versions of documents including revision history and nature of change are available in (PDM) Windchill online computerized system with automatic revision control. Approval history is available in (PDM) Windchill showing approval dates, functional organization, name and approval comments if any. PDM Windchill and the Seagate Documentation Index (SDI) Portal are used for document search, review and other functions. Paper copies are automatically marked with a print stamp as uncontrolled.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0108",
+        "text": "Enterprise Wide Document - Hierarchy",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0109",
+        "text": "LEVEL 1 – POLICY/MANAGEMENT SYSTEM MANUAL",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0110",
+        "text": "The first level of documentation is the Policy Manual. Policies are the set of organizational principles that identifies formal expectations, establish directions, decisions and precedents. It describes and documents the Quality Management System for Seagate. It provides complete written coverage of the requirements of the ISO Standard Quality Systems - Model for quality assurance in design, development, production, installation and servicing. This manual is the primary reference document for all quality related activities, and provides a structure for auditing the effectiveness of the system. Where appropriate, more detail is provided in the form of procedures, standard operating procedures, and work instructions",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0111",
+        "text": "These manuals are stored and maintained in the Windchill Vault System. Any revision change on the manual will need to be done via the Windchill system.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0112",
+        "text": "LEVEL 2 – CORPORATE STANDARD OPERATING PROCEDURES (CSOP)",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0113",
+        "text": "The second level of documentation is the Corporate Procedures. A CSOP is a document that provides the corporate standard operating information necessary to perform a specific function across multiple sites. These procedures are systematically used as the Seagate common process and practice for Seagate Operations. Shakopee Engineering Documentation Support Services manage the administration of CSOPs from a corporate standpoint. Corporate Standard Operating Procedures (CSOPs) are stored and maintained in the Windchill Vault System.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0114",
+        "text": "LEVEL 3 – STANDARD OPERATING PROCEDURES (SOP)",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0115",
+        "text": "(Commodity SOP, Site SOP & Specifications)",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0116",
+        "text": "Standard Operating Procedure is the type of documents that provides specific or detailing all steps and activities of a process or procedures for how to perform the operational tasks. These documents are created by site for systematic process and control internally or across all the sites. The SOP promotes commonality and practices among the sites. Quality System Procedures numbering original started with alpha characters (QPR) plus 5 numerical digits (Example: QPR00029). Current Procedures have a generic Windchill generated number “D” plus 10 numerical digits (Example: D0000012345).",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0117",
+        "text": "Standard Operating Procedures (SOPs) are stored and maintained in the Windchill Vault System. SOPs are managed locally by the respective sites.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0118",
+        "text": "LEVEL 4 – INSTRUCTIONS",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0119",
+        "text": "Functional departments within Seagate will create the Instructions documents. It is a working level document. An instruction used in sequenced step-by-step process plan for producing, operating or maintaining physical items, serve to provide specific instructions for how to accomplish each step. Quality System Work Instructions numbering original started with alpha characters (QWI) plus 5 numerical digits (Example: QWI00001). Current Work Instructions have a generic Windchill generated number “D” plus 10 numerical digits (Example: D2000012345).",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0120",
+        "text": "Instructions are stored and maintained in the Windchill Vault System. These documents are managed locally by the respective sites.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0121",
+        "text": "Types of Instructions",
+        "location": "Body",
+        "style": "Heading4"
+      },
+      {
+        "id": "P0122",
+        "text": "Process Instructions: Describes the steps of activity or set of activities that uses resources to transform inputs into outputs of a process. (General to all relevant)",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0123",
+        "text": "Manufacturing Process: It is a factory document that defines how to build, test, measure, etc. our products, or rather a \"how to\" step by step document. (Mainly operator involvement)",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0124",
+        "text": "Process Flow: Describes the steps of activity or set of activities in flowchart format.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0125",
+        "text": "Process Setup: Define the step by step manufacturing process that defines how a piece of equipment or a process stage is setup to build or test the product that is flows through this stage (Mainly technician and Engineer involvement).",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0126",
+        "text": "Work Instructions: Describes how to perform a task in greater details on activities which are not directly related to product. “How I do my job?”",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0127",
+        "text": "Maintenance Instructions: Describes how to perform/ repair on the machines or testers. What and how to service or perform maintenance of the machines or testers.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0128",
+        "text": "Service Manual: Set of instructions provided by the tester or machines manufacturer and document on the operating of the machines.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0129",
+        "text": "Training Manual: Set of training material or guides consolidated or extracted from various Procedures to help in develop skills of individual.",
+        "location": "Body",
+        "style": "para1a"
+      },
+      {
+        "id": "P0130",
+        "text": "LEVEL 5 – EVIDENCE",
+        "location": "Body",
+        "style": "Heading3"
+      },
+      {
+        "id": "P0131",
+        "text": "Records, checklists and Forms are a way of documenting the policies, procedures and work instructions that have been followed. Records are used to provide traceability of actions taken on a specific product or batch of products. Records are maintained as specified in individual documents in accordance with Seagate Information Asset Management (IAM) System Guidelines at",
+        "location": "Body",
+        "style": "Para1a0"
+      },
+      {
+        "id": "P0132",
+        "text": "https://seagatetechnology.sharepoint.com/sites/GMSites/legal/SitePages/information-governance-records-retention.aspx",
+        "location": "Body",
+        "style": "Para1a0"
+      },
+      {
+        "id": "P0133",
+        "text": "Quality System Records shall have the following:",
+        "location": "Body",
+        "style": "Heading2"
+      },
+      {
+        "id": "P0134",
+        "text": "Title (Name)",
+        "location": "Body",
+        "style": "list1"
+      },
+      {
+        "id": "P0135",
+        "text": "Unique Number (as appropriate)",
+        "location": "Body",
+        "style": "list1"
+      },
+      {
+        "id": "P0136",
+        "text": "Date (recommended)",
+        "location": "Body",
+        "style": "list1"
+      },
+      {
+        "id": "P0137",
+        "text": "Revision (except for audit reports)",
+        "location": "Body",
+        "style": "list1"
+      },
+      {
+        "id": "P0138",
+        "text": "NOTE: When a Quality System form is completed, the form becomes a Quality System record and must be controlled as such.",
+        "location": "Body",
+        "style": "note"
+      },
+      {
+        "id": "P0139",
+        "text": "DOCUMENTATION",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0140",
+        "text": "Policies",
+        "location": "Body",
+        "style": "list1"
+      },
+      {
+        "id": "P0141",
+        "text": "Quality System Manual",
+        "location": "Body",
+        "style": "list1"
+      },
+      {
+        "id": "P0142",
+        "text": "Quality System Procedures",
+        "location": "Body",
+        "style": "list1"
+      },
+      {
+        "id": "P0143",
+        "text": "Quality System Work Instructions",
+        "location": "Body",
+        "style": "list1"
+      },
+      {
+        "id": "P0144",
+        "text": "Quality System Records",
+        "location": "Body",
+        "style": "list1"
+      },
+      {
+        "id": "P0145",
+        "text": "RECORDS",
+        "location": "Body",
+        "style": "Heading1"
+      },
+      {
+        "id": "P0146",
+        "text": "Current documentation as created by this procedure is maintained and defined within this document or in accordance with each individual document as required by Seagate Information Asset Management (IAM) System Guidelines at",
+        "location": "Body",
+        "style": "Para1a0"
+      },
+      {
+        "id": "P0147",
+        "text": "https://seagatetechnology.sharepoint.com/sites/GMSites/legal/SitePages/information-governance-records-retention.aspx",
+        "location": "Body",
+        "style": "Para1a0"
+      }
+    ],
+    "warnings": [
+      "Anchors identify extracted paragraphs, not Word page numbers. Automatic numbering, layout and images are not compared.",
+      "Only extracted text is checked. A retrieval miss does not establish that there is no impact.",
+      "The package contains 2 media files. OCR and visual comparison have not been performed.",
+      "Headers, footers, footnotes and endnotes are excluded from the body comparison."
+    ],
+    "stats": {
+      "media": 2,
+      "tables": 3
+    },
+    "text_length": 12318
+  }
+}

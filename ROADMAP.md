@@ -183,11 +183,11 @@ Also record runtime and token usage on large documents.
 
 | Phase | Status | Branch / tag | Notes |
 |---|---|---|---|
-| 0 Extensibility review | Design written; validation blocked | `feature/phase0-extensibility-review` | 2026-11-12: wrote `docs/PHASE0_REVIEW.md` and current `docs/ARCHITECTURE.md` first. Final unmodified full suite: 201 passing tests, five class setup errors, zero assertion failures; 57 of 258 discovered tests could not run. Exact QPR00029 N and RQIDC001 AY originals are missing; available M/AV files and saved versions were not substituted. Local build fails on missing QPR00029 N. All 13 bridge tests pass separately. Stopped per user's test-failure gate. |
-| 1 Core refactor | Not started; blocked by Phase 0 tests | | No production code changes. |
-| 2 Multi-format extraction | Not started; blocked by Phase 0 tests | | No format/extraction changes. |
-| 3 Persistent local store | Not started; blocked by Phase 0 tests | | Existing library/cache behavior unchanged. |
-| 4 Evaluation harness | Not started; blocked by Phase 0 tests | | No baseline report or metrics generated. |
+| 0 Extensibility review | Complete; test gate unblocked | `feature/phase0-extensibility-review` | Design written first. Initial full suite blocked by missing N/AY originals. User-authorized historical block snapshots now preserve every existing assertion; all 261 tests pass. See fixture resolution below. |
+| 1 Core refactor | Not started | | Phase 0 test gate now passes. |
+| 2 Multi-format extraction | Not started | | |
+| 3 Persistent local store | Not started | | |
+| 4 Evaluation harness | Not started | | No baseline report or metrics generated. |
 | 5 Large-document RAG | Not started | | |
 | 6 Output relevance | Not started | | |
 
@@ -200,3 +200,20 @@ are committed as a blocked review checkpoint, not a claim that the phase gate
 passed. Restore the authorized exact originals required by `demo/scenario.json`
 and rerun the full suite before starting Phase 1. No test expectations, scenario
 versions or RAG/retrieval logic were changed.
+
+### 2026-11-12 fixture identity resolution
+
+The user initially described QPR00029 M / RQIDC001 AV as relabeled N/AY.
+Comparison with retained `demo/web/report.json` evidence disproved text identity:
+QPR00029 N/M has 147/144 blocks and three differing groups; RQIDC001 AY/AV
+has 665/659 blocks and 47 differing groups. AY's tested 365-day extension clause
+is absent from AV. No label-only substitution was made.
+
+The user then authorized freezing retained N/AY blocks in `tests/fixtures` and
+using them in legacy tests when original DOCX files are missing. The fallback is
+test-only and checksum-validated; all original assertions and scenario labels
+remain intact. Three separate tests cover current M/AV and fallback isolation,
+without imposing the 365-day clause on AV. Full suite: **261 tests passed**.
+Production acquisition never substitutes historical snapshots for current files.
+Continue Phases 1-4 using this explicit historical test/evaluation baseline;
+stop before Phase 5.

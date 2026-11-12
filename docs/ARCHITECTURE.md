@@ -177,6 +177,20 @@ inventory and is not present at that revision in the saved library. The local
 build fails on the same missing QPR00029 N input. All 13 historical bridge tests
 passed separately without a diagnostic socket timeout override.
 
-Phase 0 therefore has a written design but a blocked validation gate. Phases 1-4
-and their evaluation baseline remain unstarted; the existing acquisition,
-extraction, persistence and retrieval implementation described above is unchanged.
+### Historical fixture resolution (2026-11-12)
+
+The retained report contains the old N/AY extracted blocks. They do not match
+current M/AV: QPR00029 has three differing groups (147 versus 144 blocks);
+RQIDC001 has 47 (665 versus 659), including substantive procedural wording.
+The tested 365-day clause exists in retained AY but not current AV.
+
+The user authorized freezing N/AY extracted documents as checksummed JSON
+under `tests/fixtures`. `demo/fixture_case.py` is test-only: legacy test builds
+use a snapshot only if the exact original is absent; existing assertions and
+the historical scenario are unchanged. Production `documents.extract`, WRS
+acquisition and local startup never substitute these snapshots. Separate new
+tests cover the actual current M/AV files without asserting AY's 365-day clause.
+
+The resulting full suite passes **261 tests**. Phase 0's test gate is unblocked;
+Phases 1-4 and the baseline may proceed. No retrieval code changed in resolving
+this fixture issue.

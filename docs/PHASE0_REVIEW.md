@@ -169,3 +169,29 @@ deliverables are written but its validation gate is blocked. Phases 1-4 have not
 started. No baseline metrics have been produced and no RAG/retrieval code has
 changed. Continuation requires authorized exact QPR00029 N and RQIDC001 AY
 originals in the scenario input folder, followed by a passing full suite.
+
+### Authorized resolution: separate historical and current baselines
+
+The user subsequently requested a comparison and authorized a test-only frozen
+text baseline rather than relabeling nonidentical content. The retained report
+does contain N/AY evidence. Comparison with actual M/AV yielded:
+
+| Historical -> current | Old/new blocks | Differing groups | Text equality |
+|---|---|---|---|
+| QPR00029 N -> M | 147 / 144 | 3 | No |
+| RQIDC001 AY -> AV | 665 / 659 | 47 | No; AV lacks the tested 365-day clause |
+
+Historical text SHA-256 values (newline-joined block texts) are
+`dbd52fd76f0fbb6a9cc5498014387e11b80afea08578a2a0bb049c62df87e295`
+(QPR00029 N) and
+`2b7d8d73feb73c24ce5527c6ade9b41b4487783adc1d5fa74c817a7719673c59`
+(RQIDC001 AY). The snapshots preserve original document hashes as historical
+metadata, not as claims that original DOCX bytes are present.
+
+`tests/fixtures` now holds those extracted documents with provenance and text
+checksums. `demo/fixture_case.py` supplies them only to legacy tests and only for
+the two exact missing originals. No pre-existing assertion, scenario version or
+production extraction behavior is changed. New tests cover M/AV independently.
+The full suite passes 261 tests, unblocking continuation. Evaluation of the
+original five smoke cases must retain this historical evidence identity rather
+than labeling them as current M/AV business evidence.

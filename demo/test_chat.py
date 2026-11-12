@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from analysis import build
+from fixture_case import build
 from app import LocalHandler
 from chat import ChatService, EvidenceIndex, SessionStore, bind_comparison_sources, validate_answer
 from http.server import ThreadingHTTPServer

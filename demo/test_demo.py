@@ -9,8 +9,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from analysis import build, categorize, compare, query_for, rank_evidence, word_diff
+from analysis import categorize, compare, query_for, rank_evidence, word_diff
 from documents import display_fields, extract, extract_docx
+from fixture_case import build, historical_extract
 
 DEMO = Path(__file__).resolve().parent
 ROOT = DEMO.parent
@@ -57,6 +58,33 @@ class ExtractionTests(unittest.TestCase):
             path = Path(directory) / "sample.txt"
             path.write_text("test", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "Unsupported"):
+                extract(path, "child")
+
+
+class CurrentEnvironmentTests(unittest.TestCase):
+    def test_current_m_av_files_extract_their_own_content(self) -> None:
+        for identity in ("QPR00029_M", "RQIDC001_AV"):
+            with self.subTest(identity=identity):
+                document = extract(ROOT / "child_document" / (identity + ".docx"), "child")
+                self.assertEqual(document["id"], identity)
+                self.assertEqual(document["filename"], identity + ".docx")
+                self.assertGreater(document["text_length"], 1000)
+                self.assertEqual(len(document["blocks"]), len({b["id"] for b in document["blocks"]}))
+                self.assertTrue(all(b["text"] and b["location"] for b in document["blocks"]))
+
+    def test_av_deviation_request_is_grounded_in_current_file(self) -> None:
+        document = extract(ROOT / "child_document" / "RQIDC001_AV.docx", "child")
+        self.assertTrue(any("The initiator shall create a DA Request" in b["text"] for b in document["blocks"]))
+
+    def test_historical_fallback_is_exact_and_test_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "child_document" / "RQIDC001_AY.docx"
+            document = historical_extract(path, "child", root)
+            self.assertEqual(document["id"], "RQIDC001_AY")
+            with self.assertRaises(FileNotFoundError):
+                historical_extract(path.with_name("UNAVAILABLE_A.docx"), "child", root)
+            with self.assertRaises(FileNotFoundError):
                 extract(path, "child")
 
 

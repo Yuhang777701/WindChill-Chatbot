@@ -11,20 +11,23 @@ Phase 0's code-based [extensibility review](../docs/PHASE0_REVIEW.md) and
 unified acquisition, pluggable extraction, verified turn evidence, SQLite storage
 interfaces and evaluation, without changing production code or retrieval.
 
-**Execution stopped at the Phase 0 test gate.** The final unmodified full-suite
-run executed 201 passing tests in 62.265 seconds, with five class setup errors
-and no assertion failures. Those setup errors blocked 57 of 258 discovered tests.
-The exact scenario inputs `QPR00029_N.docx` and `RQIDC001_AY.docx` are absent from
-`child_document`; the supplied QPR00029 M / RQIDC001 AV files and saved library
-versions are not substitutes. The documented local build also fails on the
-missing QPR00029 N input. All 13 bridge tests passed separately with normal
-socket settings; an earlier diagnostic five-second timeout was not retained.
+The initial test gate failed because the original QPR00029 N / RQIDC001 AY files
+are absent. Comparing retained extracted text established that the current M/AV
+files are **not identical**: QPR00029 has 147 versus 144 blocks (three differing
+groups); RQIDC001 has 665 versus 659 (47 groups). In particular, AY's tested
+365-day extension clause is not in AV. They were not silently relabeled.
 
-Restore both authorized exact originals named in [scenario.json](./scenario.json)
-and rerun the full suite before continuing. Phases 1-4 are not implemented,
-the Phase 4 harness/baseline has not run, and Phase 5 RAG/retrieval is untouched.
-Historical acceptance results below describe earlier environments, not a pass
-of this workspace's current full-suite gate.
+At the user's request, historical N/AY blocks are now frozen under
+[`tests/fixtures`](../tests/fixtures). The test-only [fixture loader](./fixture_case.py)
+uses those checksum-validated snapshots only when the exact original is missing.
+Every pre-existing assertion and the historical scenario remain unchanged.
+Separate current-environment tests verify M/AV extraction and AV's actual DA
+Request wording, without asserting a 365-day clause. **All 261 tests passed**
+after this change. Production extraction never uses historical test fallbacks;
+the original local-file startup still needs its exact scenario files.
+
+Phases 1-4 may now proceed; Phase 5 RAG/retrieval remains out of scope.
+Historical acceptance results below are not claims of current business accuracy.
 
 The original documents stay unchanged. Local Python code extracts evidence and compares revisions. When a question is sent, selected excerpts and recent conversation context are sent to the configured model. This is **not an offline model**.
 
