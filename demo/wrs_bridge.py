@@ -144,9 +144,9 @@ class BrowserBridge:
 
 def bridge_script(base: str, port: int) -> str:
     import json
-    from wrs import FETCH
+    from wrs import FETCH, MAX_FILE_BYTES
 
     script = Path(__file__).with_name("wrs_bridge.js").read_text(encoding="utf-8")
     return script.replace("__WRS_BASE__", json.dumps(base)).replace(
         "__LOCAL_BASE__", json.dumps(f"http://127.0.0.1:{port}")
-    ).replace("__WRS_FETCH__", FETCH)
+    ).replace("__WRS_FETCH__", FETCH).replace("__WRS_LIMIT__", str(MAX_FILE_BYTES))

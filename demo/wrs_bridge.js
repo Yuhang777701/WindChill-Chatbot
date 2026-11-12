@@ -58,7 +58,7 @@
           !url.pathname.startsWith("/Windchill/") || (!job.binary && !documents && !structure)) {
         throw new Error("The job requested an unsupported read-only source path.");
       }
-      return fetchWrs({url:url.href, binary:job.binary === true, limit:20 * 1024 * 1024});
+      return fetchWrs({url:url.href, binary:job.binary === true, limit:__WRS_LIMIT__});
     }
     throw new Error("Unsupported browser operation.");
   }

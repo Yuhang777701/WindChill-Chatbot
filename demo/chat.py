@@ -424,6 +424,7 @@ class EvidenceIndex:
                 "id": key, "document_id": doc["id"], "filename": doc["filename"],
                 "role": doc["role"], "anchor": block["id"], "location": block["location"],
                 "text": block["text"], "sha256": doc["sha256"],
+                "location_metadata": block.get("location_metadata", {}),
             }
             if "provenance" in doc:
                 sources[key]["provenance"] = doc["provenance"]

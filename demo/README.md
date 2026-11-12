@@ -26,8 +26,8 @@ Request wording, without asserting a 365-day clause. **All 261 tests passed**
 after this change. Production extraction never uses historical test fallbacks;
 the original local-file startup still needs its exact scenario files.
 
-Phase 1 is complete: the full suite passes **269 tests**. Phases 2-4 continue
-below this checkpoint; Phase 5 RAG/retrieval remains out of scope.
+Phases 1-2 are implemented: the full suite passes **280 tests**. Phases 3-4
+continue below this checkpoint; Phase 5 RAG/retrieval remains out of scope.
 Historical acceptance results below are not claims of current business accuracy.
 
 ### Unified content acquisition and continuity
@@ -50,6 +50,31 @@ Optional positive-integer process environment settings, loaded at startup:
 `WC_MAX_PACKAGE_ENTRIES` (5,000), `WC_MAX_UNPACKED_BYTES` (64 MiB),
 and `WC_MAX_COMPARISON_CHANGES` (40). Read-only metadata task budgets are
 independent. Malformed configuration fails explicitly. Restart after changes.
+
+### Word, Excel and PDF evidence
+
+Actual content bytes select the extractor, not an assumed Word extension.
+DOC/DOCX retain their existing paragraph text/anchors. XLSX produces sheet/row
+blocks with column names, including merged-header context for FMEA-style tables.
+Sparse and hidden rows remain inspectable; formulas/external links never execute
+and missing cached formula results are labeled. PDF evidence cites actual
+page/paragraph locations. Image-only or blank PDFs report that no readable text
+layer exists and OCR is out of scope; encrypted PDFs fail explicitly.
+
+Revision comparison and impact preparation accept all registered formats,
+including Word/PDF parents with Excel children. Excel changes are deterministic
+per sheet/physical row, not inferred by the model. Library previews and original
+downloads support all four formats and retain their real source locations.
+
+Additional startup settings: `WC_MAX_XLSX_BYTES` / `WC_MAX_PDF_BYTES` (20 MiB),
+`WC_XLSX_HEADER_ROWS` (1; merged headers are also recognized),
+`WC_MAX_SHEET_ROWS` (100,000), `WC_MAX_SHEET_COLUMNS` (1,024),
+`WC_MAX_PDF_PAGES` (2,000). Verify complex header detection against the original.
+
+Real Word and PDF inputs were extracted in tests, and synthetic cross-format
+cases pass. No real Excel sample or authorized local copy of D2000050524 A.5,
+D2000050811 A.4 or D0000463883 B.9 is available in this workspace. Their live
+extraction, generated summaries and business acceptance are **not verified**.
 
 The original documents stay unchanged. Local Python code extracts evidence and compares revisions. When a question is sent, selected excerpts and recent conversation context are sent to the configured model. This is **not an offline model**.
 
@@ -118,7 +143,7 @@ against the configured environment; successful synthetic tests do not establish 
 Metadata and XML redirects are rejected. Primary-file downloads may follow at
 most five redirects, only after validating the exact same HTTPS Windchill origin
 and `/Windchill/` path at every hop. Tokens are never forwarded to another host.
-The existing 20 MiB Word-file, exact-size/hash, version, pagination, task-budget
+The default per-format 20 MiB file, exact-size/hash, version, pagination, task-budget
 and retained-source checks still apply. This remains a trusted single-user
 local development service, not a production multi-user authentication boundary.
 
@@ -261,7 +286,7 @@ Examples:
 - "比较 ST1126-2 的 AC 和 AD。" (resolve actual iterations here)
 - "下载并解释 CC0302。" (Word acquisition on demand)
 
-All visible document numbers may be queried and their Word primary content downloaded if it exists and is authorized. The **nine uploaded sample files are not a download allowlist or capacity limit**. A relationship or metadata record may exist without primary content: downloading that record fails explicitly while relations remain queryable. DOC/DOCX-only support and existing per-request file/analysis limits remain.
+All visible document numbers may be queried and their DOC, DOCX, XLSX or PDF primary content downloaded if it exists and is authorized. The **nine uploaded sample files are not a download allowlist or capacity limit**. A relationship or metadata record may exist without primary content: downloading that record fails explicitly while relations remain queryable. Unsupported actual formats, configured size/scope limits and no-text PDFs report their real reason.
 
 Files and conversations persist in Git-ignored `demo/state/wrs-chat`. The library filters by source server, cache reuse validates source origin, and conversation identities include the server. Switching environments does not reuse old-server conversations, IDs or files; previous data is not deleted. Existing historical citations remain pinned to their snapshots. Explicit refreshes re-read live data.
 
@@ -318,8 +343,8 @@ Use the delete button beside a recent conversation to permanently delete that co
 ### Shared Document Library
 
 The **Document Library** replaces the WRS Sources snapshot page. All WRS conversations
-share downloaded Word files: search by name, number or version; preview extracted text;
-download the original DOC/DOCX; or draft a question using **Ask**. Select two saved versions
+share downloaded Word, Excel and PDF files: search by name, number or version; preview extracted text;
+download the original file; or draft a question using **Ask**. Select two saved versions
 of the same document to draft a comparison. The question is editable before sending.
 Preview uses a reading layout with paragraphs, recognized headings and reconstructed tables;
 search highlights matching text and keeps matching tables intact. Technical paragraph anchors

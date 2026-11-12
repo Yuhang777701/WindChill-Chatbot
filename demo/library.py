@@ -11,7 +11,7 @@ import threading
 from xml.etree import ElementTree as ET
 import zipfile
 
-from documents import extract
+from documents import EXTRACTORS, detect_format, extract
 from llm import ChatError
 from wrs import MAX_FILE_BYTES, latest_major_versions
 
@@ -56,16 +56,21 @@ class DocumentLibrary:
     def add(self, path: Path, provenance: dict, document: dict) -> dict:
         body = path.read_bytes()
         digest = hashlib.sha256(body).hexdigest()
+        try:
+            if detect_format(body, path.name) != path.suffix.lower():
+                raise ValueError("Saved filename does not match the actual content format.")
+        except ValueError as error:
+            raise ChatError(f"Source format validation failed: {error}", 422) from error
         if (
             provenance.get("origin") != self.origin or digest != provenance.get("sha256")
             or len(body) != provenance.get("bytes") or not 0 < len(body) <= MAX_FILE_BYTES
             or document.get("ID") != provenance.get("object_id")
             or document.get("Number") != provenance.get("number")
             or document.get("Version") != provenance.get("version")
-            or path.suffix.lower() not in {".doc", ".docx"}
+            or path.suffix.lower() not in EXTRACTORS
         ):
             raise ChatError("A downloaded source failed document-library identity or checksum validation.", 422)
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(?:docx|doc)", path.name):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(?:docx|doc|xlsx|pdf)", path.name):
             raise ChatError("The downloaded source has an invalid library filename.", 422)
         identity = hashlib.sha256(f"{self.origin}\n{document['ID']}\n{digest}".encode()).hexdigest()
         target = self.directory / "files" / (digest + path.suffix.lower())
@@ -122,7 +127,7 @@ class DocumentLibrary:
             if (
                 not isinstance(provenance, dict) or not isinstance(document, dict)
                 or not re.fullmatch(r"[a-f0-9]{64}", provenance.get("sha256", ""))
-                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(?:docx|doc)", row["filename"])
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(?:docx|doc|xlsx|pdf)", row["filename"])
             ):
                 raise ValueError("Invalid library record")
         except (ValueError, TypeError) as error:
@@ -158,8 +163,12 @@ class DocumentLibrary:
         try:
             doc = extract(path, "library")
         except (ValueError, ET.ParseError, struct.error, zipfile.BadZipFile) as error:
-            raise ChatError("The saved Word file could not be previewed as extracted text.", 422) from error
+            raise ChatError(f"The saved content could not be previewed: {error}", 422) from error
         doc.update(id=identity, filename=record["filename"], provenance=record["provenance"])
+        for block in doc["blocks"]:
+            block["location_metadata"].update(
+                document_number=record["provenance"]["number"], version=record["provenance"]["version"],
+            )
         return doc
 
     def select(self, number: str, version: str = "") -> dict | None:

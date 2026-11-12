@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import io
 import json
 import re
 import shutil
@@ -19,6 +18,7 @@ from xml.etree import ElementTree as ET
 from analysis import build, verified_parent_sample
 from content import ContentAcquisition
 from content_config import POLICY
+from documents import detect_format
 from llm import ChatError
 
 MAX_FILE_BYTES = max(POLICY.format_bytes.values())
@@ -73,7 +73,7 @@ FETCH = r"""async ({url, binary, limit}) => {
     length += value.length;
     if (length > limit) {
       await reader.cancel();
-      return {error: "File exceeds the 20 MiB demo limit."};
+      return {error: `File exceeds the configured ${limit} byte limit.`};
     }
     chunks.push(value);
   }
@@ -381,9 +381,8 @@ class WrsClient:
     def download(self, document: dict, directory: Path) -> tuple[str, dict]:
         metadata = self.json(self.document_url(document) + "/PrimaryContent")
         filename = metadata.get("FileName")
-        suffix = Path(filename).suffix.lower() if isinstance(filename, str) else ""
-        if suffix not in {".doc", ".docx"}:
-            raise ChatError("This demo supports Word DOCX/DOC primary files only.", 422)
+        if not isinstance(filename, str) or not filename:
+            raise ChatError("Primary content has no filename.", 422)
         content = metadata.get("Content")
         url = content.get("URL") if isinstance(content, dict) else None
         parsed = urlsplit(url) if isinstance(url, str) else None
@@ -395,7 +394,7 @@ class WrsClient:
             raise ChatError("No primary download URL exists on the configured HTTPS Windchill origin.", 502)
         expected = metadata.get("FileSize")
         if isinstance(expected, bool) or not isinstance(expected, (int, float)) or not 0 < expected <= MAX_FILE_BYTES:
-            raise ChatError("Primary file size is unavailable or exceeds the 20 MiB demo limit.", 422)
+            raise ChatError(f"Primary file size is unavailable or exceeds the {MAX_FILE_BYTES // (1024 * 1024)} MiB configured limit.", 422)
         result = self.request(url, True)
         if result.get("error"):
             raise ChatError(f"{document['Number']} {document['Version']}: {result['error']}", 502)
@@ -404,12 +403,11 @@ class WrsClient:
     def store_file(self, document: dict, metadata: dict, result: dict, directory: Path) -> tuple[str, dict]:
         self.document_url(document)
         filename = metadata.get("FileName")
-        suffix = Path(filename).suffix.lower() if isinstance(filename, str) else ""
-        if suffix not in {".doc", ".docx"}:
-            raise ChatError("This demo supports Word DOCX/DOC primary files only.", 422)
+        if not isinstance(filename, str) or not filename:
+            raise ChatError("Primary content has no filename.", 422)
         expected = metadata.get("FileSize")
         if isinstance(expected, bool) or not isinstance(expected, (int, float)) or not 0 < expected <= MAX_FILE_BYTES:
-            raise ChatError("Primary file size is unavailable or exceeds the 20 MiB demo limit.", 422)
+            raise ChatError(f"Primary file size is unavailable or exceeds the {MAX_FILE_BYTES // (1024 * 1024)} MiB configured limit.", 422)
         encoded = result.get("encoded")
         if not isinstance(encoded, str) or len(encoded) > (MAX_FILE_BYTES * 4 // 3 + 8):
             raise ChatError("The file response was missing or oversized.", 502)
@@ -419,20 +417,11 @@ class WrsClient:
             raise ChatError("The file response was not valid binary content.", 502) from None
         if len(body) != expected:
             raise ChatError("Downloaded bytes did not match the declared primary file size.", 502)
-        if suffix == ".docx":
-            try:
-                with zipfile.ZipFile(io.BytesIO(body)) as archive:
-                    entries = archive.infolist()
-                    if len(entries) > 5000 or sum(item.file_size for item in entries) > 64 * 1024 * 1024:
-                        raise ChatError("Unpacked Word content exceeds the 64 MiB demo limit.", 422)
-                    if any(item.flag_bits & 1 for item in entries):
-                        raise ChatError("Encrypted Word packages are not supported.", 422)
-                    if not {"[Content_Types].xml", "word/document.xml"}.issubset(archive.namelist()) or archive.testzip():
-                        raise ChatError("The downloaded file is not a valid Word DOCX package.", 502)
-            except (zipfile.BadZipFile, NotImplementedError):
-                raise ChatError("The download was not a Word DOCX file; no error page was saved as a document.", 502) from None
-        elif not body.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
-            raise ChatError("The download was not a supported binary Word file.", 502)
+        try:
+            suffix = detect_format(body, filename, strict_package=True)
+        except ValueError as error:
+            prefix = "The download was not a Word DOCX or other registered document. " if Path(filename).suffix.lower() == ".docx" else ""
+            raise ChatError(prefix + str(error), 422) from error
         name = f"{checked_component(document['Number'], 'Returned number')}_{checked_component(document['Version'], 'Returned version')}{suffix}"
         with (directory / name).open("xb") as output:
             output.write(body)
@@ -443,7 +432,7 @@ class WrsClient:
             "revision": document.get("Revision", ""), "version": document["Version"],
             "state": document.get("State", {}), "content_id": metadata.get("ID", ""),
             "original_filename": filename, "fetched_at": timestamp(),
-            "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest(),
+            "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest(), "format": suffix,
         }
         return name, provenance
 
@@ -488,7 +477,7 @@ def prepare_documents(
         raise
     except (ValueError, KeyError, ET.ParseError, struct.error, zipfile.BadZipFile):
         shutil.rmtree(root)
-        raise ChatError("Downloaded Word content could not be extracted; retained sources were not replaced.", 422) from None
+        raise ChatError("Downloaded content could not be extracted; retained sources were not replaced.", 422) from None
 
 
 def prepare_case(
@@ -508,6 +497,7 @@ def prepare_case(
             {"number": request["number"], "version": request["new_version"]},
             *request["children"],
         ]
+        ContentAcquisition.check_count(len(selections))
         identities: set[str] = set()
         acquisition = ContentAcquisition(client)
         extracted = {}
@@ -563,4 +553,4 @@ def prepare_case(
         raise
     except (ValueError, KeyError, ET.ParseError, struct.error, zipfile.BadZipFile):
         shutil.rmtree(root)
-        raise ChatError("Downloaded Word content could not be extracted. The current workspace was not replaced.", 422) from None
+        raise ChatError("Downloaded content could not be extracted. The current workspace was not replaced.", 422) from None

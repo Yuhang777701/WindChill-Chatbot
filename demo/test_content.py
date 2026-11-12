@@ -23,7 +23,7 @@ class ContentTests(unittest.TestCase):
             document = extract(path, "child")
             self.assertEqual(document["blocks"][0]["id"], "P0001")
             self.assertEqual(document["blocks"][0]["text"], "A verifiable temporary process requirement.")
-            self.assertEqual(set(EXTRACTORS), {".doc", ".docx"})
+            self.assertTrue({".doc", ".docx"}.issubset(EXTRACTORS))
 
     def test_configured_document_limit_is_shared_by_acquisition(self):
         with patch("content.POLICY", ContentPolicy(max_documents=2)):

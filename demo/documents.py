@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import re
 import struct
 import zipfile
@@ -11,6 +12,7 @@ from typing import Protocol
 from xml.etree import ElementTree as ET
 
 from content_config import POLICY
+from formats import PdfExtractor, XlsxExtractor
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -182,12 +184,18 @@ def extract_doc(path: Path) -> tuple[list[dict[str, str]], list[str], dict[str, 
 
 class Extractor(Protocol):
     version: str
+    signature: bytes
+    package_member: str
+    media_type: str
 
     def extract(self, path: Path) -> tuple[list[dict], list[str], dict[str, int]]: ...
 
 
 class DocxExtractor:
     version = "docx-1"
+    signature = b"PK"
+    package_member = "word/document.xml"
+    media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
     def extract(self, path: Path) -> tuple[list[dict], list[str], dict[str, int]]:
         return extract_docx(path)
@@ -195,29 +203,69 @@ class DocxExtractor:
 
 class DocExtractor:
     version = "doc-1"
+    signature = bytes.fromhex("d0cf11e0a1b11ae1")
+    package_member = ""
+    media_type = "application/msword"
 
     def extract(self, path: Path) -> tuple[list[dict], list[str], dict[str, int]]:
         return extract_doc(path)
 
 
-EXTRACTORS: dict[str, Extractor] = {".docx": DocxExtractor(), ".doc": DocExtractor()}
+EXTRACTORS: dict[str, Extractor] = {
+    ".docx": DocxExtractor(), ".doc": DocExtractor(), ".xlsx": XlsxExtractor(), ".pdf": PdfExtractor(),
+}
+
+
+def detect_format(source: bytes, filename: str, *, strict_package: bool = False) -> str:
+    names: set[str] = set()
+    if source.startswith(b"PK"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(source)) as archive:
+                entries = archive.infolist()
+                if len(entries) > POLICY.max_package_entries or sum(item.file_size for item in entries) > POLICY.max_unpacked_bytes:
+                    raise ValueError("Unpacked document exceeds configured package limits.")
+                if any(item.flag_bits & 1 for item in entries):
+                    raise ValueError("Encrypted document packages are not supported.")
+                names = set(archive.namelist())
+                if strict_package and ("[Content_Types].xml" not in names or archive.testzip()):
+                    raise ValueError("The package is not valid DOCX/XLSX content.")
+        except (zipfile.BadZipFile, NotImplementedError) as error:
+            raise ValueError("The document package is invalid or uses unsupported compression.") from error
+    if source.startswith(DocExtractor.signature) and Path(filename).suffix.lower() == ".xls":
+        raise ValueError("Unsupported legacy XLS content; supply an XLSX workbook.")
+    matches = [
+        extension for extension, extractor in EXTRACTORS.items()
+        if source.startswith(extractor.signature)
+        and (not extractor.package_member or extractor.package_member in names)
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Unsupported or invalid document format: {filename}")
+    extension = matches[0]
+    limit = POLICY.format_bytes[extension]
+    if len(source) > limit:
+        raise ValueError(f"{extension} content exceeds the configured {limit}-byte limit.")
+    return extension
 
 
 def extract(path: Path, role: str) -> dict:
     source = path.read_bytes()
-    extension = path.suffix.lower()
+    extension = detect_format(source, path.name)
     extractor = EXTRACTORS.get(extension)
     if extractor is None:
         raise ValueError(f"Unsupported document format {extension or '(none)'}: {path.name}")
-    limit = POLICY.format_bytes[extension]
-    if len(source) > limit:
-        raise ValueError(f"{path.name}: {extension} content exceeds the configured {limit}-byte limit.")
     blocks, warnings, stats = extractor.extract(path)
     if not blocks:
         raise ValueError(f"No text extracted from {path.name}")
+    number, _, version = path.stem.rpartition("_")
+    for block in blocks:
+        block["location_metadata"] = {
+            **block.get("location_metadata", {}), "document_number": number or path.stem,
+            "version": version, "block_id": block["id"], "location": block["location"],
+        }
     return {
         "id": path.stem, "filename": path.name, "role": role,
         "sha256": hashlib.sha256(source).hexdigest(),
         "bytes": len(source), "blocks": blocks, "warnings": warnings,
         "stats": stats, "text_length": sum(len(block["text"]) for block in blocks),
+        "format": extension, "extractor_version": extractor.version,
     }

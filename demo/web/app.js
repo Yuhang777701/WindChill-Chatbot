@@ -134,14 +134,14 @@
         const source = sourceById.get(id);
         if (!source) return "";
         if (!numbers.has(id)) numbers.set(id, numbers.size + 1);
-        return `<button class="citation" data-source="${esc(source.document_id)}" data-snapshot="${esc(turn.snapshot_id || "")}" data-anchor="${esc(source.anchor)}" title="${esc(source.filename)} · ${esc(source.anchor)}" aria-label="Source ${numbers.get(id)}: ${esc(source.filename)}, paragraph ${esc(source.anchor)}">${numbers.get(id)}</button>`;
+        return `<button class="citation" data-source="${esc(source.document_id)}" data-snapshot="${esc(turn.snapshot_id || "")}" data-anchor="${esc(source.anchor)}" title="${esc(source.filename)} · ${esc(source.location)}" aria-label="Source ${numbers.get(id)}: ${esc(source.filename)}, ${esc(source.location)}">${numbers.get(id)}</button>`;
       }).join("")}</span>`;
     }
     function sourceList() {
       if (!numbers.size) return "";
       return `<details class="sources-list"><summary>${numbers.size} cited paragraphs · inspect source evidence</summary><div class="source-list-items">${[...numbers].map(([id, number]) => {
         const source = sourceById.get(id);
-        return `<button class="source-list-item" data-source="${esc(source.document_id)}" data-snapshot="${esc(turn.snapshot_id || "")}" data-anchor="${esc(source.anchor)}"><b class="citation">${number}</b><span>${esc(source.filename)}<small>${esc(source.anchor)} · extracted paragraph, not a page number</small></span></button>`;
+        return `<button class="source-list-item" data-source="${esc(source.document_id)}" data-snapshot="${esc(turn.snapshot_id || "")}" data-anchor="${esc(source.anchor)}"><b class="citation">${number}</b><span>${esc(source.filename)}<small>${esc(source.anchor)} · ${esc(source.location)}</small></span></button>`;
       }).join("")}</div></details>`;
     }
     return {citations, sourceList};
@@ -364,7 +364,7 @@
   function renderLibrary() {
     const query = $("#library-search")?.value || "";
     $("#documents-view").innerHTML = viewHeading("YOUR SHARED FILES", "Document Library", "Files downloaded from Windchill, available across conversations. Saved versions are not automatically synchronized.") +
-      `<div class="library-toolbar"><input id="library-search" type="search" placeholder="Search document name, number or version" aria-label="Search library"><button id="library-compare" class="text-button">Compare two versions</button><button class="text-button" data-refresh-library="true">Refresh list</button></div><p class="library-help">Select two versions of the same document to compare them in chat. Preview shows extracted text; Download returns the original Word file.</p><div id="library-files"></div>`;
+      `<div class="library-toolbar"><input id="library-search" type="search" placeholder="Search document name, number or version" aria-label="Search library"><button id="library-compare" class="text-button">Compare two versions</button><button class="text-button" data-refresh-library="true">Refresh list</button></div><p class="library-help">Select two versions of the same document to compare them in chat. Preview shows extracted text; Download returns the original document.</p><div id="library-files"></div>`;
     $("#library-search").value = query;
     renderLibraryFiles();
   }
@@ -375,7 +375,8 @@
       const source = file.provenance;
       const date = new Date(source.fetched_at);
       const downloaded = Number.isNaN(date.getTime()) ? source.fetched_at : date.toLocaleString("en");
-      return `<article class="library-row"><div class="library-document"><input type="checkbox" data-library-select="${esc(file.id)}" ${librarySelection.has(file.id) ? "checked" : ""} aria-label="Select ${esc(file.filename)}"><div><strong>${esc(source.number)}</strong><span>${esc(source.name || file.filename)}</span><small>${Math.round(source.bytes / 1024)} KB · Word</small></div></div><span class="library-version">${esc(source.version)}</span><span class="library-date">${esc(downloaded)}</span><div class="library-actions"><button class="text-button" data-library-preview="${esc(file.id)}">Preview</button><button class="text-button" data-library-download="${esc(file.id)}">Download</button><button class="text-button" data-library-ask="${esc(file.id)}">Ask</button><button class="text-button library-delete" data-library-delete="${esc(file.id)}" ${busy || libraryDeleting ? "disabled" : ""} aria-label="Delete ${esc(source.number)} ${esc(source.version)} from local library">Delete</button></div></article>`;
+      const format = file.filename.split(".").pop().toUpperCase();
+      return `<article class="library-row"><div class="library-document"><input type="checkbox" data-library-select="${esc(file.id)}" ${librarySelection.has(file.id) ? "checked" : ""} aria-label="Select ${esc(file.filename)}"><div><strong>${esc(source.number)}</strong><span>${esc(source.name || file.filename)}</span><small>${Math.round(source.bytes / 1024)} KB · ${esc(format)}</small></div></div><span class="library-version">${esc(source.version)}</span><span class="library-date">${esc(downloaded)}</span><div class="library-actions"><button class="text-button" data-library-preview="${esc(file.id)}">Preview</button><button class="text-button" data-library-download="${esc(file.id)}">Download</button><button class="text-button" data-library-ask="${esc(file.id)}">Ask</button><button class="text-button library-delete" data-library-delete="${esc(file.id)}" ${busy || libraryDeleting ? "disabled" : ""} aria-label="Delete ${esc(source.number)} ${esc(source.version)} from local library">Delete</button></div></article>`;
     }).join("")}</div>` : `<p class="library-empty">${libraryFiles.length ? "No files match your search." : "No files saved yet. Ask about a document in chat; files retrieved from Windchill will appear here."}</p>`;
     $("#library-compare").disabled = librarySelection.size !== 2 || busy;
   }
@@ -494,7 +495,8 @@
         if (!matches(block)) return "";
         const heading = /^heading\s*([1-6])$/i.exec(block.style || "");
         const tag = heading ? `h${Math.min(Number(heading[1]) + 1, 6)}` : /^title$/i.test(block.style || "") ? "h2" : /^subtitle$/i.test(block.style || "") ? "h3" : "p";
-        return `<${tag}>${text(block.text)}</${tag}>`;
+        const location = block.location_metadata?.sheet || block.location_metadata?.page ? `<small>${esc(block.location)}</small>` : "";
+        return `${location}<${tag}>${text(block.text)}</${tag}>`;
       }
       if (!section.blocks.some(matches)) return "";
       const columns = Math.max(...Array.from(section.rows.values(), cells => Math.max(...cells.keys())));
@@ -502,7 +504,7 @@
         `<tr>${Array.from({length: columns}, (_, index) => `<td>${(cells.get(index + 1) || []).map(block => `<p>${text(block.text)}</p>`).join("")}</td>`).join("")}</tr>`
       ).join("")}</tbody></table></div>`;
     }).join("");
-    return `<p class="preview-note">Extracted text preview. Tables are reconstructed; Word layout, merged cells, automatic numbering and images may differ. Download the original for the complete document.</p>${content || '<p>No matching text.</p>'}`;
+    return `<p class="preview-note">Extracted text preview. Sheet rows and PDF pages retain source locations. Tables are reconstructed; layout, merged cells, automatic numbering and images may differ. Download the original for the complete document.</p>${content || '<p>No matching text.</p>'}`;
   }
   document.addEventListener("click", (event) => {
     const button = event.target.closest("button"); if (!button) return;
@@ -645,7 +647,7 @@
     $("#case-number").textContent = root;
     $("#case-versions").textContent = pair;
     $("#source-context-title").textContent = `${root} · ${pair}`;
-    $("#source-context-count").textContent = "Query any document's API relations; follow a node to explore another layer. Word files are retrieved on demand.";
+    $("#source-context-count").textContent = "Query any document's API relations; follow a node to explore another layer. Word, Excel and PDF files are retrieved on demand.";
     $("#scope-count").textContent = documents.length ? `${documents.length} source files` : "Sources on demand";
     $("#source-count").textContent = status.chat_acquisition ? libraryFiles.length : documents.length;
     $("#sources-ready").textContent = documents.length ? "Sources ready" : "WRS chat";

@@ -1,8 +1,8 @@
 # Windchill chatbot architecture
 
-Last updated: 2026-11-12, Phase 1. This document describes the **current
+Last updated: 2026-11-12, Phase 2. This document describes the **current
 implementation**, not the proposed system. The migration design is in
-[PHASE0_REVIEW.md](./PHASE0_REVIEW.md). Phases 2-4 are not yet implemented.
+[PHASE0_REVIEW.md](./PHASE0_REVIEW.md). Phases 3-4 are not yet implemented.
 
 ## Entry points and modules
 
@@ -10,6 +10,7 @@ implementation**, not the proposed system. The migration design is in
 |---|---|
 | `demo/app.py` | Loopback HTTP server, local scenario build, static UI, chat/session/source/library APIs, OAuth callbacks and WRS startup. |
 | `demo/documents.py` | Local DOCX XML and binary DOC text extraction, immutable paragraph anchors, locations, warnings and hashes. |
+| `demo/formats.py` | XLSX sheet/row evidence with header context, and PDF page/paragraph text extraction. |
 | `demo/content.py`, `demo/content_config.py` | Shared per-document acquisition and explicit extraction failures; configurable content scope and limits. |
 | `demo/evidence.py` | Origin-scoped program-verified metadata, relations and content retained independently of bounded model history. |
 | `demo/analysis.py` | Local scenario loading, deterministic paragraph diff, verified-sample classification, generic change candidates and lexical review ledger. |
@@ -145,8 +146,9 @@ no impact. Citations prove source linkage, not business correctness.
 
 ## Current bounds and explicit failures
 
-- DOC/DOCX primary files only; 20 MiB maximum file size, 5,000 package entries
-  and 64 MiB uncompressed DOCX package bound.
+- DOC, DOCX, XLSX and PDF primary files, selected by actual bytes/package members
+  rather than the filename. Default 20 MiB per format, 5,000 package entries
+  and 64 MiB uncompressed package bound; all are startup configuration.
 - QA preparation: 1-12 exact versions; comparison request: at most ten children;
   generic WRS comparison: at most 40 raw differences.
 - Structure queries: direct-layer accessible scope, bounded pagination and
@@ -155,7 +157,7 @@ no impact. Citations prove source linkage, not business correctness.
   90-second retrieval budget checked between requests.
 - Model and UI context/output budgets, timeouts and one correction attempt are
   bounded; WRS permits one active answer at a time.
-- No PDF/XLSX extraction, OCR, universal section alignment, relationship sync,
+- No OCR, universal section alignment, relationship sync,
   PostgreSQL service, multi-user permission system or Windchill write operation.
 
 Version ambiguity, missing content, invalid hashes/sizes, unsupported formats,
@@ -219,3 +221,37 @@ configuration errors and unchanged Word paragraph anchors.
 Read-task limits remain independent. Multi-file summaries/download-and-explain
 requests explicitly use content QA, never the metadata-only task tool.
 No retrieval ranking, tokenization, Word chunking or diff classification changed.
+
+## Phase 2: multi-format evidence
+
+The extractor contract now includes signatures/package members, media types and
+extractor versions. Transport validation, content preparation, library storage,
+original-file downloads and previews use the registry. Misleading filename
+extensions are corrected after byte-based detection; original filename, byte
+count and SHA-256 remain in provenance. No error page is accepted as content.
+
+XLSX blocks retain sheet name/index and physical row, plus column labels
+(including merged/multi-row headers) in every row's text. Title banners are
+skipped for header selection, not removed from evidence. Sparse, hidden and
+formula cells are explicit; formulas and external links never execute. Missing
+cached formula results are labeled, not invented. Excel comparisons align by
+sheet name and physical row and emit separate row-level deterministic changes.
+This is not key-column row alignment or Phase 5 section-aware diffing.
+
+PDF blocks retain page and paragraph numbers. Image-only/blank documents fail
+with a no-readable-text-layer/OCR-out-of-scope reason; missing-text pages in
+mixed PDFs and encrypted PDFs are also explicit. Citation exports, model context,
+library previews and UI source labels preserve the format-specific location.
+
+Additional settings: `WC_MAX_XLSX_BYTES`, `WC_MAX_PDF_BYTES` (20 MiB each),
+`WC_XLSX_HEADER_ROWS` (1, with merged-header handling),
+`WC_MAX_SHEET_ROWS` (100,000), `WC_MAX_SHEET_COLUMNS` (1,024) and
+`WC_MAX_PDF_PAGES` (2,000). Complex FMEA layouts still need source-owner review.
+
+Full suite: **280 tests pass**, including Word/PDF parent -> XLSX child and XLSX
+parent -> PDF child impact evidence, row diffs, actual-format detection,
+formula/header cases, library reuse/previews, no-text PDFs and per-format limits.
+Real supplied Word extraction and a real supplied PDF pass. No real XLSX or
+copies of D2000050524 A.5, D2000050811 A.4 and D0000463883 B.9 are available
+locally; their live extraction, generated summaries and business acceptance
+remain unverified. Synthetic coverage is not claimed as that real-data gate.

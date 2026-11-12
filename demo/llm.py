@@ -169,7 +169,8 @@ If there is no relevant child evidence, report insufficient_evidence instead of
 inventing an impact. For each document cite evidence from that exact child version.
 Use exact CHG IDs provided. Never fabricate page numbers, quotations, owners,
 system behavior, timestamps, severity, certainty scores or business approval.
-Source anchors are extracted paragraph IDs, NOT Word pages.
+Use each source's location metadata: Word anchors are paragraphs, NOT Word pages;
+PDF locations identify pages/paragraphs and XLSX locations identify sheets/rows with column context.
 
 Distinguish proven textual differences from inferred effects. No matching retrieved
 paragraph does NOT establish no impact. A no_direct_conflict_found assessment

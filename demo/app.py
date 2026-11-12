@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from analysis import build
 from chat import ChatService
+from documents import EXTRACTORS
 from llm import ChatError, ModelClient, ModelConfig
 from oauth_probe import BASE, MAX_CALLBACK_BYTES, Config, ProbeError, parse_callback
 from retrieval import HybridEvidenceIndex
@@ -212,7 +213,7 @@ class LocalHandler(SimpleHTTPRequestHandler):
                         record, source = self.conversation.library.file(identity)
                         body = source.read_bytes()
                         self.send_response(200)
-                        self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if source.suffix == ".docx" else "application/msword")
+                        self.send_header("Content-Type", EXTRACTORS[source.suffix].media_type)
                         self.send_header("Content-Disposition", f'attachment; filename="{record["filename"]}"')
                         self.send_header("Content-Length", str(len(body)))
                         self.end_headers()
