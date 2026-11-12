@@ -1,0 +1,182 @@
+# Windchill chatbot architecture
+
+Last inspected: 2026-11-12, Phase 0. This document describes the **current
+implementation**, not the proposed system. The migration design is in
+[PHASE0_REVIEW.md](./PHASE0_REVIEW.md). No Phase 1-4 code has been implemented.
+
+## Entry points and modules
+
+| Module | Current responsibility |
+|---|---|
+| `demo/app.py` | Loopback HTTP server, local scenario build, static UI, chat/session/source/library APIs, OAuth callbacks and WRS startup. |
+| `demo/documents.py` | Local DOCX XML and binary DOC text extraction, immutable paragraph anchors, locations, warnings and hashes. |
+| `demo/analysis.py` | Local scenario loading, deterministic paragraph diff, verified-sample classification, generic change candidates and lexical review ledger. |
+| `demo/chat.py` | Evidence selection, query context, source/citation/coverage validation, one bounded answer correction and JSON conversation storage. |
+| `demo/retrieval.py` | Binary embedding cache, lexical/semantic reciprocal-rank fusion, query embeddings and per-change child candidates. |
+| `demo/llm.py` | Server-only model configuration, constrained routing/answer schemas, approved configured transport, embeddings and source binding. |
+| `demo/wrs.py` | Read-only DocMgmt/Structure requests, exact version resolution, primary-file validation and dynamic QA/comparison case preparation. |
+| `demo/wrs_chat.py` | WRS conversation orchestration, lazy connection, retained root/tree/selections, original-file cache/library reuse, pinned snapshots and execution facts. |
+| `demo/wrs_tasks.py` | Bounded composable metadata/relation plans, persisted per-target progress, explicit errors and resumable tasks. |
+| `demo/library.py` | SQLite original-file catalog, checksum-verified immutable files, preview extraction, selection and persistent deletion markers. |
+| `demo/wrs_oauth.py`, `demo/oauth_probe.py` | Backend OAuth session, token renewal, validated same-origin read transport and optional standalone diagnostic. |
+| `demo/wrs_bridge.py`, `demo/wrs_bridge.js` | Historical browser bridge and regression coverage; not the normal OAuth chat startup. |
+| `demo/web/` | Chat, comparison/task evidence, library and citation-source UI. |
+| `demo/evaluate_retrieval.py` | Five hard-coded developer smoke queries comparing lexical/hybrid top-eight seeds; explicit live embedding opt-in. |
+
+## Modes and routes
+
+### Local-file mode
+
+`python .\demo\app.py` builds the case from `demo/scenario.json` and exact files
+under `parent_document` and `child_document`, then serves port 8765. The scenario
+pins ST1126-2 AC/AD and seven children. It does not discover live relationships.
+`--build-only` creates the generated report without serving HTTP.
+
+```text
+scenario + exact original files
+  -> documents.extract
+  -> analysis.build (diff + lexical candidate ledger)
+  -> EvidenceIndex / optional HybridEvidenceIndex
+  -> ChatService (route, retrieve, generate, validate)
+  -> JSON conversation + browser source citations
+```
+
+Extraction does not execute macros or follow document links. Model processing is
+not offline: selected excerpts and recent history go to the explicitly configured
+model endpoint. Embeddings also send paragraph text when enabled.
+
+### WRS OAuth mode
+
+`python .\demo\app.py --wrs-chat` serves the registered localhost port 8501.
+The user signs in/MFA through the company account flow. Backend memory holds
+tokens; no attached Windchill tab is needed. DocMgmt and Structure roots are
+explicitly configured; there is no endpoint/version/cookie fallback.
+
+```text
+question + retained selections/tree + bounded recent history
+  -> model JSON plan -> Python validation
+  -> WrsConversation dispatch
+       conversation / clarification
+       metadata / version_check
+       tree_count / tree_list
+       tool_task (metadata and relations only)
+       document_qa
+       change_summary / impact_analysis
+       follow_up (previous successful answer's retained evidence)
+  -> ChatService generation and validation
+  -> WRS conversation + pinned source snapshot
+```
+
+- Metadata and relations do not download primary files.
+- Downstream means where-used / Structure `ancestors`; upstream means used
+  documents / `descendants`. Each query reads one direct layer.
+- Exact identities and versions are resolved in the configured origin.
+  Default comparisons select the latest two distinct letter revisions and the
+  latest visible numeric iteration in each, not two numeric iterations of one
+  letter revision. Explicit ordered pairs are supported.
+- Multi-root metadata/relations dispatch to the read-task runner. Its supported
+  tools do not include content acquisition.
+- `prepare_documents` can already acquire several exact files for QA.
+  `prepare_case` stages two parents and optional children, writes a scenario and
+  reuses `analysis.build`. They currently have separate extraction paths.
+- `CachedClient` first reuses saved library originals, then validated download
+  cache files, otherwise downloads from Windchill. Explicit refresh bypasses
+  reuse. Library-only QA/comparison can work without a live connection.
+- Content analysis calls the same `ChatService` citation validators as local
+  mode. WRS answers also retain program-computed acquisition/version evidence.
+
+## Persistence and evidence
+
+| Data | Current store |
+|---|---|
+| Original scenario inputs | Private root-level parent/child folders. |
+| Local report and browser case data | Generated, Git-ignored `demo/web/report.json` and `data.js`. |
+| Local conversation turns | Git-ignored `demo/state/sessions/*.json`. |
+| Embeddings | Case/model-specific binary cache in `demo/state/embeddings`. |
+| WRS conversations and analysis sessions | Git-ignored `demo/state/wrs-chat` JSON files. |
+| WRS original-file catalog | SQLite `library/library.sqlite3`, scoped by origin; SQL is inside `DocumentLibrary`. |
+| WRS immutable originals | `library/files/<sha256>.<suffix>` with exact provenance. |
+| Download caches and source snapshots | Per-conversation cache manifests/case folders and immutable snapshot JSON. |
+| Credentials | Git-ignored `.env` files/process environment; never browser assets or commits. |
+
+Library deletion removes the selected catalog entry and an unreferenced original,
+and writes an origin/object tombstone that prevents old caches from resurrecting
+it. Historical answers keep their source snapshots. Library membership is not
+proof of a Windchill relationship or a current live permission check.
+
+There is **no generic extracted-document store or vector-store interface**.
+Saved originals avoid many repeated downloads, but preparing new cases and
+previews can re-extract text; embeddings are scoped to a complete case rather
+than individually reusable document blocks.
+
+Continuity currently relies on root/tree/selection context, server-owned relation
+groups, task records, pinned snapshots and bounded successful-answer history.
+There is no shared verified evidence ledger injected into all answer routes.
+The conversation route and source-free follow-up route use an empty case.
+
+## Blocks, diffs and retrieval
+
+DOCX blocks have `Pxxxx` paragraph IDs, text, style and body/table-cell/text-box
+locations. These IDs are not Word page numbers. DOC extracts the main text
+stream but does not preserve table structure or automatic numbering. Both carry
+explicit image/layout/auxiliary-content limitations.
+
+`analysis.compare` diffs the ordered block texts deterministically. Only the
+SHA-256-verified sample pair receives its original case-specific classifications;
+other WRS pairs receive generic change candidates, not prefilled impact claims.
+The model interprets/classifies supplied differences; it does not discover them.
+
+Lexical evidence uses token overlap and corpus term statistics. Hybrid evidence
+uses the existing normalized embedding vectors, semantic floor 0.2 and weighted
+reciprocal-rank fusion (0.45 lexical, 0.55 semantic; denominator 60). Overview
+sampling, nearby context and per-change child queries are implemented already.
+There is no hierarchical retrieval or reranker. A retrieval miss never proves
+no impact. Citations prove source linkage, not business correctness.
+
+## Current bounds and explicit failures
+
+- DOC/DOCX primary files only; 20 MiB maximum file size, 5,000 package entries
+  and 64 MiB uncompressed DOCX package bound.
+- QA preparation: 1-12 exact versions; comparison request: at most ten children;
+  generic WRS comparison: at most 40 raw differences.
+- Structure queries: direct-layer accessible scope, bounded pagination and
+  metadata batches, at most 200 returned edges/identities.
+- Read tasks: 12 targets per step, up to four steps, 60 API requests and
+  90-second retrieval budget checked between requests.
+- Model and UI context/output budgets, timeouts and one correction attempt are
+  bounded; WRS permits one active answer at a time.
+- No PDF/XLSX extraction, OCR, universal section alignment, relationship sync,
+  PostgreSQL service, multi-user permission system or Windchill write operation.
+
+Version ambiguity, missing content, invalid hashes/sizes, unsupported formats,
+authentication/authorization, incomplete pagination and transport failures remain
+visible errors rather than substitute versions or success-shaped answers.
+
+## Validation and phase status
+
+The full test command is:
+
+```powershell
+& '.\.venv\Scripts\python.exe' -m unittest discover -s .\demo -p 'test*.py'
+```
+
+The VS Code test runner discovered zero tests in this session, so validation uses
+the repository's documented unittest discovery command instead. Several legacy
+suites require every exact scenario original, including QPR00029 N and RQIDC001
+AY. Available QPR00029 M and RQIDC001 AV are not valid replacements.
+
+Phase 0 writes the design and this current-state architecture first. Full-suite
+results and any continuation blocker are recorded in the roadmap and demo guide.
+No Phase 5 retrieval changes are authorized by the current task.
+
+The final unmodified full-suite run on 2026-11-12 executed **201 passing tests**
+in 62.265 seconds, with **five class setup errors** (zero assertion failures).
+Those setup errors prevent 57 of the 258 discovered tests from running because
+`QPR00029_N.docx` is missing. `RQIDC001_AY.docx` is also absent from the input
+inventory and is not present at that revision in the saved library. The local
+build fails on the same missing QPR00029 N input. All 13 historical bridge tests
+passed separately without a diagnostic socket timeout override.
+
+Phase 0 therefore has a written design but a blocked validation gate. Phases 1-4
+and their evaluation baseline remain unstarted; the existing acquisition,
+extraction, persistence and retrieval implementation described above is unchanged.

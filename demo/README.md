@@ -4,6 +4,28 @@ A local, English-language Windchill document chatbot. WRS chat queries any visib
 
 For a Chinese explanation of the architecture, Python modules, revision comparison and downstream impact analysis, see [当前架构与实现说明](./ARCHITECTURE.zh-CN.md).
 
+## Roadmap execution status (2026-11-12)
+
+Phase 0's code-based [extensibility review](../docs/PHASE0_REVIEW.md) and
+[current architecture](../docs/ARCHITECTURE.md) are written. The design covers
+unified acquisition, pluggable extraction, verified turn evidence, SQLite storage
+interfaces and evaluation, without changing production code or retrieval.
+
+**Execution stopped at the Phase 0 test gate.** The final unmodified full-suite
+run executed 201 passing tests in 62.265 seconds, with five class setup errors
+and no assertion failures. Those setup errors blocked 57 of 258 discovered tests.
+The exact scenario inputs `QPR00029_N.docx` and `RQIDC001_AY.docx` are absent from
+`child_document`; the supplied QPR00029 M / RQIDC001 AV files and saved library
+versions are not substitutes. The documented local build also fails on the
+missing QPR00029 N input. All 13 bridge tests passed separately with normal
+socket settings; an earlier diagnostic five-second timeout was not retained.
+
+Restore both authorized exact originals named in [scenario.json](./scenario.json)
+and rerun the full suite before continuing. Phases 1-4 are not implemented,
+the Phase 4 harness/baseline has not run, and Phase 5 RAG/retrieval is untouched.
+Historical acceptance results below describe earlier environments, not a pass
+of this workspace's current full-suite gate.
+
 The original documents stay unchanged. Local Python code extracts evidence and compares revisions. When a question is sent, selected excerpts and recent conversation context are sent to the configured model. This is **not an offline model**.
 
 ## Quick start
