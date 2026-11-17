@@ -471,14 +471,16 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(evidence["files"][0]["version"], "A.1")
         self.assertFalse(evidence["files"][0]["latest_visible_verified"])
 
-    def test_repeated_refresh_retransfers_original_instead_of_reusing_library(self):
+    def test_repeated_refresh_rechecks_metadata_but_reuses_exact_library_version(self):
         plan = plan_for("document_qa", [{"number": "D100", "version": ""}], freshness="refresh")
         first = self.ask_planned("Refresh and summarize D100", plan)["turns"][-1]
         second = self.ask_planned("再刷新并概述 D100", plan)["turns"][-1]
         self.assertEqual(first["status"], "complete", first.get("error"))
         self.assertEqual(second["status"], "complete", second.get("error"))
-        self.assertEqual(sum(binary for _, binary in self.browser.transport.calls), 2)
-        self.assertEqual(second["execution_evidence"]["files"][0]["acquisition"], "downloaded")
+        self.assertEqual(sum(binary for _, binary in self.browser.transport.calls), 1)
+        self.assertEqual(second["execution_evidence"]["files"][0]["acquisition"], "library")
+        self.assertEqual(second["execution_evidence"]["files"][0]["source_fetched_at"],
+                         first["execution_evidence"]["files"][0]["source_fetched_at"])
         self.assertTrue(second["execution_evidence"]["files"][0]["latest_visible_verified"])
         self.assertEqual(len(self.workspace.library.list()), 1)
 

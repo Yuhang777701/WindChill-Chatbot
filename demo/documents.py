@@ -12,7 +12,7 @@ from typing import Protocol
 from xml.etree import ElementTree as ET
 
 from content_config import POLICY
-from formats import PdfExtractor, XlsxExtractor
+from formats import PdfExtractor, XlsExtractor, XlsxExtractor
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -216,7 +216,8 @@ class DocExtractor:
 
 
 EXTRACTORS: dict[str, Extractor] = {
-    ".docx": DocxExtractor(), ".doc": DocExtractor(), ".xlsx": XlsxExtractor(), ".pdf": PdfExtractor(),
+    ".docx": DocxExtractor(), ".doc": DocExtractor(), ".xlsx": XlsxExtractor(),
+    ".xls": XlsExtractor(), ".pdf": PdfExtractor(),
 }
 
 
@@ -235,12 +236,31 @@ def detect_format(source: bytes, filename: str, *, strict_package: bool = False)
                     raise ValueError("The package is not valid DOCX/XLSX content.")
         except (zipfile.BadZipFile, NotImplementedError) as error:
             raise ValueError("The document package is invalid or uses unsupported compression.") from error
-    if source.startswith(DocExtractor.signature) and Path(filename).suffix.lower() == ".xls":
-        raise ValueError("Unsupported legacy XLS content; supply an XLSX workbook.")
+    ole_extension = ""
+    if source.startswith(DocExtractor.signature):
+        import olefile
+
+        try:
+            archive = olefile.OleFileIO(io.BytesIO(source))
+        except (OSError, ValueError, struct.error) as error:
+            # Acquisition historically accepts signature-only DOC; extraction
+            # still validates the container and Word streams before reading text.
+            if strict_package and Path(filename).suffix.lower() == ".doc":
+                ole_extension = ".doc"
+            else:
+                raise ValueError("Invalid OLE document container.") from error
+        else:
+            with archive:
+                is_doc = archive.exists("WordDocument")
+                is_xls = archive.exists("Workbook") or archive.exists("Book")
+                if is_doc == is_xls:
+                    raise ValueError("OLE content is neither an unambiguous DOC nor XLS document.")
+                ole_extension = ".doc" if is_doc else ".xls"
     matches = [
         extension for extension, extractor in EXTRACTORS.items()
         if source.startswith(extractor.signature)
         and (not extractor.package_member or extractor.package_member in names)
+        and (not ole_extension or extension == ole_extension)
     ]
     if len(matches) != 1:
         raise ValueError(f"Unsupported or invalid document format: {filename}")

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from documents import extract
+from diagnostics import observed
 from content import extract_document
 from storage import DocumentStore
 
@@ -88,6 +89,7 @@ def verified_parent_sample(old: dict, new: dict) -> bool:
     )
 
 
+@observed("diff")
 def compare(old: dict, new: dict, *, generic: bool = False) -> list[dict]:
     before, after = old["blocks"], new["blocks"]
     changes = []

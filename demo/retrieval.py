@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from analysis import tokens
+from diagnostics import CURRENT
 from llm import ChatError, ModelClient
 from storage import VectorKey, VectorStore, source_identity
 
@@ -43,20 +44,42 @@ def change_query(data: dict, change: dict) -> str:
 class HybridEvidenceIndex:
     def __init__(
         self, data: dict, client: ModelClient, cache_dir: Path, *, vector_store: VectorStore | None = None,
+        chunk_characters: int = 0,
     ):
         if client.config.provider != "openai" or not client.config.embedding_model:
             raise ChatError("Configure an approved OpenAI-compatible embedding model to enable hybrid retrieval.")
+        if isinstance(chunk_characters, bool) or not isinstance(chunk_characters, int) \
+                or chunk_characters < 0 or 0 < chunk_characters <= 200:
+            raise ChatError("Embedding windows must exceed the 200-character overlap.", 400)
         self.data = data
         self.client = client
         self.documents = {
             doc["id"]: doc for doc in [*data["parents"].values(), *data["children"]]
         }
-        self.blocks = [
+        originals = [
             (doc["id"], block)
             for doc in self.documents.values()
             for block in doc["blocks"]
         ]
+        self.originals = {f"{document_id}:{block['id']}": block for document_id, block in originals}
+        self.chunk_characters = chunk_characters
+        self.blocks = []
+        self.original_keys = []
+        for document_id, block in originals:
+            step = max(1, chunk_characters - 200) if chunk_characters else max(1, len(block["text"]))
+            for start in range(0, max(1, len(block["text"])), step):
+                text = block["text"][start:start + chunk_characters] if chunk_characters else block["text"]
+                chunk = {**block, "text": text}
+                if chunk_characters:
+                    chunk["id"] = block["id"] + f"@{start}:{start + len(text)}"
+                self.blocks.append((document_id, chunk))
+                self.original_keys.append(f"{document_id}:{block['id']}")
+                if not chunk_characters or start + len(text) >= len(block["text"]):
+                    break
         self.keys = [f"{document_id}:{block['id']}" for document_id, block in self.blocks]
+        self.blocks_by_document = {
+            doc_id: [block for owner, block in self.blocks if owner == doc_id] for doc_id in self.documents
+        }
         self.hashes = [
             hashlib.sha256(block["text"].encode("utf-8")).hexdigest()
             for _, block in self.blocks
@@ -71,6 +94,8 @@ class HybridEvidenceIndex:
         }
         self.dimensions = client.config.embedding_dimensions
         identity = f"{client.config.base_url}|{client.config.embedding_model}|{self.dimensions}"
+        if chunk_characters:
+            identity += f"|block-window-v1:{chunk_characters}:overlap200"
         self.vector_store = vector_store
         self.storage_keys = [
             VectorKey(source_identity(self.documents[document_id]), identity, self.dimensions, block["id"], text_hash)
@@ -174,7 +199,7 @@ class HybridEvidenceIndex:
         lexical = []
         semantic = []
         for document in documents:
-            for block in document["blocks"]:
+            for block in self.blocks_by_document[document["id"]]:
                 key = f"{document['id']}:{block['id']}"
                 position = self.position_by_key[key]
                 frequency = self.frequencies[position]
@@ -224,7 +249,22 @@ class HybridEvidenceIndex:
                 "matched_terms": matched_terms,
                 "retrieval_method": "hybrid",
             })
-        return sorted(ranked, key=lambda item: (-item["score"], item["id"]))[:limit]
+        if (trace := CURRENT.get()) is not None:
+            trace.candidates(sum(len(doc["blocks"]) for doc in documents), len(ranked),
+                             min(limit, len(ranked)), limit, "hybrid")
+        ordered = sorted(ranked, key=lambda item: (-item["score"], item["id"]))
+        if not self.chunk_characters:
+            return ordered[:limit]
+        mapped = {}
+        for item in ordered:
+            position = self.position_by_key[item["document_id"] + ":" + item["id"]]
+            key = self.original_keys[position]
+            if key not in mapped:
+                mapped[key] = {**item, **self.originals[key],
+                               "matched_chunk": item["id"], "retrieval_method": "hybrid"}
+            if len(mapped) >= limit:
+                break
+        return list(mapped.values())
 
     def refresh_review_pairs(self) -> None:
         changes = self.data["changes"]
@@ -241,3 +281,55 @@ class HybridEvidenceIndex:
                     "candidate" if evidence else "no_match"
                 ) if change["category"] in {"requirement", "reference", "terminology", "content"} else "manual"
                 pair["retrieval_method"] = "hybrid"
+
+
+class LazyHybridEvidenceIndex(HybridEvidenceIndex):
+    """Build vectors only for a task's exact selected documents."""
+
+    def __init__(self, data: dict, client: ModelClient, cache_dir: Path, *, vector_store: VectorStore):
+        self.data, self.client, self.cache_dir, self.vector_store = data, client, cache_dir, vector_store
+        self.dimensions = client.config.embedding_dimensions
+        self.scopes: dict[tuple[str, ...], HybridEvidenceIndex] = {}
+        self.query_vectors: dict[str, list[float]] = {}
+        self.chunk_policy = "block-window-v1:1600:overlap200"
+
+    def embed_queries(self, queries: list[str]) -> list[list[float]]:
+        missing = list(dict.fromkeys(q for q in queries if q not in self.query_vectors))
+        windows = [[query[start:start + 1600] for start in range(0, len(query), 1400)
+                    if start == 0 or start + 200 < len(query)] or [query] for query in missing]
+        flat = [text for parts in windows for text in parts]
+        embedded = []
+        for offset in range(0, len(flat), BATCH_SIZE):
+            batch = flat[offset:offset + BATCH_SIZE]
+            vectors = self.client.embed(batch)
+            if len(vectors) != len(batch):
+                raise ChatError("The embedding provider returned an incomplete query batch.")
+            embedded.extend(vectors)
+        position = 0
+        for query, parts in zip(missing, windows):
+            vectors = embedded[position:position + len(parts)]
+            position += len(parts)
+            combined = [sum(vector[i] for vector in vectors) for i in range(self.dimensions)]
+            norm = math.sqrt(sum(value * value for value in combined))
+            if not math.isfinite(norm) or not norm:
+                raise ChatError("The embedding provider returned an invalid pooled query vector.")
+            self.query_vectors[query] = [value / norm for value in combined]
+        return [self.query_vectors[q] for q in queries]
+
+    def rank(self, query: str, documents: list[dict], query_vector: list[float], limit: int) -> list[dict]:
+        scope = tuple(sorted(d["id"] for d in documents))
+        if scope not in self.scopes:
+            identity = hashlib.sha256(json.dumps([
+                as_document_identity(d) for d in documents
+            ], sort_keys=True).encode()).hexdigest()[:20]
+            data = {**self.data, "case_id": identity, "parents": {}, "children": documents}
+            self.scopes[scope] = HybridEvidenceIndex(
+                data, self.client, self.cache_dir, vector_store=self.vector_store, chunk_characters=1600,
+            )
+        return self.scopes[scope].rank(query, documents, query_vector, limit)
+
+
+def as_document_identity(document: dict) -> list:
+    source = source_identity(document)
+    return [*source.values(), [(b["id"], hashlib.sha256(b["text"].encode()).hexdigest())
+                              for b in document["blocks"]]]

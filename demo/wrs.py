@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import struct
+import tempfile
 import uuid
 import zipfile
 from collections.abc import Callable
@@ -18,6 +19,7 @@ from xml.etree import ElementTree as ET
 from analysis import build, verified_parent_sample
 from content import ContentAcquisition
 from content_config import POLICY
+from diagnostics import observed
 from documents import detect_format
 from llm import ChatError
 from storage import DocumentStore
@@ -381,6 +383,7 @@ class WrsClient:
             raise ChatError("Windchill returned an unsupported document identity.", 502)
         return f"{self.api}/Documents('{identity}')"
 
+    @observed("download")
     def download(self, document: dict, directory: Path) -> tuple[str, dict]:
         metadata = self.json(self.document_url(document) + "/PrimaryContent")
         filename = metadata.get("FileName")
@@ -442,21 +445,29 @@ class WrsClient:
 
 def prepare_documents(
     client: WrsClient, directory: Path, selections: list[dict], parent_number: str,
-    progress: Callable[[str], None], tree: dict | None = None,
+    progress: Callable[[str], None], tree: dict | None = None, *, allow_partial: bool = False,
 ) -> dict:
-    ContentAcquisition.check_count(len(selections))
-    root = directory / uuid.uuid4().hex
+    if selections or not allow_partial:
+        ContentAcquisition.check_count(len(selections))
+    root = (Path(tempfile.gettempdir()) if client.document_store is not None else directory) / uuid.uuid4().hex
     root.mkdir(parents=True)
     try:
         docs = []
+        failures = []
         acquisition = ContentAcquisition(client)
         for selection in selections:
-            document = client.resolve(selection["number"], selection["version"])
-            if any(doc["provenance"]["object_id"] == document["ID"] for doc in docs):
-                raise ChatError("A source object was selected twice.", 422)
-            progress(f"Retrieving and parsing {document['Number']} {document['Version']}…")
-            doc = acquisition.acquire(document, root, "parent_new" if document["Number"] == parent_number else "child")
-            docs.append(doc)
+            try:
+                document = client.resolve(selection["number"], selection["version"])
+                if any(doc["provenance"]["object_id"] == document["ID"] for doc in docs):
+                    raise ChatError("A source object was selected twice.", 422)
+                progress(f"Retrieving and parsing {document['Number']} {document['Version']}…")
+                doc = acquisition.acquire(document, root, "parent_new" if document["Number"] == parent_number else "child")
+                docs.append(doc)
+            except (ChatError, OSError, ValueError, KeyError, ET.ParseError, struct.error, zipfile.BadZipFile) as error:
+                if not allow_partial or isinstance(error, ChatError) and error.status in {401, 403, 409}:
+                    raise
+                failures.append({**selection, "stage": "acquisition_parsing", "error_type": type(error).__name__,
+                                 "reason": "Document acquisition/extraction failed; no summary was generated."})
         scenario = {
             "title": "WRS document questions", "analysis_profile": "document_qa",
             "version_source": "Exact retained WRS object versions; acquisition times are recorded per source.",
@@ -473,7 +484,12 @@ def prepare_documents(
             "children": [doc for doc in docs if doc["role"] == "child"],
             "changes": [], "pairs": [], "insights": [], "missing_references": [],
         }
-        (root / "snapshot.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        if allow_partial and failures:
+            data["summary_failures"] = failures
+            data["case_id"] = hashlib.sha256(json.dumps([data["case_id"], failures], sort_keys=True).encode()).hexdigest()[:20]
+        data["case_id"] = snapshot_identity(data)
+        if client.document_store is None:
+            (root / "snapshot.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         return data
     except (ChatError, OSError):
         shutil.rmtree(root)
@@ -481,14 +497,24 @@ def prepare_documents(
     except (ValueError, KeyError, ET.ParseError, struct.error, zipfile.BadZipFile):
         shutil.rmtree(root)
         raise ChatError("Downloaded content could not be extracted; retained sources were not replaced.", 422) from None
+    finally:
+        if client.document_store is not None and root.exists():
+            shutil.rmtree(root)
+
+
+def snapshot_identity(data: dict) -> str:
+    payload = {key: value for key, value in data.items() if key not in {"case_id", "generated_at"}}
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(b"wrs-snapshot-representation-v2|" + encoded).hexdigest()[:20]
 
 
 def prepare_case(
     client: WrsClient, directory: Path, payload: dict, progress: Callable[[str], None],
     *, tree: dict | None = None, major_revisions: bool = False,
+    allow_batched_changes: bool = False, allow_partial_children: bool = False,
 ) -> dict:
     request = validate_request(payload)
-    root = directory / uuid.uuid4().hex
+    root = (Path(tempfile.gettempdir()) if client.document_store is not None else directory) / uuid.uuid4().hex
     root.mkdir(parents=True)
     try:
         for name in ("parent_document", "child_document"):
@@ -504,18 +530,25 @@ def prepare_case(
         identities: set[str] = set()
         acquisition = ContentAcquisition(client)
         extracted = {}
+        missing_children = []
         for index, selection in enumerate(selections):
             progress(f"Fetching {index + 1}/{len(selections)}: {selection['number']} {selection['version']}")
-            document = client.resolve(selection["number"], selection["version"])
-            if document["ID"] in identities:
-                raise ChatError("One Windchill object was selected more than once.", 422)
-            identities.add(document["ID"])
-            folder = root / ("parent_document" if index < 2 else "child_document")
-            doc = acquisition.acquire(document, folder, ("parent_old" if index == 0 else "parent_new") if index < 2 else "child")
-            name, provenance = doc["filename"], doc["provenance"]
-            extracted[name] = doc
-            names.append(name)
-            sources[name] = provenance
+            try:
+                document = client.resolve(selection["number"], selection["version"])
+                if document["ID"] in identities:
+                    raise ChatError("One Windchill object was selected more than once.", 409 if allow_partial_children else 422)
+                identities.add(document["ID"])
+                folder = root / ("parent_document" if index < 2 else "child_document")
+                doc = acquisition.acquire(document, folder, ("parent_old" if index == 0 else "parent_new") if index < 2 else "child")
+                name, provenance = doc["filename"], doc["provenance"]
+                extracted[name] = doc
+                names.append(name)
+                sources[name] = provenance
+            except (ChatError, OSError, ValueError, KeyError, ET.ParseError, struct.error, zipfile.BadZipFile) as error:
+                if index < 2 or not allow_partial_children or isinstance(error, ChatError) and error.status in {401, 403, 409}:
+                    raise
+                missing_children.append({**selection, "stage": "acquisition_parsing", "error_type": type(error).__name__,
+                                         "reason": "Child content unavailable; its pairs were not checked."})
         scenario = {
             "title": f"{request['number']} {request['old_version']} to {request['new_version']}",
             "parent_old": names[0], "parent_new": names[1], "children": names[2:],
@@ -534,7 +567,7 @@ def prepare_case(
         if major_revisions or tree is not None:
             scenario["version_source"] = (
                 "Latest two distinct letter revisions; latest visible numeric iteration within each. "
-                "States are informational, not a released-only filter. Exact files are retained for this conversation."
+                "States are informational, not a released-only filter. Exact files are retained in the shared library."
             )
         if tree is not None:
             scenario["relationship_source"] = (
@@ -546,10 +579,15 @@ def prepare_case(
         (root / "scenario.json").write_text(json.dumps(scenario, ensure_ascii=False, indent=2), encoding="utf-8")
         progress("Extracting text and computing deterministic changes")
         data = build(root, root, extracted=extracted)
-        if len(data["changes"]) > POLICY.max_changes:
+        if missing_children:
+            data["missing_children"] = missing_children
+            data["case_id"] = hashlib.sha256(json.dumps([data["case_id"], missing_children], sort_keys=True).encode()).hexdigest()[:20]
+        if len(data["changes"]) > POLICY.max_changes and not allow_batched_changes:
             raise ChatError(f"This pair exceeds the {POLICY.max_changes}-change demo limit. The current workspace was not replaced.", 422)
         data["source_mode"] = "wrs_snapshot"
-        (root / "snapshot.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        data["case_id"] = snapshot_identity(data)
+        if client.document_store is None:
+            (root / "snapshot.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         return data
     except (ChatError, OSError):
         shutil.rmtree(root)
@@ -557,3 +595,6 @@ def prepare_case(
     except (ValueError, KeyError, ET.ParseError, struct.error, zipfile.BadZipFile):
         shutil.rmtree(root)
         raise ChatError("Downloaded content could not be extracted. The current workspace was not replaced.", 422) from None
+    finally:
+        if client.document_store is not None and root.exists():
+            shutil.rmtree(root)

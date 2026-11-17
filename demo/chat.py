@@ -12,8 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from analysis import tokens
+from diagnostics import CURRENT, attach, observed, selection_run, stage, task_run
 from llm import ANSWER_SCHEMA, COMPARISON_SCHEMA, ChatError, ModelClient, response_schema
 from retrieval import HybridEvidenceIndex, change_neighbors, change_query
+from qa_structure import QAPolicy
+from comparison_work import ComparisonPolicy
+from impact_work import ImpactPolicy
 
 
 def now() -> str:
@@ -27,7 +31,7 @@ def response_language(text: str) -> str:
 def validate_plan(plan: dict, data: dict) -> None:
     if not isinstance(plan, dict) or set(plan) != {"mode", "document_ids", "change_ids", "query", "clarification"}:
         raise ChatError("The question router returned an invalid plan.")
-    if not isinstance(plan["mode"], str) or plan["mode"] not in {"document_qa", "change_summary", "impact_analysis", "conversation", "clarification"}:
+    if not isinstance(plan["mode"], str) or plan["mode"] not in {"document_qa", "document_summary", "change_summary", "impact_analysis", "conversation", "clarification"}:
         raise ChatError("The question router returned an unsupported task.")
     docs = {doc["id"]: doc for doc in [*data["parents"].values(), *data["children"]]}
     for field, allowed in (("document_ids", set(docs)), ("change_ids", {c["id"] for c in data["changes"]})):
@@ -49,7 +53,7 @@ def validate_plan(plan: dict, data: dict) -> None:
         raise ChatError("The question router selected a parent as a downstream document.")
     if plan["mode"] == "change_summary" and any(docs[key]["role"] == "child" for key in plan["document_ids"]):
         raise ChatError("Revision summaries must compare the configured parent pair.")
-    if plan["mode"] == "document_qa" and plan["change_ids"]:
+    if plan["mode"] in {"document_qa", "document_summary"} and plan["change_ids"]:
         raise ChatError("Document Q&A cannot select a parent-change analysis.")
 
 
@@ -145,11 +149,24 @@ def bind_comparison_sources(answer: dict, context: dict) -> dict:
     }
 
 
+@observed("citation_validation")
 def validate_answer(answer: dict, context: dict) -> None:
+    if context["mode"] == "document_summary":
+        sources = {s["id"]: s for s in context["sources"]}
+        for document in context["summary_report"]["documents"]:
+            for claim in document["final_claims"]:
+                source = sources.get(claim["source_id"])
+                if source is None or source["document_id"] != document["document_id"]:
+                    raise ChatError("Final summary cites a different document/version or missing original source.", 422)
+        return
     if context.get("mode") == "change_summary":
         validate_comparison(answer, context)
         return
     validate_shape(answer, ANSWER_SCHEMA)
+    if context.get("qa_blocked"):
+        from qa_structure import insufficient_answer
+        if answer != insufficient_answer(context):
+            raise ChatError("Necessary QA context is missing; a definitive generated answer is not allowed.", 422)
     if context.get("mode") == "document_qa":
         if answer["documents"] or answer["parent_changes"]:
             raise ChatError("Document Q&A must not invent parent changes or downstream impact cards.")
@@ -206,6 +223,10 @@ def validate_answer(answer: dict, context: dict) -> None:
             if impact["change_id"] not in reported_changes:
                 raise ChatError("A potential impact's parent change must also appear in the key changes.")
             parent_sources = set(change["old_sources"] + change["new_sources"])
+            if context.get("impact_policy"):
+                for side in ("core_old_sources", "core_new_sources"):
+                    if change[side] and not cited.intersection(change[side]):
+                        raise ChatError("An impact must cite both applicable parent diff sides, not just surrounding context.", 422)
             pair_sources = {
                 source_id for evidence in context.get("change_evidence", [])
                 if evidence["change_id"] == impact["change_id"]
@@ -226,7 +247,10 @@ def validate_answer(answer: dict, context: dict) -> None:
     for action in answer["recommended_actions"]:
         if not action["citations"]:
             raise ChatError("A recommended action is missing supporting source evidence.")
-    if (answer["parent_changes"] or answer["documents"]) and not answer["citations"]:
+    if (answer["parent_changes"] or answer["documents"]) and not answer["citations"] and not (
+        context.get("impact_blocked") and not source_by_id
+        and all(d["assessment"] == "insufficient_evidence" for d in answer["documents"])
+    ):
         raise ChatError("The answer summary is missing source evidence.")
 
 
@@ -250,6 +274,28 @@ class EvidenceIndex:
             return "Hybrid retrieval: lexical ranking + semantic embeddings, merged by reciprocal rank fusion."
         return "Lexical-only fallback: semantic embeddings are unavailable; matches are candidates, not proof."
 
+    def task_rank(self, query: str, documents: list[dict], limit: int) -> list[dict]:
+        if self.ranker:
+            try:
+                if (trace := CURRENT.get()) is not None:
+                    trace.policy["embedding_retrieval"] = {
+                        "model": self.ranker.client.config.embedding_model,
+                        "dimensions": self.ranker.client.config.embedding_dimensions,
+                        "chunks": getattr(self.ranker, "chunk_policy", "original_blocks"),
+                        "query_pooling": "normalized_sum_of_1600_character_windows"
+                            if hasattr(self.ranker, "chunk_policy") else "whole_query",
+                        "top_k": limit, "filters": "exact_selected_document_identities",
+                    }
+                vector = self.ranker.embed_queries([query])[0]
+                return self._rank(query, documents, vector, limit)
+            except ChatError as error:
+                if (trace := CURRENT.get()) is not None:
+                    trace.policy["embedding_failure"] = {"error_type": type(error).__name__, "status": error.status}
+                raise ChatError("Hybrid retrieval failed; no lexical-only answer was silently substituted. "
+                                "Check the embedding service and retry.", error.status) from error
+        return self._rank(query, documents, None, limit)
+
+    @observed("retrieval")
     def _rank(
         self, query: str, documents: list[dict], query_vector: list[float] | None, limit: int,
     ) -> list[dict]:
@@ -275,11 +321,17 @@ class EvidenceIndex:
                     "score": round(score, 3), "matched_terms": hits,
                     "retrieval_method": "lexical",
                 })
+        if (trace := CURRENT.get()) is not None:
+            trace.candidates(sum(len(doc["blocks"]) for doc in documents), len(scored), min(limit, len(scored)), limit, "lexical")
         return sorted(scored, key=lambda item: (-item["score"], item["id"]))[:limit]
 
+    @selection_run
     def context(
         self, question: str, previous_question: str = "", previous_mode: str = "",
         mode: str = "auto", document_id: str = "", plan: dict | None = None,
+        *, qa_policy: QAPolicy | None = None, impact_policy: ImpactPolicy | None = None,
+        missing_impact_targets: list[dict] | None = None,
+        previous_impact: dict | None = None, model_identity: str = "",
     ) -> dict:
         overview_requested = bool(re.search(
             r"\bwhat (?:is|are)\b[^?\n]{1,120}\babout\b|"
@@ -387,7 +439,7 @@ class EvidenceIndex:
 
         children = self.data["children"]
         if mode == "impact_analysis":
-            if not children:
+            if not children and not (impact_policy and (missing_impact_targets or self.data.get("missing_children"))):
                 raise ChatError("No downstream documents were supplied for this snapshot. Load an explicit downstream scope before requesting impact analysis.", 400)
             if document_id and self.documents[document_id]["role"] != "child":
                 raise ChatError("For impact analysis, select a downstream document or all downstream documents.", 400)
@@ -416,6 +468,11 @@ class EvidenceIndex:
             selected = explicit or list(self.documents.values())
             selected_changes = []
 
+        if mode == "impact_analysis" and impact_policy is not None:
+            from impact_work import context as joint_context
+            return joint_context(self, selected_changes, selected, question, impact_policy,
+                                 missing_targets=missing_impact_targets, previous=previous_impact,
+                                 model_identity=model_identity)
         sources: dict[str, dict] = {}
 
         def add(doc: dict, block: dict) -> str:
@@ -473,6 +530,9 @@ class EvidenceIndex:
 
         coverage = []
         change_evidence = []
+        if mode == "document_qa" and qa_policy is not None:
+            from qa_structure import select
+            return select(self, selected, question, qa_policy)
         if mode == "document_qa":
             query = question + ("\nFollow-up context: " + previous_question if follow_up else "")
             if overview_requested:
@@ -500,6 +560,10 @@ class EvidenceIndex:
                         {**blocks[position], "document_id": doc["id"]}
                         for position in sorted(positions)
                     )
+                if (trace := CURRENT.get()) is not None:
+                    trace.selection.update(available_blocks=sum(len(doc["blocks"]) for doc in selected),
+                                           seed_blocks=len(ranked), seed_policy="opening_purpose_sample",
+                                           per_document_seed_limit=per_document)
             else:
                 query_vector = self.ranker.embed_queries([query])[0] if self.ranker else None
                 ranked = self._rank(query, selected, query_vector, 8)
@@ -509,23 +573,35 @@ class EvidenceIndex:
                 retained.append((document, result))
             selected_keys = {(doc["id"], block["id"]) for doc, block in retained}
             expanded = list(retained)
-            for doc, block in retained:
-                position = next(i for i, candidate in enumerate(doc["blocks"]) if candidate["id"] == block["id"])
-                for neighbor_position in (position - 1, position + 1):
-                    if 0 <= neighbor_position < len(doc["blocks"]):
-                        neighbor = doc["blocks"][neighbor_position]
-                        key = (doc["id"], neighbor["id"])
-                        if key not in selected_keys:
-                            selected_keys.add(key)
-                            expanded.append((doc, neighbor))
+            with stage("context_expansion"):
+                for doc, block in retained:
+                    position = next(i for i, candidate in enumerate(doc["blocks"]) if candidate["id"] == block["id"])
+                    for neighbor_position in (position - 1, position + 1):
+                        if 0 <= neighbor_position < len(doc["blocks"]):
+                            neighbor = doc["blocks"][neighbor_position]
+                            key = (doc["id"], neighbor["id"])
+                            if key not in selected_keys:
+                                selected_keys.add(key)
+                                expanded.append((doc, neighbor))
             remaining = 23000
+            skipped_for_characters = 0
             retained_ids_by_doc: dict[str, list[str]] = {}
             for doc, block in expanded[:24]:
                 if len(block["text"]) > remaining:
+                    skipped_for_characters += 1
                     continue
                 source_id = add(doc, block)
                 retained_ids_by_doc.setdefault(doc["id"], []).append(source_id)
                 remaining -= len(block["text"])
+            if (trace := CURRENT.get()) is not None:
+                trace.selection.update(
+                    seed_blocks=len(ranked), expanded_blocks=len(expanded),
+                    source_limit=24, character_limit=23000, used_characters=23000 - remaining,
+                    omissions={"expanded_item_limit": max(0, len(expanded) - 24),
+                               "block_exceeds_remaining_characters": skipped_for_characters,
+                               "outside_seed_and_neighbors": sum(len(doc["blocks"]) for doc in selected) - len(expanded)},
+                    omission_scope="Selection-stage counts; ranking omissions are recorded separately and may overlap.",
+                )
             coverage = [{
                 "document_id": doc["id"], "total_paragraphs": len(doc["blocks"]),
                 "retrieved_paragraphs": len(retained_ids_by_doc.get(doc["id"], [])),
@@ -559,6 +635,7 @@ class EvidenceIndex:
                 for doc in selected
             }
             chosen_by_pair: dict[tuple[str, str], list[str]] = {}
+            skipped_for_characters = 0
             for rank in range(per_change_limit):
                 for change_index, change in enumerate(selected_changes):
                     for document_index, doc in enumerate(selected):
@@ -570,12 +647,23 @@ class EvidenceIndex:
                         source_id = f"{doc['id']}:{block['id']}"
                         already_retained = source_id in retained_by_doc[doc["id"]]
                         if not already_retained and len(block["text"]) > remaining_by_doc[doc["id"]]:
+                            skipped_for_characters += 1
                             continue
                         add(doc, block)
                         if not already_retained:
                             retained_by_doc[doc["id"]].append(source_id)
                             remaining_by_doc[doc["id"]] -= len(block["text"])
                         chosen_by_pair.setdefault(key, []).append(source_id)
+            if (trace := CURRENT.get()) is not None:
+                limit = 23000 if explicit and not all_requested else 6500
+                trace.selection.update(
+                    seed_mappings=sum(len(results) for row in ranked_by_change for results in row),
+                    expanded_blocks=None, expansion_status="not_applicable",
+                    top_k_per_change_child=per_change_limit,
+                    character_limit_per_child=limit,
+                    used_characters_per_child={key: limit - value for key, value in remaining_by_doc.items()},
+                    omissions={"pair_candidate_exceeds_remaining_characters": skipped_for_characters},
+                )
             for change in selected_changes:
                 for doc in selected:
                     change_evidence.append({
@@ -690,6 +778,10 @@ class ChatService:
         self.retrieval_mode = "hybrid" if ranker else "lexical_only"
         self.strict_comparison_coverage = False
         self.bind_impact_citations = False
+        self.qa_policy: QAPolicy | None = None
+        self.comparison_policy: ComparisonPolicy | None = None
+        self.impact_policy: ImpactPolicy | None = None
+        self.missing_impact_targets: list[dict] | None = None
         self._active: set[str] = set()
         self._lock = threading.Lock()
 
@@ -711,6 +803,7 @@ class ChatService:
                 raise ChatError("Wait until the response finishes before deleting this conversation.", 409)
             self.store.delete(session_id)
 
+    @task_run
     def ask(
         self, session_id: str, question: str, mode: str = "auto", document_id: str = "",
         *, plan: dict | None = None, evidence_turn: dict | None = None,
@@ -719,7 +812,7 @@ class ChatService:
     ) -> dict:
         if not isinstance(question, str) or not question.strip() or len(question) > 6000:
             raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
-        if not isinstance(mode, str) or mode not in {"auto", "document_qa", "impact_analysis", "change_summary"}:
+        if not isinstance(mode, str) or mode not in {"auto", "document_qa", "document_summary", "impact_analysis", "change_summary"}:
             raise ChatError("Choose a supported question mode.", 400)
         if not isinstance(document_id, str) or (document_id and document_id not in self.index.documents):
             raise ChatError("Choose a document version from the current snapshot.", 400)
@@ -782,7 +875,24 @@ class ChatService:
                 if plan is not None:
                     validate_plan(plan, self.data)
                     turn["plan"] = plan
-                if evidence_turn is not None:
+                summary_result = None
+                if (plan and plan["mode"] == "document_summary") or mode == "document_summary":
+                    from summaries import run_summary
+                    ids = plan["document_ids"] if plan else ([document_id] if document_id else [])
+                    selected = [self.index.documents[key] for key in ids] if ids else list(self.index.documents.values())
+                    previous_summary = next((t.get("summary_report") for t in reversed(session["turns"])
+                                             if t.get("summary_report")), None)
+                    summary_result = run_summary(
+                        selected, self.client, question.strip(), language=response_language(question),
+                        previous=previous_summary, failures=self.data.get("summary_failures", []),
+                    )
+                    context = summary_result["context"]
+                    turn["summary_report"] = summary_result["report"]
+                    if (trace := CURRENT.get()) is not None:
+                        trace.bundle(context, selected)
+                        trace.selection.update(summary_calls=summary_result["report"]["calls"],
+                                               summary_input_bytes=summary_result["report"]["input_bytes"])
+                elif evidence_turn is not None:
                     if not plan or plan["mode"] != "document_qa" or evidence_turn.get("status") != "complete":
                         raise ChatError("Only a successful cited answer can supply follow-up evidence.")
                     context = {
@@ -793,8 +903,20 @@ class ChatService:
                         "missing_references": self.data["missing_references"],
                         "retrieval_method": "Retained evidence from the previous verified answer; no live refresh.",
                     }
+                    if (trace := CURRENT.get()) is not None:
+                        trace.policy["configured_retrieval_mode"] = "hybrid" if self.index.ranker else "lexical_only"
+                        trace.policy["embedding"] = {"status": "not_applicable", "reason": "Retained sources reused without retrieval."}
+                        trace.bundle(context, list(self.index.documents.values()))
+                        trace.policy["selection_method"] = "retained_sources"
+                        trace.skip("retrieval", "retained_sources")
+                        trace.skip("context_expansion", "retained_sources")
                 else:
-                    context = self.index.context(question.strip(), previous, previous_mode, mode, document_id, plan)
+                    context = self.index.context(question.strip(), previous, previous_mode, mode, document_id, plan,
+                                                 qa_policy=self.qa_policy, impact_policy=self.impact_policy,
+                                                 missing_impact_targets=self.missing_impact_targets,
+                                                 previous_impact=next((t.get("impact_work") for t in reversed(session["turns"])
+                                                                       if t.get("impact_work")), None),
+                                                 model_identity=self.client.config.base_url + "|" + self.client.config.model)
                 if verified_evidence is not None:
                     context["verified_evidence"] = verified_evidence
                 if tool_result is not None:
@@ -802,7 +924,7 @@ class ChatService:
                         raise ChatError("The read-only tool result is invalid or exceeds its response limit.")
                     context["tool_result"] = tool_result
                 if execution_evidence is not None:
-                    if context["mode"] not in {"document_qa", "change_summary", "impact_analysis"} or len(json.dumps(execution_evidence)) > 24000:
+                    if context["mode"] not in {"document_qa", "document_summary", "change_summary", "impact_analysis"} or len(json.dumps(execution_evidence)) > 24000:
                         raise ChatError("The execution evidence is invalid or exceeds its response limit.")
                     context["execution_evidence"] = execution_evidence
                     turn["execution_evidence"] = execution_evidence
@@ -814,6 +936,10 @@ class ChatService:
                 turn["selected_document_id"] = document_id
                 turn["retrieved_documents"] = context.get("retrieved_documents", [])
                 turn["change_evidence"] = context.get("change_evidence", [])
+                if context.get("qa_policy"):
+                    turn["qa_policy"] = context["qa_policy"]
+                if context.get("impact_policy"):
+                    turn["impact_work"] = context["impact_work"]
                 turn["retrieval_method"] = context["retrieval_method"]
                 turn["coverage"] = context["coverage"]
                 turn["sources"] = context["sources"]
@@ -824,6 +950,8 @@ class ChatService:
                     if context["mode"] == "change_summary"
                     and change["id"] in {item["id"] for item in context["changes"]}
                 ]
+                validation_context = context
+                comparison_report = None
                 if plan and plan["mode"] == "clarification":
                     answer = {
                         "title": "需要确认" if response_language(question) == "Chinese" else "A quick clarification",
@@ -831,13 +959,36 @@ class ChatService:
                         "citations": [], "parent_changes": [], "documents": [],
                         "recommended_actions": [], "limitations": [], "follow_up_questions": [],
                     }
+                elif summary_result is not None:
+                    answer = summary_result["answer"]
+                elif context["mode"] == "change_summary" and self.comparison_policy is not None:
+                    from comparison_work import interpret, shadow
+                    turn["comparison_shadow"] = shadow(self.data["parents"]["old"], self.data["parents"]["new"])
+                    previous_work = next((t.get("comparison_work") for t in reversed(session["turns"])
+                                          if t.get("comparison_work")), None)
+                    answer, comparison_report, validation_context = interpret(
+                        context, self.client, history, question.strip(),
+                        policy=self.comparison_policy, previous=previous_work,
+                    )
+                    turn["comparison_work"] = comparison_report
+                elif context.get("qa_blocked"):
+                    from qa_structure import insufficient_answer
+                    answer = insufficient_answer(context)
+                elif context.get("impact_blocked"):
+                    from impact_work import insufficient_answer
+                    answer = insufficient_answer(context)
                 else:
                     answer = self.client.complete(context, history, question.strip())
                 try:
-                    if context["mode"] == "change_summary":
+                    if context.get("impact_policy") and not context.get("impact_blocked"):
+                        from impact_work import bind_checks
+                        answer = bind_checks(answer, context)
+                    if context["mode"] == "change_summary" and comparison_report is None:
                         answer = bind_comparison_sources(answer, context)
-                    validate_answer(answer, context)
+                    validate_answer(answer, validation_context)
                 except ChatError as error:
+                    if summary_result is not None or comparison_report is not None:
+                        raise
                     turn["validation_errors"].append(str(error))
                     correction_history = [
                         *history,
@@ -862,16 +1013,23 @@ class ChatService:
                     try:
                         if context["mode"] == "change_summary":
                             answer = bind_comparison_sources(answer, context)
+                        if context.get("impact_policy") and not context.get("impact_blocked"):
+                            from impact_work import bind_checks
+                            answer = bind_checks(answer, context)
                         validate_answer(answer, context)
                     except ChatError as final_error:
                         turn["validation_errors"].append(str(final_error))
                         raise
+                if context.get("impact_policy"):
+                    from impact_work import finish
+                    turn["impact_work"] = finish(context)
                 turn["answer"] = answer
             except ChatError as error:
                 failure = error
                 turn["status"] = "error"
                 turn["error"] = str(error)
             turn["duration_ms"] = round((time.monotonic() - started) * 1000)
+            attach(turn)
             session["turns"].append(turn)
             if len(session["turns"]) == 1:
                 session["title"] = question.strip()[:80]

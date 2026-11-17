@@ -8,6 +8,7 @@ import logging
 import re
 import threading
 import time
+import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Callable, Protocol
 
 from chat import ChatService, SessionStore, now, response_language, validate_shape
 from content import ContentAcquisition
+from diagnostics import CURRENT, attach, observed, task_run
 from evidence import VerifiedEvidence
 from llm import ChatError, ModelClient, WRS_PLAN_SCHEMA
 from library import DocumentLibrary
@@ -78,10 +80,14 @@ class CachedClient(WrsClient):
         self.reuse_library = reuse_library
         self.acquisitions: list[dict] = []
 
-    def _record(self, document: dict, name: str, source: dict, method: str) -> tuple[str, dict]:
-        record = file_evidence(document, name, source, method)
+    def _record(
+        self, document: dict, name: str, source: dict, method: str, *, filename: str | None = None,
+    ) -> tuple[str, dict]:
+        record = file_evidence(document, filename or name, source, method)
         record["saved_to_library"] = self.library is not None
         self.acquisitions.append(record)
+        if method != "downloaded" and (trace := CURRENT.get()) is not None:
+            trace.skip("download", "original_reused")
         return name, source
 
     def resolve(self, number: str, version: str) -> dict:
@@ -95,16 +101,20 @@ class CachedClient(WrsClient):
         return document
 
     def download(self, document: dict, directory: Path) -> tuple[str, dict]:
-        if self.library and self.reuse_library:
-            retained = self.library.select(document["Number"], document["Version"])
-            if retained and retained["provenance"]["origin"] == self.base and retained["document"]["ID"] == document["ID"]:
+        if self.library:
+            with self.library.lock:
+                retained = self.library.select(document["Number"], document["Version"])
+                if retained:
+                    if retained["provenance"]["origin"] != self.base or retained["document"]["ID"] != document["ID"]:
+                        raise ChatError("The saved version has a different Windchill identity. No source was substituted.", 409)
+                    record, path = self.library.file(retained["id"])
+                    return self._record(document, str(path), record["provenance"], "library", filename=record["filename"])
+                with tempfile.TemporaryDirectory(prefix="download-", dir=self.library.directory) as temporary:
+                    folder = Path(temporary)
+                    name, provenance = super().download(document, folder)
+                    retained = self.library.add(folder / name, provenance, document)
                 record, path = self.library.file(retained["id"])
-                source = record["provenance"]
-                name, _ = self.store_file(document, {
-                    "ID": source["content_id"], "FileName": source["original_filename"],
-                    "FileSize": source["bytes"],
-                }, {"encoded": base64.b64encode(path.read_bytes()).decode()}, directory)
-                return self._record(document, name, source, "library")
+                return self._record(document, str(path), record["provenance"], "downloaded", filename=record["filename"])
         key = hashlib.sha256(document["ID"].encode()).hexdigest()
         folder = self.directory / key
         manifest = folder / "source.json"
@@ -199,7 +209,8 @@ class WrsConversation:
     def __init__(
         self, base: str, directory: Path, service_factory: Callable[[dict], ChatService],
         connection_factory: Callable[[str], SourceConnection], *,
-        api_root: str | None = None, structure_root: str | None = None,
+        api_root: str | None = None, structure_root: str | None = None, fresh_qa_followups: bool = False,
+        bounded_analysis: bool = False,
     ):
         endpoints = WrsClient(base, lambda url, binary: {}, api_root=api_root, structure_root=structure_root)
         self.base = endpoints.base
@@ -212,6 +223,8 @@ class WrsConversation:
         self.library = DocumentLibrary(directory / "library", self.base)
         self.library.import_cache(directory / "cache")
         self.service_factory = service_factory
+        self.fresh_qa_followups = fresh_qa_followups
+        self.bounded_analysis = bounded_analysis
         self.connection_factory = connection_factory
         self.connection: SourceConnection | None = None
         self._client: WrsClient | None = None
@@ -251,7 +264,7 @@ class WrsConversation:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             raise ChatError("The retained source snapshot cannot be read.", 500) from None
-        return data
+        return self.library.restore_case(data)
 
     def delete_session(self, session_id: str) -> None:
         with self.lock:
@@ -265,15 +278,17 @@ class WrsConversation:
                 raise ChatError("Wait until the current answer finishes before deleting a library file.", 409)
             self.library.delete(identity)
 
-    def ask(self, session_id: str, question: str) -> dict:
+    def ask(self, session_id: str, question: str, *, continue_turn_id: str = "") -> dict:
         if not isinstance(question, str) or not 0 < len(question.strip()) <= 6000:
             raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
+        if not isinstance(continue_turn_id, str) or continue_turn_id and not re.fullmatch(r"[a-f0-9]{32}", continue_turn_id):
+            raise ChatError("A valid saved turn ID is required for continuation.", 400)
         self.store.load(session_id)
         with self.lock:
             if self.state["busy"]:
                 raise ChatError("A WRS answer is already in progress. Wait before retrying.", 409)
             self.state.update(busy=True, message="Understanding the question and conversation context…")
-        future = self.executor.submit(self._ask, session_id, question.strip())
+        future = self.executor.submit(self._ask, session_id, question.strip(), continue_turn_id=continue_turn_id)
         try:
             return future.result(timeout=280)
         except TimeoutError:
@@ -298,6 +313,7 @@ class WrsConversation:
             self._client = self._connect()
         return self._client
 
+    @observed("source_resolution")
     def _document(self, context: dict, number: str, version: str = "") -> dict:
         catalog = context.setdefault("document_rows", {})
         if number not in catalog:
@@ -442,9 +458,15 @@ class WrsConversation:
         snapshots = self.directory / "snapshots"
         snapshots.mkdir(exist_ok=True)
         path = snapshots / (data["case_id"] + ".json")
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(path)
+        if path.exists():
+            saved = self.library.restore_case(json.loads(path.read_text(encoding="utf-8")))
+            if ({key: value for key, value in saved.items() if key != "generated_at"}
+                    != {key: value for key, value in data.items() if key != "generated_at"}):
+                raise ChatError("Retained snapshot identity collision; no historical snapshot was overwritten.", 409)
+        else:
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(self.library.reference_case(data), ensure_ascii=False), encoding="utf-8")
+            temporary.replace(path)
         context["snapshot_id"] = data["case_id"]
         session["wrs_context"] = context
         self.store.save(session)
@@ -458,14 +480,25 @@ class WrsConversation:
         service = self.service_factory(data)
         service.strict_comparison_coverage = True
         service.bind_impact_citations = True
+        service.missing_impact_targets = [
+            item for item in data.get("missing_children", [])
+            if not plan["selections"] or any(
+                item["number"].upper() == s["number"].upper()
+                and s["version"] in {"", item["version"], item["version"].split(".")[0]}
+                for s in plan["selections"]
+            )
+        ]
         service.store = SessionStore(self.directory / "analysis_sessions", data["case_id"])
         service.store.save({**session, "case_id": data["case_id"]})
         legacy_mode = plan["mode"] if plan["mode"] in {
-            "conversation", "clarification", "document_qa", "change_summary", "impact_analysis",
+            "conversation", "clarification", "document_qa", "document_summary", "change_summary", "impact_analysis",
         } else "conversation"
         inner = {
             "mode": "document_qa" if previous else legacy_mode,
-            "document_ids": ids, "change_ids": [], "query": plan["query"], "clarification": "",
+            "document_ids": ids,
+            "change_ids": list(dict.fromkeys(re.findall(r"\bCHG-\d+\b", question.upper())))
+                if legacy_mode in {"change_summary", "impact_analysis"} else [],
+            "query": plan["query"], "clarification": "",
         }
         documents = [*data["parents"].values(), *data["children"]]
         if previous:
@@ -476,8 +509,16 @@ class WrsConversation:
                 *data["parents"].values(),
                 *[doc for doc in data["children"] if legacy_mode == "impact_analysis" and doc["id"] in ids],
             ]
-        elif legacy_mode == "document_qa" and ids:
+        elif legacy_mode in {"document_qa", "document_summary"} and ids:
             documents = [doc for doc in documents if doc["id"] in ids]
+        if (trace := CURRENT.get()) is not None:
+            trace.add_documents(documents)
+            if documents and not self.acquisitions:
+                trace.skip("acquisition", "retained_snapshot")
+                trace.skip("download", "retained_snapshot")
+                trace.skip("parsing", "retained_snapshot")
+            if legacy_mode in {"change_summary", "impact_analysis"}:
+                trace.skip("diff", "precomputed_snapshot_diff")
         execution = self._execution_evidence(documents) if documents else None
         result = service.ask(
             session["id"], question, plan=inner, evidence_turn=previous, tool_result=tool_result,
@@ -485,12 +526,14 @@ class WrsConversation:
             verified_evidence=VerifiedEvidence(session, self.base).context(),
         )
         turn = result["turns"][-1]
+        with self.lock:
+            self.state["last_task_retrieval"] = turn.get("retrieval_method", "not_applicable")
         if data["case_id"] != CASE_ID:
             turn["snapshot_id"] = data["case_id"]
         if previous:
             turn["mode"] = "follow_up"
         elif plan["mode"] not in {
-            "conversation", "clarification", "document_qa", "change_summary", "impact_analysis",
+            "conversation", "clarification", "document_qa", "document_summary", "change_summary", "impact_analysis",
         }:
             turn["mode"] = plan["mode"]
         return turn
@@ -620,10 +663,10 @@ class WrsConversation:
 
     def _library_answer(self, session: dict, question: str, plan: dict, context: dict) -> dict | None:
         mode = plan["mode"]
-        if mode not in {"document_qa", "change_summary"} or plan["freshness"] == "refresh":
+        if mode not in {"document_qa", "document_summary", "change_summary"} or plan["freshness"] == "refresh":
             return None
         requested = plan["selections"] or (
-            context.get("active_selections", []) if mode == "document_qa" else []
+            context.get("active_selections", []) if mode in {"document_qa", "document_summary"} else []
         ) or [{"number": context.get("number", NUMBER), "version": ""}]
         ContentAcquisition.check_count(len(requested))
         records = []
@@ -660,7 +703,7 @@ class WrsConversation:
             data = prepare_case(client, self.directory / "cases", {
                 "number": old["number"], "old_version": old["version"], "new_version": new["version"],
                 "children": [],
-            }, self.progress)
+            }, self.progress, allow_batched_changes=self.bounded_analysis)
             ids = []
         else:
             data = prepare_documents(client, self.directory / "cases", selections, context.get("number", NUMBER), self.progress)
@@ -670,6 +713,42 @@ class WrsConversation:
         turn = self._run_analysis(session, question, data, plan, ids)
         return turn
 
+    def _summary_answer(self, session: dict, question: str, plan: dict, context: dict) -> dict:
+        requested = plan["selections"] or context.get("active_selections") or [
+            {"number": context.get("number", NUMBER), "version": ""},
+        ]
+        ContentAcquisition.check_count(len(requested))
+        selections, failures = [], []
+        context.setdefault("cache_id", uuid.uuid4().hex)
+        for item in requested:
+            try:
+                record = self.library.select(item["number"], item["version"]) if plan["freshness"] != "refresh" else None
+                doc = record["document"] if record else self._document(context, item["number"], item["version"])
+                known = context.setdefault("resolved", [])
+                if not any(d["ID"] == doc["ID"] for d in known):
+                    known.append(doc)
+                exact = {"number": doc["Number"], "version": doc["Version"]}
+                if exact in selections:
+                    raise ChatError("Multiple summary targets resolve to the same exact version.", 409)
+                selections.append(exact)
+            except ChatError as error:
+                if error.status in {401, 403, 409}:
+                    raise
+                failures.append({**item, "stage": "metadata_resolution", "error_type": type(error).__name__,
+                                 "reason": "Requested version could not be resolved; no version was substituted."})
+        cached = self._cached_client(context, refresh=plan["freshness"] == "refresh")
+        data = prepare_documents(cached, self.directory / "cases", selections, context.get("number", NUMBER),
+                                 self.progress, context.get("tree"), allow_partial=True)
+        if failures:
+            data.setdefault("summary_failures", []).extend(failures)
+            data["case_id"] = hashlib.sha256(json.dumps(
+                [data["case_id"], failures], sort_keys=True).encode()).hexdigest()[:20]
+        self._save_snapshot(session, context, data)
+        context["active_selections"] = requested
+        session["wrs_context"] = context
+        ids = [doc["id"] for doc in [*data["parents"].values(), *data["children"]]]
+        return self._run_analysis(session, question, data, plan, ids)
+
     def _answer(self, session: dict, question: str, plan: dict, context: dict) -> dict:
         mode = plan["mode"]
         number = context.get("number", NUMBER)
@@ -677,6 +756,19 @@ class WrsConversation:
             return plain_turn(question, localized(question, "Clarification", "确认一下"), plan["clarification"], mode)
         if mode == "conversation":
             return self._run_analysis(session, question, empty_case(), plan, [])
+        if mode == "document_summary":
+            return self._summary_answer(session, question, plan, context)
+        if mode == "follow_up" and self.fresh_qa_followups:
+            explanation = bool(re.search(
+                r"\b(?:explain|clarify|rephrase|translate|repeat)\b.*(?:answer|that|again|previous|above)|"
+                r"(?:解释|翻译).*(?:回答|刚才|上面)|再说一遍", question, re.I,
+            ))
+            new_content = bool(re.search(
+                r"\b(?:body|clause|section|purpose|scope|requirements?|exceptions?|conditions?|definition)\b|"
+                r"正文|章节|目的|范围|条款|例外|条件|定义", question, re.I,
+            ))
+            if not explanation or new_content:
+                return self._answer(session, question, {**plan, "mode": "document_qa"}, context)
         if mode == "follow_up":
             previous = next((turn for turn in reversed(session["turns"]) if turn["status"] == "complete"), None)
             if not previous:
@@ -823,15 +915,20 @@ class WrsConversation:
             return turn
 
         if mode in {"change_summary", "impact_analysis"}:
-            if mode == "change_summary" and len(plan["selections"]) == 2:
-                if any(not item["version"] for item in plan["selections"]):
+            parent_selections = [s for s in plan["selections"] if s["number"].upper() == number.upper()]
+            if (mode == "change_summary" and len(plan["selections"]) == 2) or (
+                    mode == "impact_analysis" and parent_selections):
+                requested_pair = plan["selections"] if mode == "change_summary" else parent_selections
+                if len(requested_pair) != 2 or any(not item["version"] for item in requested_pair):
                     raise ChatError("Select two explicit versions or request the latest major pair.", 422)
-                exact_pair = self._selections(plan, context)
+                exact_pair = self._selections({**plan, "mode": "change_summary", "selections": requested_pair}, context)
                 old, new = [self._document(context, item["number"], item["version"]) for item in exact_pair]
                 context.update(old=old, new=new)
             else:
                 old, new = self._pair(context)
-            selections = [] if mode == "change_summary" else self._selections(plan, context)
+            selections = [] if mode == "change_summary" else self._selections({
+                **plan, "selections": [s for s in plan["selections"] if s not in parent_selections],
+            }, context)
             if mode == "change_summary" and any(item["version"] and item["version"] not in {
                 old["Version"], old["Revision"], new["Version"], new["Revision"],
             } for item in plan["selections"]):
@@ -851,7 +948,7 @@ class WrsConversation:
                 self.library.is_deleted(available[(item["number"], item["version"])]["provenance"]["object_id"])
                 for item in wanted
             )
-        suitable = suitable and (mode == "document_qa" or data["source_mode"] != "wrs_documents")
+        suitable = suitable and (mode in {"document_qa", "document_summary"} or data["source_mode"] != "wrs_documents")
         if mode == "impact_analysis":
             retained_tree = data["scenario"].get("document_tree", {}) if data else {}
             suitable = suitable and (
@@ -862,14 +959,17 @@ class WrsConversation:
         if not suitable or plan["freshness"] == "refresh":
             self.stage = "Document retrieval and parsing"
             cached = self._cached_client(context, refresh=plan["freshness"] == "refresh")
-            if mode == "document_qa":
+            if mode in {"document_qa", "document_summary"}:
                 data = prepare_documents(cached, self.directory / "cases", wanted, number, self.progress, context.get("tree"))
             else:
                 data = prepare_case(cached, self.directory / "cases", {
                     "number": number, "old_version": old["Version"], "new_version": new["Version"],
                     "children": selections,
                 }, self.progress, tree=context.get("tree") if mode == "impact_analysis" else None,
-                    major_revisions=mode == "impact_analysis" or len(plan["selections"]) != 2)
+                    major_revisions=not (len(parent_selections) == 2 or
+                                         mode == "change_summary" and len(plan["selections"]) == 2),
+                    allow_batched_changes=self.bounded_analysis,
+                    allow_partial_children=self.bounded_analysis and mode == "impact_analysis")
             self._save_snapshot(session, context, data)
         ids = [doc["id"] for doc in [*data["parents"].values(), *data["children"]]
                if any(doc["provenance"]["number"] == item["number"] and doc["provenance"]["version"] == item["version"] for item in selections)]
@@ -878,9 +978,40 @@ class WrsConversation:
         turn = self._run_analysis(session, question, data, plan, ids)
         return turn
 
-    def _ask(self, session_id: str, question: str) -> dict:
+    def _continued_plan(self, session: dict, question: str, turn_id: str) -> dict:
+        turn = next((t for t in session["turns"] if t["id"] == turn_id), None)
+        if not turn or turn.get("status") != "complete" or turn["question"] != question:
+            raise ChatError("Continuation must reference this conversation's exact saved question and successful turn.", 409)
+        plan = turn.get("wrs_plan", {})
+        if plan.get("mode") not in {"document_summary", "change_summary", "impact_analysis"}:
+            raise ChatError("Only saved summary, comparison and impact work can be continued.", 400)
+        if not turn.get("snapshot_id") or turn["snapshot_id"] != session.get("wrs_context", {}).get("snapshot_id"):
+            raise ChatError("The current source snapshot differs from that work. Select its exact versions explicitly; no scope was substituted.", 409)
+        data = self.snapshot(session["id"], turn["snapshot_id"])
+        if data is None:
+            raise ChatError("The exact retained source snapshot is unavailable.", 409)
+        documents = [*data["parents"].values(), *data["children"]]
+        if plan["mode"] == "document_summary":
+            wanted = {d["document_id"] for d in turn["summary_report"]["documents"]}
+            selected = [d for d in documents if d["id"] in wanted]
+            if len(selected) != len(wanted):
+                raise ChatError("Some unfinished targets have no retained exact content identity; retry their explicit document versions.", 409)
+        else:
+            selected = [data["parents"][side] for side in ("old", "new")]
+            if plan["mode"] == "impact_analysis":
+                wanted = set(turn["impact_work"]["source_identities"])
+                selected.extend(d for d in data["children"] if d["id"] in wanted)
+        selections = [{"number": d["provenance"]["number"], "version": d["provenance"]["version"]} for d in selected]
+        if plan["mode"] == "impact_analysis":
+            selections.extend({"number": item["number"], "version": item["version"]}
+                              for item in turn["impact_work"].get("unavailable_targets", []))
+        return {**plan, "freshness": "reuse", "selections": selections}
+
+    @task_run
+    def _ask(self, session_id: str, question: str, *, continue_turn_id: str = "") -> dict:
         started = time.monotonic()
         session = self.store.load(session_id)
+        previous_turn_count = len(session["turns"])
         self._client = None
         self.metadata_checks = {}
         self.acquisitions = []
@@ -930,8 +1061,17 @@ class WrsConversation:
                                "key_points": [point for point in points if point][:12]},
                     "tool_result": saved.get("tool_evidence"),
                 })
-            plan = planner.client.plan(question, catalog, history)
+            if continue_turn_id:
+                plan = self._continued_plan(session, question, continue_turn_id)
+                if (trace := CURRENT.get()) is not None:
+                    trace.skip("routing", "validated_saved_plan_continuation")
+            else:
+                plan = planner.client.plan(question, catalog, history)
             validate_wrs_plan(plan)
+            if (trace := CURRENT.get()) is not None:
+                trace.task = {
+                    "document_qa": "qa", "document_summary": "summary", "change_summary": "comparison", "impact_analysis": "impact",
+                }.get(plan["mode"], plan["mode"])
             if plan["mode"] == "clarification" and plan["selections"]:
                 session["read_task_draft"] = {"goal": question, "targets": deepcopy(plan["selections"])}
             if plan["mode"] in {"metadata", "tree_count", "tree_list"} and len(plan["selections"]) > 1:
@@ -1001,6 +1141,8 @@ class WrsConversation:
             try:
                 session["title"] = session["turns"][0]["question"][:80] if session["turns"] else session["title"]
                 session["updated_at"] = now()
+                if len(session["turns"]) > previous_turn_count:
+                    attach(session["turns"][-1])
                 self.store.save(session)
             finally:
                 with self.lock:

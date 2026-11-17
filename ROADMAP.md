@@ -181,6 +181,121 @@ Also record runtime and token usage on large documents.
 
 ## 7. Progress log
 
+### 2026-11-16 - Authorized usable-demo hardening and embedding integration
+
+Preserved the pre-existing dirty storage/dedup/S0-S5 work and recorded its starting
+patch/hashes outside Git. User explicitly authorized code changes, the existing
+company embedding/model services and necessary local tools; the prior round's
+eight-call/no-embedding restriction was not reused as a current blocker.
+
+WRS QA/impact now use lazy, shared keyword/vector retrieval with stable original
+source mapping. Added safe generation/summary handling, actual-budget admission,
+smaller atomic context packages, exact CHGs and validated saved-turn continuation.
+Added native XLS and local OCR dependencies, a one-command demo launcher, explicit
+large-file capacity, parser-aware snapshot identities and disposable non-synced
+preparation metadata. No state/original migration or automatic Git operation.
+
+Final suite: **488/488 passed, 120.804 s**, isolated state/external-network guard.
+Actual localhost WRS summary, QA and comparison passed execution/citation checks;
+a 134-page PDF QA passed. CHG-20 x RPSGL001 AC.6 returned `review_required` with
+both parent sides/child evidence; exact continuation reused one pair with no new
+model/embedding call. These are limited engineering acceptance, not accuracy.
+
+Both 81440885 parents/three children now parse. For 81453343, AP.5/ten children
+parse; AN.3 and D0000399409 C.6 still return upstream HTTP 500. Missing evidence
+and over-budget work remain explicit, never no-impact. Old originals, history,
+snapshots, baseline and three source-exact replay controls were preserved.
+See [current progress](./docs/PHASE5_PROGRESS.md) and
+[implementation report](./docs/PHASE5_IMPLEMENTATION_REPORT.md) for precise
+calls, tests, scope and remaining limitations.
+
+### 2026-11-16 Phase 5 final offline gate and S6 decision
+
+Continuous authorized S2-S5 implementation is offline-tested; S0/S1 and existing
+storage/deduplication changes remain preserved. S6's evidence gate is evaluated,
+but algorithm experiments remain blocked/pending: no task gold labels, no
+online-call authorization and no retained identities for roots 81440885,
+81453343 or 81457273. No new retrieval algorithm/model/dependency was enabled.
+
+Final related gate: 123/123 (16.692s); full gate **431/431 (96.964s)**,
+including 71 new S2-S5 regressions. S6 related storage/evaluation gate: 38/38.
+Final per-test timings were saved; the earlier S5 hour-long outlier remains
+unexplained, not a claim about application latency. Four synthetic task panels
+and summary/comparison retries passed browser smoke with zero page errors.
+
+Summary requests now omit optional temperature without hidden retries, budget
+exact adapter JSON-body bytes and invalidate reuse on model/endpoint/prompt-policy
+changes. Legacy completion defaults and nine compatible call sites are preserved.
+Final read-only audit: 365 protected files unchanged, including 363 actual state
+files, 12 originals and frozen evaluation assets; all three old source controls
+remain exact. Seven-summary planning: 1,921 blocks / 95,644 characters /
+28 windows, batch/single parity, no generation-quality measurement.
+Retained impact planning exposes 1 ready / 5 no-candidate / 162
+joint-context-budget pending of 168 pairs, zero model-checked. One retained QA
+request is blocked for known required-context gaps. These are not quality passes.
+
+See [implementation report](./docs/PHASE5_IMPLEMENTATION_REPORT.md) and
+[progress](./docs/PHASE5_PROGRESS.md) for files, limits and pending acceptance.
+No live model/embedding/Windchill request, baseline overwrite, migration,
+real-state cleanup or commit. Stop after safe offline delivery; online and
+business acceptance remain pending.
+
+### 2026-11-16 Phase 5 S5: paired impact work and strict joint source binding
+
+Every requested Parent-change x Child now has explicit readiness/model-check
+status. Structural closure binds both applicable parent diff sides/conditions
+and the exact child. Missing, reference-only, candidate-free or pending work
+cannot establish no impact. Existing assessment values remain unchanged.
+WRS bounded mode now admits S4 batches above the old 40-change transport cap and
+keeps per-child acquisition failures as missing metadata, never fake originals.
+Related 202/202; final new cases 20/20; full offline suite 429/429. The full-gate
+wall time was an outlier (3626.051s), not a measured application latency claim;
+cause is not inferred. No real service request or business-quality acceptance.
+The three proposed roots 81440885, 81453343 and 81457273 have no retained catalog identity;
+S6 will remain evidence-gated rather than enable unproven algorithms.
+
+### 2026-11-16 Phase 5 S4: shadow alignment and explicit interpretation scope
+
+Added unique-path/exact-text shadow alignment with ambiguity/reorder/unmatched
+events, without replacing the whole-document diff or old CHGs. XLSX remains
+physical-row based. Complete computed differences and bounded model batches are
+separate; oversized hunks/pending batches are explicit, secondary presentation
+is not counted as interpretation, and retry resumes verified prior batch work.
+Related 148/148; full offline suite 409/409 (93.482s). Controlled 51-change
+coverage is 20 interpreted / 31 pending on the first run, all 51 computed;
+not a business explanation-accuracy metric. No online request or state change.
+Continue S5; details and changed files in the recovery progress document.
+
+### 2026-11-16 Phase 5 S3: structural QA closure
+
+Application-created services enable a versioned lexical/section QA policy;
+legacy selector calls remain stable for saved controls. Every document retains
+its own candidate/status ledger. Body/unknown preference does not drop unknown;
+section/ancestor/header closure and bounded fallback windows report necessary
+omissions. Known incomplete required context blocks definitive model generation.
+Production fresh factual follow-ups reselect; explanation-only reuse remains.
+Related 207/207; final new cases 14/14; full offline suite 396/396 (100.363s).
+No new retrieval algorithm, embedding call, old baseline/CHG/snapshot update or
+business-quality claim. Continue S4 under the current execution authority.
+
+### 2026-11-16 Phase 5 S2: independent document summaries
+
+Latest [execution authority](./PHASE5_EXECUTION.md) permits continuous offline
+S2-S6, superseding historical per-step confirmation below. S0/S1 were retained,
+not repeated; pre-S2 dirty changes and state/baseline hashes were recorded.
+
+Explicit summary routing now uses ordered per-document structure windows,
+including all unknown/history roles, with bounded calls/input/output/time,
+original quote/source binding, independent failures and successful-unit retry.
+Final assembly is deterministic; processing, local generation and final content
+retention are distinct. No QA ranker, diff, impact logic or old plan was changed.
+Relevant gate 181/181; final new-summary gate 22/22; full offline suite 382/382
+(104.082s). Seven real retained documents plan 1,921 blocks / 95,644 characters
+in 28 windows; each plan equals its single-document counterpart. This is mapping,
+not summary-quality improvement. Three S0 controls remain source-exact. No live
+model/embedding/Windchill request, baseline update, migration or commit.
+See [progress](./docs/PHASE5_PROGRESS.md) for files, reports, limits and next S3 work.
+
 | Phase | Status | Branch / tag | Notes |
 |---|---|---|---|
 | 0 Extensibility review | Complete; test gate unblocked | `feature/phase0-extensibility-review` | Design written first. Initial full suite blocked by missing N/AY originals. User-authorized historical block snapshots now preserve every existing assertion; all 261 tests pass. See fixture resolution below. |
@@ -252,3 +367,167 @@ business acceptance for those documents are still unverified.
 
 **Stopped before Phase 5.** No production ranking, chunking, threshold, fusion,
 embedding-input or reranking changes were made. No merge, tag or push performed.
+
+### 2026-11-12 Phase 3 correction: shared originals and independent deduplication
+
+Live observation identified a missed storage requirement: ordinary new
+conversations reused downloaded library bytes but copied them into each case;
+first downloads also wrote a per-conversation binary cache. Explicit refresh
+bypassed reuse and re-downloaded unchanged versions. A regression reproduced
+one download but four stored originals across two conversations.
+
+Corrected acquisition uses the shared library path directly, downloads only
+missing exact versions via temporary library staging, and retains one immutable
+file per content hash. Catalog identities include environment, document number,
+exact version and hash; equal bytes never merge version/provenance records.
+Refresh rechecks live metadata/relations without retransmitting an unchanged
+library version. Conversations' document snapshots use number/version/hash/block
+references to shared historical extracted evidence; old IDs/citations remain
+readable, including after deleting active library originals.
+
+Added [hash-based deduplication](demo/deduplicate_state.py), separate from
+[state-path migration](demo/state_config.py). `WC_STATE_DIR` defaults to
+`C:\wc-state`, outside OneDrive. The optional migration command requires stopped
+servers and an empty destination, preserves the old state, and never copies its
+case/cache original-file trees. **Relocation alone is not deduplication.**
+
+The actual project dry run found **331 binary instances / 12 distinct hashes**.
+Keep 12 verified library originals; **319 exact duplicate candidates** (208 case
+and 111 cache), **358,955,038 bytes / 342.33 MiB**, affect eight primary
+conversations and 92 snapshot-reference updates. Source identities such as
+QPR00029 M.8/M.9 and RPSGL001 AC.3/AC.6 remain separately preserved.
+The full report lists exact retained/candidate paths, content hashes, provenance
+and affected conversation IDs. **No actual files were deleted, references
+rewritten or state migrated; user confirmation is required before cleanup.**
+
+Before approved cleanup, the reviewed file/metadata/catalog fingerprint must
+still match. Missing canonical sources are imported first; historical snapshots
+and cache manifests are converted to shared references; restored evidence is
+verified unchanged. Only the named, hash-verified binary copies may then be
+removed. Project inputs, databases, transcripts and unknown files are protected.
+
+Full suite: **316 tests passed** in 111.102 seconds. New tests verify one download,
+extraction and stored copy across conversations; old evidence/citation text after
+fixture cleanup and restart; separate identities sharing bytes; stale/corrupt
+plan rejection; and migration independent of deleting old duplicates.
+Architecture and demo guide updated. No retrieval/RAG changes or Phase 5 work.
+
+Additional real-history check: all **92 actual snapshots** were converted and
+restored exactly in a temporary shared SQLite database, with zero original-file
+copies and no real snapshot edits. The current storage scan includes the three
+named FMEA versions that were unavailable at the earlier format checkpoint;
+business acceptance/summaries were not re-evaluated here. An unrelated live
+conversation metadata change invalidated the initial fingerprint; the final
+dry-run report was refreshed with unchanged duplicate counts. Stop the server
+and regenerate/review a plan if state changes again before approved cleanup.
+
+### 2026-11-12 approved execution: real deduplication, no path migration
+
+The user confirmed the service was stopped and authorized real cleanup. The
+actual state remains the project's `demo/state`, persistently pinned in ignored
+`demo/.env.state`; startup does not silently switch to an empty `C:\wc-state`.
+
+Verified 311 file/SQLite backups at
+`C:\Users\777701\wc-backups\dedup-20261112-1537`, with manifest, reviewed plan
+and tested rollback instructions. Backup canonical originals can reconstruct
+all removed copies at their exact paths. A new strict dry run was generated and
+matched against the backup before application. Missing/hash/history/environment
+errors stop cleanup; persisted references and all candidate hashes are verified
+before any binary deletion.
+
+**Actual result:** 319 duplicate binaries removed (358,955,038 bytes / 342.33
+MiB); 12 originals remain, zero duplicate groups/candidates and zero pending
+snapshot conversions. All containing directories and project inputs were kept.
+WRS state logical size decreased from 425,454,318 to 43,349,086 bytes:
+382,105,232 bytes / 364.40 MiB net, excluding the separate backup.
+
+All 92 historical/case snapshots restore exactly; eight conversations and 1,350
+citation sources verified; all 21 catalog identities/provenance rows and 12
+canonical hashes unchanged. Application readers verified 17 historical snapshot
+reads across both source environments without network/model calls. Four legacy
+windchill13 conversation namespaces were corrected from explicit original
+provenance, without mixing old-environment history into dev or changing answers.
+
+Final full suite: **322 tests passed in 86.125 seconds**, after the user closed
+an unrelated exclusive lock on the original parent input. Backup/rollback,
+missing-file stops, persisted reference integrity, namespace preservation and
+local state pinning are covered by regression tests. Architecture and demo
+guide updated. The service remains stopped; restart uses the explicit existing
+state root. No storage migration or RAG/Phase 5 changes.
+
+### 2026-11-16 Phase 5 S0 only: diagnostics and offline task contracts
+
+The user approved the overall [Phase 5 design](./docs/PHASE5_DESIGN.md) and
+authorized S0 only. Before editing, the existing dirty worktree was recorded as
+a binary patch plus a SHA-256 manifest outside Git. Existing storage/deduplication
+changes were preserved; no files were reverted or committed.
+
+Added context-local task/run diagnostics around existing calls: stage timings
+and outcomes, exact environment/document identity, candidate/expansion/final
+counts, measurable character/item omissions, actual/configured retrieval policy,
+and whitelisted provider usage. Unavailable usage/input-token budgets remain
+`unknown`; no estimates, prompts, source text or credentials are logged.
+Non-retrieving paths explicitly report retrieval `not_applicable`.
+No extra Windchill/model/embedding calls or new dependencies are introduced.
+
+Added a separate summary/QA/comparison/impact case/report contract and a
+read-only retained-plan selection replay CLI. Business quality stays `unlabeled`
+without judgments and is never inferred from Recall or technical parity.
+The seven-document summary failure remains a control: 21 seeds, 28 expanded
+blocks, 24 sources, 526 characters, with identical saved IDs/order/text.
+Two authorized historical QA controls also preserve source IDs/order/text.
+No private originals, conversations, state or retained-input copies enter Git.
+
+An immutability regression exposed re-saving equivalent snapshots with a new
+timestamp. Existing snapshot bytes are now reused; conflicting identity stops
+without overwrite. Unexpected exceptions cannot add diagnostics to old turns.
+This does not change source/reference IDs, deduplication or environment isolation.
+
+Validation: **18 new S0 tests; 226 related tests passed in 37.294 seconds;
+340 full-suite tests passed in 89.697 seconds**. External test connections were
+blocked; state was isolated. All **363 real retained-state files**, including
+**12 shared originals**, match the starting hashes; the old retrieval baseline
+SHA-256 remains `f92f75706e7c05732664f45843eceb00f320a85e782a3195b7d2c67ed70d46af`.
+Architecture, demo guide and design status updated. No retrieval, summary
+selection, diff or impact-decision logic changed; no server restart, online
+acceptance, path migration or cleanup occurred. **Stopped after S0; S1-S6 require
+confirmation.** Engineering prerequisites for S1 are in place, but business
+labels, parser completeness and live endpoint behavior are not certified.
+
+### 2026-11-16 Phase 5 S1 only: independent structural sidecars
+
+User approval is limited to S1; S2-S6 remain unstarted. Recorded a new pre-S1
+worktree patch and 409-file hash manifest outside Git, retaining all storage/
+deduplication and S0 changes. Added only [structure](./demo/structure.py),
+[offline builder](./demo/build_structure.py) and [tests](./demo/test_structure.py);
+no existing Python source or assertion was changed, and no files were committed.
+
+Sidecars map immutable block references to evidence-backed outline/path/role and
+table/sheet/row/header information. Native DOCX/XLSX metadata is read-only and
+must map to the existing representation. Cache identity isolates full source,
+parser representation, policy and metadata mode. Character spans are zero-based
+Unicode code points with exclusive ends and validated bounds. No first-N
+exclusion or keyword-based whole-section revision labeling is used.
+DOC/PDF ambiguous structure and unstyled labels remain unknown/candidates.
+
+Seven authorized documents produce 1,921 mapped blocks, 324 outline nodes and
+17 unconfirmed label candidates; **1,429 block roles remain unknown**. These
+are mapping/count observations, **not structure-classification accuracy**.
+FMITW015 Purpose/Scope/Procedure match P0045/P0047/P0085 as candidates only:
+DOC hierarchy/body ranges and original visual completeness are not certified.
+Private sidecars and reports remain outside state/Git; originals are not copied.
+
+Validation: **20 new tests; 107 related tests passed in 19.311 seconds;
+360 full-suite tests passed in 108.924 seconds**. External test network was
+blocked and state isolated; new files have no Pylance diagnostics. All seven real
+cache entries rebuild byte-identically. S0 summary and both QA controls preserve
+final source IDs/order/text (24/526, 3/348, 24/2250 sources/characters).
+All **363 real-state files**, **12 shared originals**, old baseline and existing
+Python files retain pre-S1 hashes. Docs, architecture and demo guide updated.
+
+No routing, selection, ranking, embedding input, diff, impact, prompt or final
+source behavior changed; no online requests, parser replacement/OCR, state
+migration, cleanup or restart occurred. **Stopped at S1.** Technical S2
+groundwork exists, but unknown regions cannot be excluded as non-body and
+business labels/original-file completeness checks remain pending. No summary
+quality improvement is claimed.

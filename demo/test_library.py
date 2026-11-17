@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app import LocalHandler
 from chat import ChatService
+from documents import extract
 from library import DocumentLibrary
 from llm import ChatError, ModelConfig
 from test_chat import answer_for, mock_model_client
@@ -187,6 +188,41 @@ class LibraryTests(unittest.TestCase):
         self.workspace.delete_session(session["id"])
         self.assertEqual(self.workspace.library.get(record["id"])["filename"], "D100_C.1.docx")
         self.assertEqual(before["children"][0]["provenance"]["version"], "C.1")
+
+    def test_two_conversations_download_once_and_store_only_one_original(self):
+        plan = plan_for("document_qa", [{"number": "D100", "version": "C.1"}])
+        with patch.object(self.model, "plan", return_value=plan), patch("content.extract", wraps=extract) as extraction:
+            for _ in range(2):
+                session = self.workspace.store.create()
+                result = self.workspace.ask(session["id"], "Summarize D100 C.1.")
+                turn = result["turns"][-1]
+                self.assertEqual(turn["status"], "complete", turn.get("error"))
+                self.assertTrue(turn["sources"])
+            self.assertEqual(extraction.call_count, 1)
+        self.assertEqual(sum(binary for _, binary in self.browser.transport.calls), 1)
+        originals = list(self.root.rglob("*.docx"))
+        self.assertEqual(len(originals), 1, [str(path.relative_to(self.root)) for path in originals])
+        self.assertEqual(originals[0].parent, self.root / "library" / "files")
+        for path in (self.root / "snapshots").glob("*.json"):
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            document = saved["children"][0]
+            self.assertNotIn("blocks", document)
+            self.assertTrue(document["block_ids"])
+            self.assertEqual(document["number"], "D100")
+            self.assertEqual(document["version"], "C.1")
+
+    def test_same_object_and_bytes_do_not_collapse_distinct_version_labels(self):
+        record = self.seed(2)
+        _, original = self.workspace.library.file(record["id"])
+        source = {**record["provenance"], "version": "C.2"}
+        document = {**record["document"], "Version": "C.2"}
+        path = self.root / "D100_C.2.docx"
+        path.write_bytes(original.read_bytes())
+        other = self.workspace.library.add(path, source, document)
+        self.assertNotEqual(other["id"], record["id"])
+        self.assertEqual(self.workspace.library.select("D100", "C.2")["id"], other["id"])
+        self.assertEqual(len(self.workspace.library.list()), 2)
+        self.assertEqual(len(list((self.root / "library" / "files").glob("*.docx"))), 1)
 
     def test_explicit_saved_versions_compare_in_requested_order_offline(self):
         self.seed(0)

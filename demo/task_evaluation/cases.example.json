@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "description": "Synthetic format examples only; not private retained inputs or business-quality labels.",
+  "cases": [
+    {
+      "schema_version": 1,
+      "id": "synthetic-summary",
+      "task": "summary",
+      "input": {"environment": "local", "snapshot_id": "synthetic", "document_ids": ["D100_A"]},
+      "quality_labels": {
+        "topic_coverage": {"status": "unlabeled"},
+        "factual_support": {"status": "unlabeled"},
+        "conditions": {"status": "unlabeled"},
+        "body_history_separation": {"status": "unlabeled"},
+        "usefulness": {"status": "unlabeled"}
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "synthetic-qa",
+      "task": "qa",
+      "input": {"environment": "local", "snapshot_id": "synthetic", "document_ids": ["D100_A"]},
+      "quality_labels": {
+        "correctness": {"status": "unlabeled"},
+        "completeness": {"status": "unlabeled"},
+        "conditions": {"status": "unlabeled"},
+        "citation_support": {"status": "unlabeled"},
+        "appropriate_abstention": {"status": "unlabeled"}
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "synthetic-comparison",
+      "task": "comparison",
+      "input": {"environment": "local", "snapshot_id": "synthetic", "document_ids": ["P100_A", "P100_B"]},
+      "quality_labels": {
+        "alignment": {"status": "unlabeled"},
+        "change_coverage": {"status": "unlabeled"},
+        "interpretation": {"status": "unlabeled"}
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "synthetic-impact",
+      "task": "impact",
+      "input": {"environment": "local", "snapshot_id": "synthetic", "document_ids": ["P100_A", "P100_B", "D100_A"]},
+      "quality_labels": {
+        "decision_correctness": {"status": "unlabeled"},
+        "critical_misses": {"status": "unlabeled"},
+        "dual_evidence_support": {"status": "unlabeled"},
+        "actionability": {"status": "unlabeled"}
+      }
+    }
+  ]
+}

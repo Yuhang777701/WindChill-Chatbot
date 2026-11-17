@@ -194,7 +194,16 @@
     const notes = [...(turn.comparison_notes || []), ...answerNotes(turn)];
     const limitations = notes.length ? `<details class="comparison-secondary"><summary>Scope and source notes</summary><ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul></details>` : "";
     const followUps = answer.follow_up_questions.slice(0, 3).map((question) => `<button class="follow-up" data-prompt="${esc(question)}">${esc(question)} ↗</button>`).join("");
-    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">Revision comparison</span></div><div class="answer-body"><h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}<p class="answer-summary">${esc(answer.summary)}</p>${overview}${primary.map((group, index) => groupCard(group, index + 1)).join("")}${uncertainHtml}${raw}${limitations}${sourceList()}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div></div></article>`;
+    const work = turn.comparison_work;
+    const ledger = work ? `<aside class="limitations"><strong>Comparison processing scope</strong><p>${work.computed_changes} computed changes;
+      ${work.model_interpreted_ids.length} substantive changes locally interpreted; ${work.pending_ids.length} pending.
+      Secondary/raw groups are not model interpretations. Shadow alignment does not replace the original diff.</p>
+      <p>Shadow events: ${turn.comparison_shadow.events.length}; ambiguity observations: ${turn.comparison_shadow.ambiguities.length}. Semantic alignment remains unlabeled.</p>
+      <details><summary>All interpretation batches</summary>${work.batches.map((batch, index) =>
+        `<section><h4>Batch ${index + 1}: ${esc(batch.status)} · ${batch.change_ids.length} changes</h4>
+        ${batch.answer ? batch.answer.change_groups.filter(group => group.kind === "substantive").map(groupCard).join("") : `<p>${esc(batch.reason)}</p>`}</section>`).join("")}</details>
+      ${work.pending_ids.length ? `<button class="text-button" data-prompt="${esc(turn.question)}" data-continue-turn="${esc(turn.id)}">Interpret next pending batch</button>` : ""}</aside>` : "";
+    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">Revision comparison</span></div><div class="answer-body"><h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}${ledger}<p class="answer-summary">${esc(answer.summary)}</p>${overview}${primary.map((group, index) => groupCard(group, index + 1)).join("")}${uncertainHtml}${raw}${limitations}${sourceList()}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div></div></article>`;
   }
   function renderReadTask(turn) {
     const task = turn.task_evidence;
@@ -232,8 +241,45 @@
   }
   function renderAnswer(turn) {
     const answer = turn.answer;
+    if (turn.summary_report) {
+      const {citations, sourceList} = citationRenderer(turn);
+      const report = turn.summary_report;
+      const documents = report.documents.map(doc => {
+        const fields = ["purpose", "scope", "main", "conditions", "exceptions", "revision_history", "administrative"].map(field => {
+          const claims = doc.final_claims.filter(claim => claim.field === field);
+          return `<h4>${esc(field.replaceAll("_", " "))}</h4>${claims.length
+            ? `<ul>${claims.map(claim => `<li>${esc(claim.text)}${citations([claim.source_id])}</li>`).join("")}</ul>`
+            : "<p>Not established from generated claims; absence from the original is not asserted.</p>"}`;
+        }).join("");
+        const incomplete = doc.units.filter(unit => unit.status !== "generated");
+        return `<details class="impact-document" open><summary>${esc(doc.document_id)} · ${esc(doc.status)}</summary>
+          <div class="document-detail"><p>Text planned / sent for processing / locally summarized: ${esc(doc.planned_characters ?? 0)} / ${esc(doc.processed_characters ?? 0)} / ${esc(doc.locally_generated_characters ?? 0)} characters.
+          Final key-content retention: unlabeled. “Complete” describes retained-text processing only, not semantic or original-file completeness.</p>
+          ${doc.reason ? `<p>${esc(doc.reason)}</p>` : ""}${doc.reasons?.length ? `<p>${esc(doc.reasons.join("; "))}</p>` : ""}${fields}
+          ${incomplete.length ? `<p>Unfinished windows: ${incomplete.length}</p><ul>${incomplete.map(unit => `<li>${esc(unit.status)}: ${esc(unit.reason)} · ${esc(unit.block_refs.map(ref => `${ref.block_id}[${ref.start}:${ref.end}]`).join(", "))}</li>`).join("")}</ul>` : ""}
+          ${doc.omitted_claims?.length ? `<p>Final output budget omitted ${doc.omitted_claims.length} generated claims; see exported ledger.</p>` : ""}</div></details>`;
+      }).join("");
+      return `<article class="assistant-message"><div class="assistant-heading">Impact Copilot · Document summary</div>
+        <div class="answer-body"><h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}
+        <p>Ordered per-document windows; unknown content retained. Body, history and administrative claims are displayed separately. Quality remains unverified.</p>
+        ${documents}${sourceList()}<div class="answer-tools"><button class="text-button" data-prompt="${esc(turn.question)}" data-continue-turn="${esc(turn.id)}">Retry unfinished windows</button>
+        <button class="text-button" data-export-turn="${esc(turn.id)}">Export answer and processing ledger</button></div></div></article>`;
+    }
     if (Array.isArray(answer.change_groups)) return renderComparison(turn);
     const {citations, sourceList} = citationRenderer(turn);
+    const qaCoverage = turn.qa_policy ? `<aside class="limitations"><strong>Per-document QA evidence scope</strong><ul>${turn.coverage.map(row =>
+      `<li>${esc(row.document_id)}: ${esc(row.status)} · ${row.source_ids.length} sources · ${row.necessary_context_missing.length} required blocks omitted · ${row.unselected_heading_targets.length} heading targets pending.
+      ${row.multiple_heading_matches ? "Multiple heading matches; no unique semantic alignment asserted." : ""}
+      Provisional windows/headers do not establish complete clause context.</li>`).join("")}</ul></aside>` : "";
+    const impactWork = turn.impact_work ? `<aside class="limitations"><strong>Parent-change × Child work scope</strong>
+      <p>${turn.impact_work.requested_pairs} requested pairs; ${turn.impact_work.ready_pairs} evidence packages selected;
+      ${turn.impact_work.model_checked_pairs} checked pairs; ${turn.impact_work.newly_processed_pairs || 0} new validated responses;
+      ${turn.impact_work.reused_pairs || 0} retained from previous runs. None of these counts measures business correctness.</p>
+      <details><summary>Pair-by-pair status and unfinished scope</summary><ul>${turn.impact_work.pairs.map(pair =>
+        `<li>${esc(pair.change_id)} × ${esc(pair.document_id)}: ${esc(pair.status)} · ${esc(pair.model_status)}.
+        ${esc(pair.reason || "")} No candidates/unprocessed/reference-only evidence does not establish no impact.</li>`).join("")}</ul></details>
+      <button class="text-button" data-prompt="${esc(turn.question)}" data-continue-turn="${esc(turn.id)}">Continue unfinished impact work</button>
+      <p>Repeats the same exact scope and reuses validated checks only. Evidence that cannot fit still requires a narrower explicit scope.</p></aside>` : "";
     const summaryCitations = citations(answer.citations);
     const changes = answer.parent_changes.length ? `<h3 class="section-heading">${icon("compare")}Key parent changes</h3>${answer.parent_changes.map((change) =>
       `<div class="parent-change"><span class="change-code">${esc(change.change_id)}</span>${esc(change.summary)}${citations(change.citations)}</div>`
@@ -249,7 +295,7 @@
     const questions = answer.follow_up_questions;
     const followUps = questions.slice(0, 3).map((question) => `<button class="follow-up" data-prompt="${esc(question)}">${esc(question)} ↗</button>`).join("");
     const sourceSummary = sourceList();
-    const body = `<h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}<p class="answer-summary">${esc(answer.summary)}${summaryCitations}</p>${renderReadTask(turn)}${changes}${docs}${actions}${limitations}${sourceSummary}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div>`;
+    const body = `<h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}${qaCoverage}${impactWork}<p class="answer-summary">${esc(answer.summary)}${summaryCitations}</p>${renderReadTask(turn)}${changes}${docs}${actions}${limitations}${sourceSummary}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div>`;
     const modeLabel = {
       document_qa: "Document Q&A",
       impact_analysis: "Impact analysis",
@@ -281,7 +327,7 @@
     ).join("") + (pending ? `<div class="user-message"><div class="user-bubble">${esc(pending.question)}</div></div><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot</div><div class="thinking" role="status"><span class="thinking-dots"><i></i><i></i><i></i></span><div>Waiting for ${esc(status.model)}<small id="thinking-time">Retrieving evidence and requesting a model response…</small></div></div>` : "");
     updateSend();
   }
-  async function sendQuestion(question) {
+  async function sendQuestion(question, continueTurnId = "") {
     if (busy || !data) return;
     question = question.trim();
     if (!question || question.length > 6000) { notice("Enter a question between 1 and 6,000 characters.", true); return; }
@@ -305,7 +351,8 @@
         saveActiveId(active.id);
       }
       active = await api("/api/chat", {
-        case_id: data.case_id, session_id: active.id, question
+        case_id: data.case_id, session_id: active.id, question,
+        ...(status.chat_acquisition && continueTurnId ? {continue_turn_id: continueTurnId} : {})
       });
       if (status.chat_acquisition) await refreshChatSources();
       pending = null;
@@ -534,7 +581,7 @@
       $("#question").focus(); updateSend();
     }
     if (button.dataset.view) showView(button.dataset.view);
-    if (button.dataset.prompt) sendQuestion(button.dataset.prompt);
+    if (button.dataset.prompt) sendQuestion(button.dataset.prompt, button.dataset.continueTurn || "");
     if (button.dataset.deleteSession) {
       event.stopPropagation();
       deleteSession(button.dataset.deleteSession);
@@ -666,9 +713,10 @@
         $(".workspace-info small").textContent = "Shared document library";
         setChatSources(null);
         await refreshLibrary();
-        $("#model-name").textContent = status.model;
+        $("#model-name").textContent = `${status.model} · ${status.retrieval_mode === "hybrid" ? "hybrid configured (lazy)" : "lexical retrieval"}`;
         $("#model-dot").className = "status-dot ready";
         $("#model-setup-note").hidden = true;
+        if (status.error || status.retrieval_error) notice(status.error || status.retrieval_error, true);
         $("#question").placeholder = "Ask about any document, upstream/downstream relations, or follow up…";
         const starters = document.querySelectorAll(".starter");
         for (const [index, prompt] of ["How many direct downstream files does ST1126-2 have?", "What are QPR00029's direct downstream documents?"].entries()) {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
@@ -14,14 +15,19 @@ import zipfile
 from content import extract_document
 from documents import EXTRACTORS, detect_format
 from llm import ChatError
-from storage import DocumentStore, SQLiteStore
+from storage import DocumentStore, SQLiteStore, source_identity
 from wrs import MAX_FILE_BYTES, latest_major_versions
+
+
+FILENAME_PATTERN = (r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}(?:"
+                    + "|".join(re.escape(suffix) for suffix in EXTRACTORS) + ")")
 
 
 class DocumentLibrary:
     """Local immutable file versions shared by all WRS conversations."""
 
     def __init__(self, directory: Path, origin: str, *, content_store: DocumentStore | None = None):
+        directory = directory.resolve()
         self.directory = directory
         self.origin = origin
         self.lock = threading.RLock()
@@ -39,6 +45,11 @@ class DocumentLibrary:
                 CREATE TABLE IF NOT EXISTS deleted_objects (
                     origin TEXT NOT NULL, object_id TEXT NOT NULL,
                     PRIMARY KEY (origin, object_id)
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS retained_documents (
+                    id TEXT PRIMARY KEY, origin TEXT NOT NULL, payload TEXT NOT NULL
                 )
             """)
 
@@ -73,11 +84,19 @@ class DocumentLibrary:
             or path.suffix.lower() not in EXTRACTORS
         ):
             raise ChatError("A downloaded source failed document-library identity or checksum validation.", 422)
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(?:docx|doc|xlsx|pdf)", path.name):
+        if not re.fullmatch(FILENAME_PATTERN, path.name):
             raise ChatError("The downloaded source has an invalid library filename.", 422)
-        identity = hashlib.sha256(f"{self.origin}\n{document['ID']}\n{digest}".encode()).hexdigest()
+        identity = hashlib.sha256(
+            f"{self.origin}\n{document['Number']}\n{document['Version']}\n{digest}".encode(),
+        ).hexdigest()
         target = self.directory / "files" / (digest + path.suffix.lower())
         with self.database() as db:
+            existing = db.execute(
+                "SELECT id FROM documents WHERE origin=? AND number=? AND version=? AND sha256=?",
+                (self.origin, document["Number"], document["Version"], digest),
+            ).fetchone()
+            if existing:
+                identity = existing["id"]
             if target.exists():
                 if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
                     raise ChatError("A saved library file failed checksum validation.", 422)
@@ -91,6 +110,63 @@ class DocumentLibrary:
                  digest, json.dumps(provenance), json.dumps(document)),
             )
         return self.get(identity)
+
+    def reference_document(self, document: dict) -> dict:
+        source = source_identity(document)
+        ids = [block["id"] for block in document["blocks"]]
+        if (
+            source.origin != self.origin or source.sha256 != document["provenance"]["sha256"]
+            or not ids or len(ids) != len(set(ids))
+        ):
+            raise ChatError("Historical document evidence failed source identity validation.", 422)
+        payload = json.dumps({key: value for key, value in document.items() if key != "role"},
+                             ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        identity = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        with self.database() as db:
+            db.execute("INSERT OR IGNORE INTO retained_documents VALUES (?, ?, ?)",
+                       (identity, self.origin, payload))
+        return {
+            "document_ref": identity, "number": source.number, "version": source.version,
+            "sha256": source.sha256, "block_ids": ids, "role": document["role"],
+        }
+
+    def restore_document(self, reference: dict) -> dict:
+        try:
+            identity = reference["document_ref"]
+            if not isinstance(identity, str) or not re.fullmatch(r"[a-f0-9]{64}", identity):
+                raise ValueError("Invalid document reference")
+            with self.database() as db:
+                row = db.execute("SELECT payload FROM retained_documents WHERE id=? AND origin=?",
+                                 (identity, self.origin)).fetchone()
+            if row is None or hashlib.sha256(row["payload"].encode("utf-8")).hexdigest() != identity:
+                raise ValueError("Missing or corrupt retained document")
+            document = json.loads(row["payload"])
+            source = source_identity(document)
+            if (
+                (source.number, source.version, source.sha256) !=
+                (reference["number"], reference["version"], reference["sha256"])
+                or reference["block_ids"] != [block["id"] for block in document["blocks"]]
+            ):
+                raise ValueError("Invalid source/block identity")
+            document["role"] = reference["role"]
+            return document
+        except (KeyError, ValueError, TypeError) as error:
+            raise ChatError("The retained document reference failed integrity validation. No source was substituted.", 500) from error
+
+    def reference_case(self, data: dict) -> dict:
+        result = deepcopy(data)
+        result["parents"] = {key: self.reference_document(doc) for key, doc in data["parents"].items()}
+        result["children"] = [self.reference_document(doc) for doc in data["children"]]
+        return result
+
+    def restore_case(self, data: dict) -> dict:
+        result = deepcopy(data)
+        result["parents"] = {
+            key: self.restore_document(doc) if "document_ref" in doc else doc
+            for key, doc in data["parents"].items()
+        }
+        result["children"] = [self.restore_document(doc) if "document_ref" in doc else doc for doc in data["children"]]
+        return result
 
     def cache_invalidated(self, object_id: str) -> bool:
         with self.database() as db:
@@ -131,7 +207,7 @@ class DocumentLibrary:
             if (
                 not isinstance(provenance, dict) or not isinstance(document, dict)
                 or not re.fullmatch(r"[a-f0-9]{64}", provenance.get("sha256", ""))
-                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(?:docx|doc|xlsx|pdf)", row["filename"])
+                or not re.fullmatch(FILENAME_PATTERN, row["filename"])
             ):
                 raise ValueError("Invalid library record")
         except (ValueError, TypeError) as error:
@@ -201,6 +277,15 @@ class DocumentLibrary:
                 if source["origin"] != self.origin:
                     continue
                 if self.cache_invalidated(source["object_id"]):
+                    continue
+                if cached.get("library_id"):
+                    record, _ = self.file(cached["library_id"])
+                    if (
+                        record["provenance"]["sha256"] != source["sha256"]
+                        or record["document"]["ID"] != source["object_id"]
+                        or record["provenance"]["version"] != source["version"]
+                    ):
+                        raise ValueError("Invalid shared-library cache reference")
                     continue
                 document = {
                     "ID": source["object_id"], "Number": source["number"],

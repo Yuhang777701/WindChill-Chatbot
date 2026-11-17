@@ -12,10 +12,11 @@ from analysis import build
 from chat import ChatService
 from documents import EXTRACTORS
 from storage import SQLiteStore, VectorStore
+from state_config import state_directory
 from llm import ChatError, ModelClient, ModelConfig
 from oauth_probe import BASE, MAX_CALLBACK_BYTES, Config, ProbeError, parse_callback
-from retrieval import HybridEvidenceIndex
-from wrs_chat import WrsConversation
+from retrieval import HybridEvidenceIndex, LazyHybridEvidenceIndex
+from wrs_chat import WrsConversation, empty_case
 from wrs_bridge import MAX_BRIDGE_BYTES, BrowserBridge, bridge_script
 from wrs_oauth import OAuthConnection
 
@@ -23,8 +24,9 @@ DEMO = Path(__file__).resolve().parent
 ROOT = DEMO.parent
 
 
-def generate() -> dict:
-    data = build(ROOT, DEMO, document_store=SQLiteStore(DEMO / "state" / "content.sqlite3"))
+def generate(*, state_dir: Path | None = None) -> dict:
+    directory = state_dir if state_dir is not None else state_directory()
+    data = build(ROOT, DEMO, document_store=SQLiteStore(directory / "content.sqlite3"))
     web = DEMO / "web"
     web.mkdir(exist_ok=True)
     payload = json.dumps(data, ensure_ascii=False, indent=2)
@@ -46,6 +48,7 @@ class LocalHandler(SimpleHTTPRequestHandler):
     conversation: WrsConversation | None = None
     bridge: BrowserBridge | None = None
     oauth: OAuthConnection | None = None
+    retrieval_configuration: dict = {}
 
     def log_message(self, format: str, *args) -> None:
         if urlsplit(getattr(self, "path", "")).path not in {"/login", "/callback"}:
@@ -188,8 +191,12 @@ class LocalHandler(SimpleHTTPRequestHandler):
                         "ready": True, "case_ready": False, "case_id": self.conversation.store.case_id,
                         "chat_acquisition": True,
                         "windchill_url": self.conversation.base,
-                        "model": "WRS + configured analysis model", "error": "",
-                        "retrieval_mode": "lexical_only",
+                        "model": self.retrieval_configuration.get("model", "WRS + configured analysis model"),
+                        "error": self.retrieval_configuration.get("error", ""),
+                        "retrieval_mode": self.retrieval_configuration.get("retrieval_mode", "lexical_only"),
+                        "retrieval_state": "configured_lazy",
+                        "last_task_retrieval": acquisition.get("last_task_retrieval", "not_executed"),
+                        "retrieval_error": self.retrieval_configuration.get("retrieval_error", ""),
                         "acquisition": acquisition,
                     })
                     return
@@ -300,7 +307,10 @@ class LocalHandler(SimpleHTTPRequestHandler):
                     session_id = payload.get("session_id")
                     if not isinstance(session_id, str):
                         raise ChatError("A conversation ID is required.", 400)
-                    self.json_response(self.conversation.ask(session_id, payload.get("question", "")))
+                    self.json_response(self.conversation.ask(
+                        session_id, payload.get("question", ""),
+                        continue_turn_id=payload.get("continue_turn_id", ""),
+                    ))
                 return
             service = self.active_service()
             if payload.get("case_id") != service.data["case_id"]:
@@ -350,7 +360,11 @@ class LocalHandler(SimpleHTTPRequestHandler):
             self.json_response({"error": "Could not delete the local item. Check storage permissions."}, 500)
 
 
-def create_service(data: dict, *, semantic: bool = True, vector_store: VectorStore | None = None) -> ChatService:
+def create_service(
+    data: dict, *, semantic: bool = True, vector_store: VectorStore | None = None, state_dir: Path | None = None,
+    lazy_retrieval: bool = False,
+) -> ChatService:
+    directory = state_dir if state_dir is not None else state_directory()
     config_error = ""
     client = None
     ranker = None
@@ -362,12 +376,14 @@ def create_service(data: dict, *, semantic: bool = True, vector_store: VectorSto
         print(f"Model unavailable: {config_error}", flush=True)
     if semantic and client and client.config.embedding_model:
         try:
-            ranker = HybridEvidenceIndex(
-                data, client, DEMO / "state" / "embeddings",
-                vector_store=vector_store if vector_store is not None else SQLiteStore(DEMO / "state" / "content.sqlite3"),
-            )
-            ranker.refresh_review_pairs()
-            print("Hybrid semantic index ready.", flush=True)
+            store = vector_store if vector_store is not None else SQLiteStore(directory / "content.sqlite3")
+            if lazy_retrieval:
+                ranker = LazyHybridEvidenceIndex(data, client, directory / "embeddings", vector_store=store)
+            else:
+                ranker = HybridEvidenceIndex(data, client, directory / "embeddings", vector_store=store)
+                ranker.refresh_review_pairs()
+            print("Hybrid retrieval configured; task-scoped embeddings are lazy." if lazy_retrieval
+                  else "Hybrid semantic index ready.", flush=True)
         except ChatError as error:
             retrieval_error = str(error)
             ranker = None
@@ -375,9 +391,16 @@ def create_service(data: dict, *, semantic: bool = True, vector_store: VectorSto
                 f"Hybrid retrieval unavailable; using explicit lexical-only mode: {retrieval_error}",
                 flush=True,
             )
-    return ChatService(
-        data, DEMO / "state" / "sessions", client, config_error, ranker, retrieval_error,
+    service = ChatService(
+        data, directory / "sessions", client, config_error, ranker, retrieval_error,
     )
+    from qa_structure import QAPolicy
+    service.qa_policy = QAPolicy()
+    from comparison_work import ComparisonPolicy
+    service.comparison_policy = ComparisonPolicy()
+    from impact_work import ImpactPolicy
+    service.impact_policy = ImpactPolicy()
+    return service
 
 
 def main() -> None:
@@ -390,6 +413,10 @@ def main() -> None:
     parser.add_argument("--docmgmt-url", help="Explicit same-origin DocMgmt root; defaults to OAuth v5.")
     parser.add_argument("--structure-url", help="Explicit same-origin Structure API objects root.")
     args = parser.parse_args()
+    try:
+        directory = state_directory()
+    except ChatError as error:
+        parser.exit(1, f"State configuration failed: {error}\n")
     if args.wrs_chat and args.build_only:
         parser.error("--build-only is for the existing local-file scenario, not interactive WRS mode")
     port = args.port if args.port is not None else 8501 if args.wrs_chat else 8765
@@ -406,16 +433,21 @@ def main() -> None:
         except (ProbeError, ChatError) as error:
             parser.exit(1, f"OAuth startup failed: {error}\n")
         LocalHandler.oauth = connection
+        LocalHandler.retrieval_configuration = create_service(
+            empty_case(), lazy_retrieval=True, state_dir=directory,
+        ).status()
         LocalHandler.conversation = WrsConversation(
-            args.windchill_url, DEMO / "state" / "wrs-chat",
-            lambda data: create_service(data, semantic=False),
+            args.windchill_url, directory / "wrs-chat",
+            lambda data: create_service(data, semantic=True, lazy_retrieval=True, state_dir=directory),
             lambda base: connection, api_root=connection.api_root, structure_root=connection.structure_root,
+            fresh_qa_followups=True,
+            bounded_analysis=True,
         )
     else:
-        data = generate()
+        data = generate(state_dir=directory)
         if args.build_only:
             return
-        LocalHandler.service = create_service(data)
+        LocalHandler.service = create_service(data, state_dir=directory)
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), LocalHandler)
     except OSError:

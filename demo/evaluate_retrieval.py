@@ -14,6 +14,7 @@ from fixture_case import build as build_historical_case
 from llm import ChatError, ModelClient, ModelConfig
 from retrieval import HybridEvidenceIndex, SEMANTIC_FLOOR
 from storage import SQLiteStore, source_identity
+from state_config import state_directory
 
 
 DEMO = Path(__file__).resolve().parent
@@ -249,13 +250,14 @@ def main() -> None:
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES)
     parser.add_argument("--snapshot", type=Path, help="Explicit retained case JSON; otherwise use the historical test case.")
     parser.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
-    parser.add_argument("--output-dir", type=Path, default=DEMO / "state" / "evaluations")
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--live", action="store_true", help="Authorize embedding requests to the configured endpoint.")
     args = parser.parse_args()
     if not args.live and set(args.modes) & {"semantic", "hybrid"}:
         parser.error("--live is required for semantic/hybrid query embeddings; use --modes lexical for an offline run.")
     started = time.monotonic()
     try:
+        directory = state_directory()
         definition = load_cases(args.cases)
         data = json.loads(args.snapshot.read_text(encoding="utf-8")) if args.snapshot else build_historical_case(DEMO.parent, DEMO)
         hybrid = None
@@ -264,8 +266,8 @@ def main() -> None:
         if set(args.modes) & {"semantic", "hybrid"}:
             client = ModelClient(ModelConfig.load(DEMO / ".env"))
             hybrid = HybridEvidenceIndex(
-                data, client, DEMO / "state" / "embeddings",
-                vector_store=SQLiteStore(DEMO / "state" / "content.sqlite3"),
+                data, client, directory / "embeddings",
+                vector_store=SQLiteStore(directory / "content.sqlite3"),
             )
             vectors = hybrid.embed_queries([case["query"] for case in definition["cases"]])
             model = {"endpoint": client.config.base_url, "name": client.config.embedding_model,
@@ -276,7 +278,7 @@ def main() -> None:
             total_duration_ms=round((time.monotonic() - started) * 1000, 3),
             retrieval_configuration={"semantic_floor": SEMANTIC_FLOOR, "fusion": "unchanged production rank method"},
         )
-        path = save_report(report, args.output_dir)
+        path = save_report(report, args.output_dir if args.output_dir is not None else directory / "evaluations")
         print(json.dumps({"report": str(path), "case_count": report["case_count"],
                           "aggregates": report["aggregates"]}, ensure_ascii=False, indent=2))
     except (ChatError, OSError, ValueError, KeyError) as error:
