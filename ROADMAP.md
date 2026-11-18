@@ -181,6 +181,30 @@ Also record runtime and token usage on large documents.
 
 ## 7. Progress log
 
+### Approval / revision-history classification made offset-independent
+
+The user reported ST1126-2 key changes dropping from 6 to 4. Root cause: the
+classifier's `if offset < 145` gate demoted approval-page/revision-history table
+changes to `administrative` based on a raw block index that varies between
+extractions. A fresh comparison on the verified profile therefore showed fewer
+substantive key-changes than an earlier generic run. Fix: replaced the offset
+gate with a content-based `_approval_revision_change` detector that returns a new
+substantive `approval` category for approval/signature and revision-history
+updates. On the exact ST1126-2 AC/AD snapshot, 6 of the 8 formerly-administrative
+changes reclassify to substantive `approval`; the two location-only ones
+(CHG-03/05) remain `unclassified` (uncertain). Comparison context and impact
+descriptors map `approval` to `substantive`; `approval` stays out of the
+searchable set, so downstream retrieval scope is unchanged. All 24 raw
+differences, versions, citations and history are preserved.
+
+Validation: full Python suite **537/537**, including updated
+`demo/test_demo.py`, `demo/test_chat.py`, `demo/test_library.py` and
+`demo/test_wrs.py` expectations reflecting the new categories. Frontend
+`test_impact_report.cjs` was not runnable here (no node runtime on PATH); the
+rendering code it exercises in `demo/web/app.js` is unchanged. Existing saved
+conversations retain their snapshot-built classification; users re-run the
+comparison to see the fix take effect.
+
 ### 2026-11-16 - Authorized usable-demo hardening and embedding integration
 
 Preserved the pre-existing dirty storage/dedup/S0-S5 work and recorded its starting

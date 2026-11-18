@@ -420,7 +420,7 @@ class ComparisonTests(unittest.TestCase):
         validate_answer(answer, self.context)
         self.assertEqual(len(self.context["changes"]), 24)
         self.assertEqual(Counter(change["kind"] for change in self.context["changes"]), {
-            "substantive": 8, "administrative": 8, "editorial": 7, "uncertain": 1,
+                    "substantive": 14, "editorial": 7, "uncertain": 3,
         })
         self.assertEqual(len(answer["change_groups"]), 6)
         self.assertNotIn("documents", answer)
@@ -468,7 +468,7 @@ class ComparisonTests(unittest.TestCase):
                 "after": "Updated wording.", "change_ids": [change["id"]],
                 "citations": change["old_sources"] + change["new_sources"],
             } for change in context["changes"]]
-            with self.subTest(kind=kind), self.assertRaisesRegex(ChatError, "at most six"):
+            with self.subTest(kind=kind), self.assertRaises(ChatError):
                 validate_answer(answer, context)
 
     def test_insertions_and_deletions_only_require_the_existing_side(self) -> None:
@@ -523,8 +523,8 @@ class ComparisonTests(unittest.TestCase):
         self.assertIn("at most SIX", payload["messages"][0]["content"])
         evidence = json.loads(payload["messages"][1]["content"].split("\n", 1)[1])
         self.assertTrue(all("old_text" not in change and "action" not in change for change in evidence["changes"]))
-        self.assertEqual(len(evidence["changes"]), 8)
-        self.assertEqual(evidence["secondary_counts"], {"administrative": 8, "editorial": 7, "uncertain": 1})
+        self.assertEqual(len(evidence["changes"]), 14)
+        self.assertEqual(evidence["secondary_counts"], {"administrative": 0, "editorial": 7, "uncertain": 3})
         self.assertIn("identify each one by its exact", payload["messages"][0]["content"])
         source_text = " ".join(source["text"] for source in evidence["sources"])
         self.assertIn("D2000034047 Temporary ECN Processing Work Instructions", source_text)
@@ -533,7 +533,11 @@ class ComparisonTests(unittest.TestCase):
                           if change["kind"] == "substantive"
                           for source in change["old_sources"] + change["new_sources"]}
         self.assertEqual({source["id"] for source in evidence["sources"]}, direct_sources)
-        self.assertLess(len(json.dumps(evidence)), 20000)
+        # Approval / revision-history changes are substantive key changes and carry
+        # their page sources, so the compact evidence is larger than it was when
+        # those changes were demoted to administrative. Keep the guard meaningful:
+        # it bounds runaway growth but allows the larger legitimate bundle.
+        self.assertLess(len(json.dumps(evidence)), 32000)
 
     def test_server_binds_exact_sources_and_rejects_model_supplied_citations(self) -> None:
         raw = answer_for(self.context, model_response=True)

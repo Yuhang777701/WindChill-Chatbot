@@ -16,6 +16,7 @@ from xml.etree import ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from chat import ChatService
+from analysis import categorize
 from llm import ChatError
 from wrs import CORE_NS, STRUCTURE_NS, MAX_FILE_BYTES, WrsClient, prepare_case, structure_nodes, validate_request
 
@@ -219,16 +220,47 @@ class AcquisitionTests(unittest.TestCase):
         for row, revision in zip(self.transport.documents[:2], ("AC", "AD")):
             row.update(Number="ST1126-2", Revision=revision, Version=revision + ".1")
         self.payload.update(number="ST1126-2", old_version="AC.1", new_version="AD.1")
+        # Localize the parent bodies to realistic approval-page content for this
+        # test only; the shared bodies["1"]/["2"] fixture stays unchanged so the
+        # document-library tests keep their original ST1126-2 body expectations.
+        self.transport.bodies = {
+            **self.transport.bodies,
+            "1": word_bytes("Robert Netzer\nSr. Engineering Director, RHT Core Teams"),
+            "2": word_bytes("Bob DeVries\nSr. Engineering Director, RHT Core Teams"),
+        }
         digests = tuple(hashlib.sha256(self.transport.bodies[key]).hexdigest() for key in ("1", "2"))
         with patch("analysis.VERIFIED_PARENT_HASHES", digests):
             data = prepare_case(self.client, self.directory, self.payload, lambda message: None, major_revisions=True)
         self.assertEqual(data["scenario"]["analysis_profile"], "verified_st1126_ac_ad")
         self.assertEqual(data["scenario"]["required_references"], ["D2000034047", "D2000034046"])
         self.assertEqual(len(data["changes"]), 1)
-        self.assertEqual(data["changes"][0]["category"], "administrative")
+        self.assertEqual(data["changes"][0]["category"], "approval")
         self.assertEqual(data["pairs"][0]["status"], "manual")
         self.assertEqual(data["pairs"][0]["evidence"], [])
         self.assertEqual(data["insights"], [])
+
+    def test_approval_and_revision_history_are_substantive_key_changes(self):
+        # Real ST1126-2 front-matter samples: an approver change and a revision
+        # history row must be classified as substantive "approval", not demoted to
+        # administrative by a raw block offset that varies between extractions.
+        approver = categorize(
+            "Robert Netzer\nSr. Engineering Director, RHT Core Teams",
+            "Bob DeVries\nSr. Engineering Director", 120)
+        revision_row = categorize(
+            "",
+            "AD\nUpdate approvers removing WB Lim, Ket Polachan & Li Lian\nvanced (ref doc#D2000034047)", 3)
+        self.assertEqual(approver[0], "approval")
+        self.assertEqual(revision_row[0], "approval")
+        # A change at the same low offset that is still a genuine body requirement
+        # keeps its specific rule priority, not the approval fallback.
+        requirement = categorize(
+            "All temporary changes require submission.",
+            "All temporary changes shall require submission.", 1)
+        self.assertEqual(requirement[0], "requirement")
+
+    def test_punctuation_and_page_number_changes_stay_editorial_even_on_front_matter(self):
+        self.assertEqual(categorize("9.5 Resolve ECN 32", "9.5 Resolve ECN 31", 2)[0], "editorial")
+        self.assertEqual(categorize("Review the clause.", "Review the   clause.", 5)[0], "editorial")
 
     def test_same_number_and_revisions_with_unknown_content_stay_generic(self):
         for row, revision in zip(self.transport.documents[:2], ("AC", "AD")):

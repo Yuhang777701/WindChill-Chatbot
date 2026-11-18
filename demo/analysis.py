@@ -50,9 +50,28 @@ def word_diff(old: str, new: str) -> dict[str, list[dict[str, str]]]:
     return result
 
 
+def _approval_revision_change(old: str, new: str) -> bool:
+    """Detect an actual approval/signature or revision-history table update by content.
+
+    The classifier intentionally does not rely on a raw block offset, because the
+    same physical change can sit at a different index depending on extraction.
+    """
+    text = f"{old}\n{new}"
+    role = re.compile(
+        r"\b(?:Sr\.?\s+)?(?:Engineering|Process|PDG|Quality|QA)\s+\w+\b|"
+        r"\b(?:Director|Manager|Supervisor|Officer|Chief\s+Engineer|Team\s+Lead|"
+        r"(?:Sr\.?\s+)?Engineer)\b", re.I)
+    approval_heading = re.compile(
+        r"\bAppro(?:val|er|ved)?\s+by\b|"
+        r"\b(?:Sign-?off|Revision\s+[Hh]istory|Document\s+[Cc]ontrol|Approval\s+[Ss]heet|"
+        r"Review(?:ed|er)?\s+Dates?)\b", re.I)
+    revision_row = re.compile(
+        r"\b(?:AC|AD|AE|AF|AR|AS)\b[^\n]*\n?\s*"
+        r"\b(?:ECN|Workflow|Approvers?|Update\s+\w+|Add\s+\w+|removed\s+\w+|Edit\w*)\b", re.I)
+    return bool(role.search(text) or approval_heading.search(text) or revision_row.search(text))
+
+
 def categorize(old: str, new: str, offset: int) -> tuple[str, str, str]:
-    if offset < 145:
-        return "administrative", "Approval page / revision history", "Do not treat historical change descriptions as new body requirements."
     if re.sub(r"\W", "", old).lower() == re.sub(r"\W", "", new).lower():
         return "editorial", "Punctuation, spacing or spelling", "Text-level editorial classification; verify manually."
     if "9.5 Resolve ECN" in new:
@@ -71,6 +90,8 @@ def categorize(old: str, new: str, offset: int) -> tuple[str, str, str]:
         return "requirement", "Factory DA / CRB: Cloud System exception", "Review factory process applicability and responsibilities."
     if "ECR" in old and "ECN" in new:
         return "terminology", "Relationship operation: ECR to ECN", "Check the same operation context; do not globally replace every ECR."
+    if _approval_revision_change(old, new):
+        return "approval", "Approval / signature or revision-history update", "Document-control page text update; verify approver and revision records. Not a new body requirement."
     return "unclassified", "Other text change: manual classification", "May include shape text or extraction differences; not automatically a requirement change."
 
 

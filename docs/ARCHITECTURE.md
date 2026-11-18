@@ -318,6 +318,15 @@ SHA-256-verified sample pair receives its original case-specific classifications
 other WRS pairs receive generic change candidates, not prefilled impact claims.
 The model interprets/classifies supplied differences; it does not discover them.
 
+Approval/signature and revision-history table updates are classified as the
+substantive `approval` category by content detection (`_approval_revision_change`)
+rather than demoted to `administrative` by a raw block offset. The offset gate
+was removed because the same physical change lands at a different block index
+depending on extraction. `approval` changes are `substantive` for comparison
+context and impact descriptors but stay outside the searchable
+`{requirement, reference, terminology, content}` set, so downstream retrieval
+scope is unchanged.
+
 Lexical evidence uses token overlap and corpus term statistics. Hybrid evidence
 uses the existing normalized embedding vectors, semantic floor 0.2 and weighted
 reciprocal-rank fusion (0.45 lexical, 0.55 semantic; denominator 60). Overview

@@ -97,9 +97,13 @@ class DiffTests(unittest.TestCase):
         self.assertTrue(any(part["kind"] == "insert" for part in result["new"]))
 
     def test_history_is_not_classified_as_a_requirement(self) -> None:
+        # A genuine revision-history description row is substantive "approval",
+        # never demoted to administrative by a raw offset nor misread as a body
+        # requirement. Prior logic used `offset < 145` to demote it; that gate
+        # varied with extraction and has been replaced by content detection.
+        self.assertEqual(categorize("AC", "All temporary changes shall have Cloud System", 30)[0], "requirement")
         self.assertEqual(
-            categorize("AC", "All temporary changes shall have Cloud System", 30)[0],
-            "administrative",
+            categorize("AC", "AD\nUpdate approvers removing WB Lim & Ket Polachan", 3)[0], "approval",
         )
 
     def test_editorial_punctuation(self) -> None:

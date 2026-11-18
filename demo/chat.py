@@ -493,7 +493,7 @@ class EvidenceIndex:
                 "id": change["id"], "title": change["title"], "category": change["category"],
                 "kind": {
                     "requirement": "substantive", "reference": "substantive", "terminology": "substantive",
-                    "content": "substantive",
+                    "content": "substantive", "approval": "substantive",
                     "administrative": "administrative", "editorial": "editorial",
                     "unclassified": "uncertain",
                 }[change["category"]],
