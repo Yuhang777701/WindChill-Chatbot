@@ -63,6 +63,16 @@ the separate saved ledger records them. Selected evidence is never auto-marked
 model-checked. Incomplete/candidate-free/reference-only work cannot support
 `no_direct_conflict_found`. Existing assessment values and UI cards remain.
 
+The paired impact transport and its local validation use the **same compact
+schema** (shared `#/$defs/source_id` enum plus one `#/$defs/pair_check`), so a
+model citation that is valid for the served transport is never rejected by local
+validation for merely belonging to a sibling pair's subset. `impact_work.schema`
+guarantees the shared enum and `bind_checks` expands the `$ref`s before shape
+validation (the local validator has no `$ref` support). Pair binding — exact
+parent change plus that pair's exact child/version — is still enforced
+semantically in `bind_checks`, so a genuinely wrong-pair or wrong-version
+citation is still rejected.
+
 Context closure includes ancestor headings and explicit directly mapped ancestor
 qualifications, not every descendant body of every ancestor. A small leaf section
 is included whole; large or unknown sections use bounded original-order context,
@@ -108,7 +118,12 @@ Application services keep the complete old deterministic diff, while admitting
 one interpretation batch/run (20 substantive changes, 18,000 unique source-text
 characters). Overlarge hunks stay pending with a reason; no clipping or omitted
 CHG is called interpreted. Secondary server summaries are not model processing.
-Retry validates prior answers against the exact batch before resuming the next.
+Continuation finds the latest ledger for the exact request, even when another
+comparison intervenes, and revalidates saved answers. Unattempted batches go
+first; failed batches get one retry, then remain pending if still unresolved.
+The server-bound comparison citation array is sized to the available original
+source IDs, not the model-array default. Group membership and both-side
+evidence checks still apply.
 The existing configured request timeout/output cap and bounded temperature
 compatibility retry remain; the text budget is not an input-token measurement.
 The browser/export separates raw computed scope, batch explanations and pending.
@@ -318,6 +333,13 @@ SHA-256-verified sample pair receives its original case-specific classifications
 other WRS pairs receive generic change candidates, not prefilled impact claims.
 The model interprets/classifies supplied differences; it does not discover them.
 
+Comparison batch priority can promote changed numerical disposition limits
+without changing raw IDs, classifications, or retrieval. The paired-impact
+provider schema shares source, change-ID, and check definitions to avoid
+expanding an output schema per change/child combination. Local validation
+remains authoritative for coverage, exact document/version ownership, and
+both applicable parent sides.
+
 Approval/signature and revision-history table updates are classified as the
 substantive `approval` category by content detection (`_approval_revision_change`)
 rather than demoted to `administrative` by a raw block offset. The offset gate
@@ -357,6 +379,21 @@ the scope provisional; they do not prevent answering an already complete primary
 window in a long PDF. A primary or explicitly requested heading group that
 cannot fit still blocks a definitive answer. The evidence budget is unchanged,
 and optional-group omission does not establish exhaustive coverage.
+
+The impact renderer reuses substantive comparison groups from a preceding turn
+only when both ordered parent identities match by environment, number, version
+and content hash. Comparison citations open the comparison snapshot rather than
+the impact snapshot. The saved pair ledger still distinguishes not assessed
+from insufficient evidence and partial review; per-document conclusions precede
+recommended checks. Original model text and detailed evidence limits remain
+expandable, and saved turns and exports are unchanged.
+
+Comparison interpretation preserves validated batches and attempts unvisited
+batches before retrying failures. One completion is allowed per turn, with at
+most two attempts per batch within the same request ledger. Failures retain a
+stage and error summary; they do not count as interpretations. Server-bound
+comparison citations are bounded by the associated change sources, not an
+arbitrary count; both-side provenance and group membership are still validated.
 
 Shared-library preparation creates only disposable metadata in the OS temporary
 directory, avoiding OneDrive locking of long-lived empty preparation folders.

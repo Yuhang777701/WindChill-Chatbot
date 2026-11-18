@@ -36,7 +36,13 @@ paired impact evidence passed **429 tests**, including 20 new regressions.
 Final transport hardening adds two summary regressions: **431/431 tests pass
 in 96.964 seconds**; all 71 new S2-S5 tests pass. Synthetic browser smoke covers
 the four task panels and summary/comparison retries without page errors.
-Phase 2's real
+The paired impact transport and its local validation now share one compact
+schema (single `#/$defs/source_id` enum + `#/$defs/pair_check`); `bind_checks`
+expands the refs for the local structural validator and still enforces exact
+parent-change/child binding semantically. This resolved a live 81457273
+`unsupported value at pair_checks...child_rule.source_ids[0]` rejection on the
+generic pair-policy path (ST1126's SN-sampled profile was unaffected). Full
+suite: **540 Python tests pass**. Phase 2's real
 Excel/FMEA business acceptance remains pending as described below. Phase 4's
 three-mode baseline is saved in [Evaluation](#evaluation). Phase 5 S0-S5 are
 implemented offline at that checkpoint; S6's original gate and its then-missing
@@ -145,6 +151,12 @@ equivalent. The browser shows computed versus model-interpreted scope, pending
 work and prior batch explanations. One bounded batch is interpreted per run;
 retry advances to the next without rewriting old turns. Oversized hunks remain
 pending. XLSX still uses physical rows, not an inferred business key.
+
+Paired impact generation sends a compact shared response schema; exact
+document/version and pair-specific citations are validated by the server.
+In comparison reports, changed numeric slider-disposition limits are
+prioritized for interpretation. Before/after citations and the complete raw
+diff remain available on demand, separate from the key findings.
 
 Impact analysis now records each Parent-change × Child pair: evidence ready,
 explicitly model-checked, missing content, no candidates, reference only or
@@ -434,6 +446,10 @@ real-server verification boundary above.
 
 Default comparisons select the latest two distinct **letter revisions**, then the latest visible numeric iteration in each; numeric iteration changes alone are not new major revisions. Explicit comparisons can select two versions of the same document in the requested order. IDs, iterations and states are always resolved in the configured environment; old-environment versions and local filenames are not substituted.
 
+A direct request such as `list the recent 2 versions of 81457273` uses the named document as the only root and refreshes its Windchill version metadata without asking the model to select a document. This uses the same latest-two-major-revisions rule; it does not download the files. Other phrasings and multi-document requests still use the normal routing and validation.
+
+Revision interpretation advances through unattempted batches before retrying failed batches. Each failed batch gets one more attempt per matching work ledger. Returning to the exact comparison request after comparing something else resumes its own ledger. The comparison shows all verified themes so far, lists failures separately, and retains the original differences even when no interpretation has passed. Long changes retain their original citations rather than being rejected by a fixed citation count.
+
 Relation queries no longer click or scrape Document Tree. `WrsClient.tree()` requests Structure XML using the verified `VersionID`, validates direct paths/root/link IDs and access-rights flags, then queries the returned exact OR IDs through WRS to obtain number, version and state. UI **downstream** means where-used (`ancestors`); **upstream** means used documents (`descendants`). These labels describe the structural query, not universal business impact. The response records both UI and API directions, root version, source, time and coverage.
 
 Count answers receive a bounded preview of up to 12 related document identities, with an explicit completeness flag; the full relation result remains saved. A metadata follow-up on a related document also receives the retained relation's root, direction and retrieval time, matched by exact object ID, number and version in the same server environment. API endpoint naming is not presented as a direction conflict, and metadata alone never establishes a relationship.
@@ -608,6 +624,8 @@ Follow-up chips are phrased as questions the user can send, rather than assistan
 Document overview questions such as "What is CC0302 about?" select representative extracted paragraphs without requiring lexical matches. Selection includes opening paragraphs, purpose/scope passages with following context, and samples across the document, within the existing evidence budget. Specific clause questions retain their normal retrieval path. Overview evidence remains a selection, not an exhaustive full-document review.
 
 Document questions and change-impact analyses use separate retrieval paths. Document Q&A searches the selected file(s), or all nine files when none are specified, and returns cited answers without impact cards. Impact analysis keeps the deterministic AC → AD diff, embeds each substantive parent change as its own search query, and retrieves candidate excerpts from the user-confirmed downstream set. Lexical and semantic rankings are merged; each generated impact must name a `CHG-xx` and cite both that change's parent text and its own child document. Similarity identifies candidates only; it is not proof of impact or conflict. Change-summary questions use the deterministic diff directly. The review matrix is refreshed with per-change hybrid candidates when the vector cache is ready.
+
+The customer-facing impact report shows **Parent document key changes**, **Downstream impact by document**, and **Recommended checks and next steps**, in that order. The first section reuses all key changes from the preceding saved comparison of the exact same parent versions, with the original citations. Without a matching comparison it labels available diff topics as such, not as interpreted changes. Each downstream document shows its judgement tag and keeps detailed evidence expandable; the verbose conclusion paragraph is not repeated per document. Partial assessments name the changes still awaiting checks and do not imply no impact. Internal ledgers and the JSON export are unchanged. Frontend regression checks can run with `node --test .\demo\test_impact_report.cjs` from the repository root.
 
 Revision comparisons now have a separate prompt, schema and renderer. The model receives only substantive old/new evidence, groups it into at most six themes, keeps reference/terminology/requirement categories separate, and contrasts Before / After in at most 60 words per side. Added or removed named document references must be identified by their exact document number and title from the cited text, not just counted. The server binds exact sources from the selected change IDs, adds deterministic administrative/editorial/uncertain groups, and verifies that every scoped raw change appears exactly once. Replacements must retain both old and new sources; additions/deletions retain the side that exists. The UI shows only the **key changes** count, followed by **Inspect all N text differences**, without a coverage fraction. There is no separate Other changes panel: administrative/editorial differences remain in the full diff and exported data. Uncertain text retains its verification notice. Source binding establishes structural traceability, not semantic correctness. Older saved answers remain readable.
 

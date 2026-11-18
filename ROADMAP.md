@@ -181,6 +181,39 @@ Also record runtime and token usage on large documents.
 
 ## 7. Progress log
 
+### 81457273 live comparison and impact follow-up
+
+The saved AA.5 to AB.3 turn interpreted only CHG-06/07 on its first pass;
+the new rework/return thresholds (CHG-09) were waiting. Comparison batch
+ordering now prioritizes changed numeric slider-disposition limits over
+unchanged thresholds mixed into caption edits. A read-only replay kept all
+23 raw differences and started with CHG-09/06. Citation links remain visible
+under Before and after / source evidence rather than crowding the key findings.
+
+The live impact request received HTTP 400; the gateway's exact rejection
+reason was not retained. The paired impact transport now shares citation and
+pair-check schema definitions instead of expanding a schema per document/change
+combination. On reconstructed saved evidence (17 ready pairs), the schema
+went from 69,210 to 8,733 bytes.
+
+After a restart the downstream request surfaced a local shape rejection:
+`unsupported value at pair_checks.PAIR:5a9c26068c137f4ee8dfa10b.child_rule.source_ids[0]`.
+Root cause: the model was generated against the compact (shared `#/$defs/source_id`,
+whole-session enum) transport schema, but `bind_checks` still validated against the
+non-compact per-pair schema, whose `child_rule.source_ids.enum` is only that pair's
+sub-set. A child source that is globally valid but not in the specific pair's sub-set
+was therefore rejected as "unsupported" despite the transport explicitly allowing it
+(and ST1126 only escaped it by using the SN-prefixed sample profile, not the generic
+pair-policy path). Fix: `impact_work.schema(compact=True)` now guarantees the shared
+`$defs.source_id` enum, and `bind_checks` validates the same compact schema the model
+generated against (after expanding `$ref`s for the local structural validator). Pair
+binding (exact parent change + child version) is still enforced semantically, so a
+genuinely wrong-pair citation is still rejected. Reproduced against the saved 81457273
+session: the 17 ready pairs (incl. `PAIR:5a9c26068c137f4ee8dfa10b`, CHG-09) build the
+compact schema and pass `bind_checks`. Full regression: 540 Python tests pass. No
+retrieval or saved conversation changes. The 8501 backend was restarted to load the
+corrected code (previous server predated the edits).
+
 ### Approval / revision-history classification made offset-independent
 
 The user reported ST1126-2 key changes dropping from 6 to 4. Root cause: the
@@ -204,6 +237,53 @@ Validation: full Python suite **537/537**, including updated
 rendering code it exercises in `demo/web/app.js` is unchanged. Existing saved
 conversations retain their snapshot-built classification; users re-run the
 comparison to see the fix take effect.
+
+### Four-document workflow audit: comparison reliability
+
+Fixed failed batches blocking unattempted batches, a fixed citation cap that
+rejected server-bound sources for long changes, continuation losing progress
+after an intervening comparison, and presentation that hid previously validated
+themes or implied zero actual changes. The raw diff, parent identities, and
+downstream retrieval policy are unchanged.
+
+Validation: **535 Python tests and 8 frontend tests passed**. Read-only replay
+used retained text, synthetic model responses, and lexical-only impact selection:
+
+| Document | Exact pair | Raw differences | Validated substantive IDs (synthetic) | Impact pairs with evidence ready |
+|---|---|---:|---:|---:|
+| ST1126-2 | AC.4 to AD.9 | 24 | 8 | 8/56 |
+| 81440885 | H.3 to J.3 | 131 | 130 | 4/390 |
+| 81457273 | AA.5 to AB.3 | 23 | 23 | 17/161 |
+| 81453343 | AP.5 only | Not run | Not run | Not run |
+
+No failed or oversized batches in the three clean replays. With a persistent
+injected failure on 81457273 CHG-06/07, the next batch reached CHG-09, validated
+batches were not regenerated, and only CHG-06/07 remained pending after their
+one retry. The original-file and retained-text library indexes contained only
+AP.5 for 81453343; the extraction cache contained no entry. Evidence-ready
+pairs are not verified downstream findings. Live Windchill/model validation
+was not performed for this audit.
+
+### Demo polish: findings, limitations and manual checks
+
+The customer-facing impact report no longer shows internal pair counts, the
+full change inventory or the impact continuation button. Important notes are
+visible next to the findings; manual checks are derived from recorded evidence
+gaps without adding new impact claims. The independent parent comparison
+remains the place for the full diff. This presentation change does not modify
+retrieval, generation, saved turns, or citation identities.
+Validation: 530 Python tests and 3 frontend regression tests passed. The latest
+saved ST1126-2 comparison and impact answer rendered successfully offline;
+localhost port 8501 served the updated frontend without a restart.
+
+Follow-up: impact reports now state partial scope before presenting findings,
+name unfinished parent topics, and label findings for verification rather
+than implying document-wide impact. Revision comparison no longer displays
+the same key changes in both the batch ledger and the main report.
+
+The impact report now reuses the exact parent comparison's key changes,
+shows each child's conclusion in the report body, and ends with recommended
+checks. Parent comparison citations retain their original snapshot links.
 
 ### 2026-11-16 - Authorized usable-demo hardening and embedding integration
 
