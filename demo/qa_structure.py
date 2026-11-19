@@ -36,7 +36,7 @@ def original_source(document: dict, block: dict) -> dict:
     }
 
 
-def closure(document: dict, seed_id: str, view: dict, radius: int = 3) -> dict:
+def closure(document: dict, seed_id: str, view: dict, radius: int = 3, *, compact: bool = False) -> dict:
     validate_structure(view, document)
     positions = {b["id"]: i for i, b in enumerate(document["blocks"])}
     by_id = {b["ref"]["block_id"]: b for b in view["blocks"]}
@@ -44,6 +44,7 @@ def closure(document: dict, seed_id: str, view: dict, radius: int = 3) -> dict:
     wanted = {seed_id}
     sections = {s["id"]: s for s in view["sections"]}
     path = seed["section_path"]
+    local_radius = min(radius, 1) if compact else radius
     ancestor_complete = True
     for section_id in path:
         wanted.add(sections[section_id]["heading_ref"]["block_id"])
@@ -51,7 +52,7 @@ def closure(document: dict, seed_id: str, view: dict, radius: int = 3) -> dict:
         direct_parent = [ref["block_id"] for ref in sections[section_id]["block_refs"]
                          if by_id[ref["block_id"]]["section_path"] == parent_path]
         if section_id != path[-1]:
-            if len(direct_parent) <= 16 and sum(
+            if not compact and len(direct_parent) <= 16 and sum(
                     len(document["blocks"][positions[key]]["text"]) for key in direct_parent) <= 8000:
                 wanted.update(direct_parent)
             else:
@@ -65,21 +66,26 @@ def closure(document: dict, seed_id: str, view: dict, radius: int = 3) -> dict:
         leaf = sections[path[-1]]
         direct = [ref["block_id"] for ref in leaf["block_refs"]
                   if by_id[ref["block_id"]]["section_path"] == path]
-        if len(direct) <= 16 and sum(len(document["blocks"][positions[key]]["text"]) for key in direct) <= 8000:
+        if not compact and len(direct) <= 16 and sum(len(document["blocks"][positions[key]]["text"]) for key in direct) <= 8000:
             wanted.update(direct)
         else:
             position = positions[seed_id]
-            wanted.update(key for key in direct if abs(positions[key] - position) <= radius)
+            wanted.update(key for key in direct if abs(positions[key] - position) <= local_radius)
             # Qualifications remain required even outside a large section's local window.
             wanted.update(key for key in direct if re.search(
                 r"\b(?:except|unless|provided that|only if|must not|shall not|definition)\b|"
                 r"例外|除非|不得|定义", document["blocks"][positions[key]]["text"], re.I))
             reliable = False
     reliable = reliable and ancestor_complete
-    if not reliable:
+    if not reliable and (not compact or not path):
         position = positions[seed_id]
         wanted.update(b["id"] for b in document["blocks"][
-            max(0, position - radius):position + radius + 1])
+            max(0, position - local_radius):position + local_radius + 1])
+        if compact:
+            wanted.update(b["id"] for b in document["blocks"][
+                max(0, position - radius):position + radius + 1] if re.search(
+                    r"\b(?:except|unless|provided that|only if|must not|shall not|definition)\b|"
+                    r"例外|除非|不得|定义", b["text"], re.I))
     for block_id in list(wanted):
         table = by_id[block_id]["table"]
         if table:

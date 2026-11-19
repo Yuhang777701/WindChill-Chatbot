@@ -4,14 +4,16 @@ from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 import difflib
+import re
 
-from llm import ChatError
+from change_inventory import DISPOSITION, change_priority
+from llm import ChatError, ModelClient
 from structure import build_structure, digest, reference, validate_structure
 
 
 @dataclass(frozen=True)
 class ComparisonPolicy:
-    version: str = "comparison-shadow-v1"
+    version: str = "comparison-body-first-v3"
     changes_per_batch: int = 20
     source_characters_per_batch: int = 18000
 
@@ -116,9 +118,27 @@ def subset(context: dict, ids: list[str]) -> dict:
     return {**context, "changes": changes, "sources": [s for s in context["sources"] if s["id"] in wanted]}
 
 
+_SLIDER_DISPOSITION_LIMIT = re.compile(
+    r"(?:[<>]=?|[\u2264\u2265])\s*\d+(?:\.\d+)?\s+sliders?\b", re.I
+)
+
+
+def _batch_priority(change: dict) -> tuple[int, int]:
+    def limits(text: str) -> Counter:
+        return Counter(
+            re.sub(r"\s+", "", match[0].lower()).replace("\u2264", "<=").replace("\u2265", ">=").rstrip("s")
+            for match in _SLIDER_DISPOSITION_LIMIT.finditer(text)
+            if DISPOSITION.search(text[max(0, match.start() - 28):match.end() + 38])
+        )
+
+    old, new = (limits(change.get(side, "")) for side in ("old_text", "new_text"))
+    changed = (old - new).total() + (new - old).total()
+    return -changed, change_priority(change)
+
+
 def batches(context: dict, policy: ComparisonPolicy) -> tuple[list[list[str]], list[dict]]:
     result, current, oversized = [], [], []
-    for change in context["changes"]:
+    for change in sorted(context["changes"], key=lambda change: (change["category"], _batch_priority(change))):
         if change["kind"] != "substantive":
             continue
         trial = [*current, change["id"]]
@@ -135,23 +155,66 @@ def batches(context: dict, policy: ComparisonPolicy) -> tuple[list[list[str]], l
     return result, oversized
 
 
+def comparison_request_key(context: dict, client, question: str, policy: ComparisonPolicy) -> str:
+    configuration = getattr(client, "config", None)
+    model = getattr(configuration, "model", "unknown")
+    return digest([asdict(policy), context["comparison"], context["changes"],
+                   [(s["id"], s["sha256"], digest(s["text"])) for s in context["sources"]], question, model])
+
+
 def interpret(context: dict, client, history: list[dict], question: str, *, policy: ComparisonPolicy,
               previous: dict | None = None) -> tuple[dict, dict, dict]:
     from chat import bind_comparison_sources, validate_comparison
-    configuration = getattr(client, "config", None)
-    model = getattr(configuration, "model", "unknown")
-    key = digest([asdict(policy), context["comparison"], context["changes"],
-                  [(s["id"], s["sha256"], digest(s["text"])) for s in context["sources"]], question, model])
+    key = comparison_request_key(context, client, question, policy)
+    if type(client) is ModelClient and any(change["kind"] == "substantive" for change in context["changes"]):
+        saved = previous if previous and previous.get("request_key") == key else {}
+        if saved.get("strategy") == "whole_compact" and saved.get("complete"):
+            result = deepcopy(saved["whole_answer"])
+            validate_comparison(result, context)
+            return result, deepcopy(saved), context
+        coverage_repaired = False
+        try:
+            result = client.complete_comparison(context, question)
+            if result is not None:
+                result = bind_comparison_sources(result, context)
+                validate_comparison(result, context)
+        except ChatError as error:
+            if error.code != "comparison_coverage_incomplete":
+                raise
+            corrected = client.complete_comparison(context, question, correction=str(error))
+            if corrected is None:
+                raise ChatError("The whole-comparison correction exceeded its evidence budget; no complete answer was published.",
+                                422, code="comparison_coverage_incomplete") from None
+            result = bind_comparison_sources(corrected, context)
+            validate_comparison(result, context)
+            coverage_repaired = True
+        if result is not None:
+            report = {"policy": asdict(policy), "request_key": key, "strategy": "whole_compact",
+                      "coverage_repaired": coverage_repaired,
+                      "whole_answer": deepcopy(result), "batches": [], "oversized": [],
+                      "synthesis": {"status": "not_required", "attempts": 0}, "complete": True,
+                      "computed_changes": len(context["changes"]),
+                      "computed_change_ids": [change["id"] for change in context["changes"]],
+                      "model_interpreted_ids": [change["id"] for change in context["changes"]
+                                                if change["kind"] == "substantive"],
+                      "pending_ids": [], "secondary_raw_not_model_interpreted": [change["id"]
+                          for change in context["changes"] if change["kind"] != "substantive"],
+                      "can_continue": False, "input_scope": "Original changed spans; full source citations bound locally."}
+            return result, report, context
     planned, oversized = batches(context, policy)
     previous_batches = previous.get("batches", []) if previous and previous.get("request_key") == key else []
     work = []
     for position, ids in enumerate(planned):
         saved = previous_batches[position] if position < len(previous_batches) else {}
         entry = {"change_ids": ids, "status": "pending", "reason": "one_batch_per_run"}
-        if saved.get("status") == "interpreted" and saved.get("change_ids") == ids:
-            checked = subset(context, saved["validation_change_ids"])
-            validate_comparison(saved["answer"], checked)
-            entry = deepcopy(saved)
+        if saved.get("change_ids") == ids:
+            if saved.get("status") == "interpreted":
+                checked = subset(context, saved["validation_change_ids"])
+                validate_comparison(saved["answer"], checked)
+                entry = deepcopy(saved)
+            elif saved.get("status") == "failed":
+                entry = deepcopy(saved)
+                entry.setdefault("attempts", 1)
         work.append(entry)
     secondary = [c["id"] for c in context["changes"] if c["kind"] != "substantive"]
     # Existing group schemas cap one secondary category at forty IDs.
@@ -160,46 +223,110 @@ def interpret(context: dict, client, history: list[dict], question: str, *, poli
         if change["kind"] != "substantive" and secondary_counts[change["kind"]] < 40:
             included_secondary.append(change["id"])
             secondary_counts[change["kind"]] += 1
-    pending = next((entry for entry in work if entry["status"] != "interpreted"), None)
+    def next_batch():
+        return next((entry for entry in work if entry["status"] == "pending"), None) or next(
+            (entry for entry in work if entry["status"] == "failed" and entry["attempts"] < 2), None
+        )
+
+    pending = next_batch()
     validation_ids = [*(pending["change_ids"] if pending else []), *included_secondary]
     checked = subset(context, validation_ids)
     answer = None
     if pending:
+        pending["attempts"] = pending.get("attempts", 0) + 1
+        error_stage = "model_response"
         try:
             answer = client.complete(checked, history, question)
+            error_stage = "source_binding"
             answer = bind_comparison_sources(answer, checked)
+            error_stage = "comparison_validation"
             validate_comparison(answer, checked)
             pending.update(status="interpreted", answer=deepcopy(answer), validation_change_ids=validation_ids)
-            pending.pop("reason", None)
+            for field in ("reason", "error_type", "error_status", "error_stage", "error_detail"):
+                pending.pop(field, None)
         except ChatError as error:
             pending.update(status="failed", reason="model_or_citation_validation_failed",
-                           error_type=type(error).__name__, error_status=error.status)
+                           error_type=type(error).__name__, error_status=error.status,
+                           error_stage=error_stage, error_detail=str(error)[:500])
             answer = None
-    if answer is None:
-        done = next((entry for entry in reversed(work) if entry["status"] == "interpreted"), None)
-        if done:
-            checked = subset(context, done["validation_change_ids"])
-            answer = deepcopy(done["answer"])
-        else:
-            checked = subset(context, included_secondary)
-            answer = bind_comparison_sources({
-                "title": "Computed comparison; interpretation pending",
-                "summary": "The deterministic differences are available below. No new model interpretation is asserted.",
-                "change_groups": [], "limitations": ["Unprocessed/oversized/failed changes are not explained."],
-                "follow_up_questions": [],
-            }, checked)
-    interpreted_ids = {key for entry in work if entry["status"] == "interpreted" for key in entry["change_ids"]}
+    interpreted_ids = {change_id for entry in work if entry["status"] == "interpreted"
+                       for change_id in entry["change_ids"]}
+    pending_ids = [change["id"] for change in context["changes"]
+                   if change["kind"] == "substantive" and change["id"] not in interpreted_ids]
+    synthesis = deepcopy(previous.get("synthesis", {})) if previous and previous.get("request_key") == key else {}
+    if not synthesis or synthesis.get("status") not in {"pending", "failed", "complete"}:
+        synthesis = {"status": "pending", "attempts": 0}
+    if synthesis["status"] == "complete":
+        validate_comparison(synthesis["answer"], context)
+    synthesizing = False
+    if not pending and not pending_ids and len(work) > 1 and synthesis["status"] != "complete" \
+            and synthesis["attempts"] < 2:
+        synthesizing = True
+        synthesis["attempts"] += 1
+        error_stage = "model_response"
+        try:
+            change_by_id = {change["id"]: change for change in context["changes"]}
+            themes = [{"change_ids": group["change_ids"],
+                       "category": change_by_id[group["change_ids"][0]]["category"],
+                       "title": group["title"], "before": group["before"], "after": group["after"]}
+                      for entry in work if entry["status"] == "interpreted"
+                      for group in entry["answer"]["change_groups"] if group["kind"] == "substantive"]
+            candidate = client.synthesize_comparison(context, themes, question)
+            error_stage = "source_binding"
+            candidate = bind_comparison_sources(candidate, context)
+            error_stage = "comparison_validation"
+            validate_comparison(candidate, context)
+            synthesis = {"status": "complete", "attempts": synthesis["attempts"], "answer": deepcopy(candidate)}
+        except ChatError as error:
+            synthesis.update(status="failed", error_stage=error_stage, error_status=error.status,
+                             error_detail=str(error)[:500])
+    complete = not pending_ids and (len(work) <= 1 or synthesis["status"] == "complete")
+    if complete and len(work) <= 1:
+        synthesis = {"status": "not_required", "attempts": 0}
+    if complete and len(work) > 1:
+        checked = context
+        answer = deepcopy(synthesis["answer"])
+    elif complete and work:
+        checked = subset(context, work[0]["validation_change_ids"])
+        answer = deepcopy(work[0]["answer"])
+    elif complete:
+        checked = context
+        answer = bind_comparison_sources({
+            "title": "No substantive changes computed",
+            "summary": "No substantive differences were computed between the selected revisions. Review the raw differences for editorial, administrative or uncertain entries.",
+            "change_groups": [], "limitations": [], "follow_up_questions": [],
+        }, checked)
+    else:
+        checked = subset(context, included_secondary)
+        answer = bind_comparison_sources({
+            "title": "Comparison in progress",
+            "summary": (f"Comparison in progress: {len(interpreted_ids)} of "
+                        f"{len(interpreted_ids) + len(pending_ids)} substantive differences interpreted; "
+                        + ("final cross-batch synthesis pending." if not pending_ids else
+                           f"{len(pending_ids)} not interpreted.")),
+            "change_groups": [], "limitations": ["No whole-document conclusion is available until all batches and synthesis pass validation."],
+            "follow_up_questions": [],
+        }, checked)
     report = {"policy": asdict(policy), "request_key": key, "batches": work, "oversized": oversized,
+              "synthesis": synthesis, "complete": complete,
               "computed_changes": len(context["changes"]), "computed_change_ids": [c["id"] for c in context["changes"]],
-              "model_interpreted_ids": sorted(interpreted_ids),
-              "pending_ids": [c["id"] for c in context["changes"] if c["kind"] == "substantive" and c["id"] not in interpreted_ids],
+              "model_interpreted_ids": sorted(interpreted_ids), "pending_ids": pending_ids,
               "secondary_raw_not_model_interpreted": secondary,
-              "input_scope": "Unique original source text characters per interpretation batch; not a token budget.",
-              "run_scope": "At most one new logical completion per run; existing transport compatibility retry remains bounded.",
-              "new_logical_calls": 1 if pending else 0,
+              "can_continue": next_batch() is not None or (
+                  not pending_ids and not complete and synthesis["attempts"] < 2),
+              "input_scope": "Unique source characters per batch; synthesis uses validated batch themes, not raw documents.",
+              "run_scope": "One batch or one final synthesis per request; never a partial whole-document conclusion.",
+              "new_logical_calls": 1 if pending or synthesizing else 0,
               "business_quality": "unlabeled"}
     answer = {**answer, "limitations": [*answer["limitations"][:39],
-               f"Computed {report['computed_changes']} changes; locally interpreted {len(interpreted_ids)} substantive changes; "
-               f"{len(report['pending_ids'])} substantive changes pending. Secondary groups are not model interpretations."]}
+               f"Computed {report['computed_changes']} differences; {len(interpreted_ids)} substantive differences "
+               f"interpreted; {len(pending_ids)} substantive differences pending. Secondary groups are raw categories."]}
+    if complete and len(work) > 1:
+        prefix = (f"Comparison complete: all {len(interpreted_ids)} substantive differences were "
+                  "interpreted and synthesized across validated batches. ")
+        answer["summary"] = prefix + answer["summary"][:800 - len(prefix)]
+    elif complete and not work:
+        answer["title"] = "Computed comparison; no modeled substantive differences"
+        answer["summary"] = "No substantive changes were selected for model interpretation. Check the original differences and unclassified text below."
     validate_comparison(answer, checked)
     return answer, report, checked

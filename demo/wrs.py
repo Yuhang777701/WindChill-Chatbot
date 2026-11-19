@@ -557,7 +557,7 @@ def prepare_case(
             "version_source": "Exact object versions fetched through WRS. Before/after ordering is explicitly user-selected, not proof of effective lifecycle order.",
             "required_references": [],
         }
-        if major_revisions and verified_parent_sample(sources[names[0]], sources[names[1]]):
+        if verified_parent_sample(sources[names[0]], sources[names[1]]):
             scenario["analysis_profile"] = "verified_st1126_ac_ad"
             scenario["analysis_profile_source"] = (
                 "Both parent SHA-256 hashes match the previously validated ST1126-2 AC/AD sample. "

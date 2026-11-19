@@ -73,6 +73,28 @@ parent change plus that pair's exact child/version — is still enforced
 semantically in `bind_checks`, so a genuinely wrong-pair or wrong-version
 citation is still rejected.
 
+Impact generation is **character-budgeted** so a large document's ready pairs are
+not sent as one oversized model call (which exceeded the 100s model timeout on
+81457273: 18 pairs / 396 sources / ~114,622 chars in a single
+`document_impact` call). `impact_work.impact_batches(context, policy)` partitions
+ready pairs by summed `budget.pair_characters` into batches of at most
+`ImpactPolicy.max_characters` (35k) and two pairs;
+`impact_work.scoped_impact_context` deep-copies the context to that batch's
+pairs, changes, change evidence, documents, coverage and sources. Pair checks
+and child cards reject citations from sibling pairs or other child versions. `llm.complete`'s
+impact branch prioritizes disposition/threshold changes before stable ID ties.
+Each batch is independently bound and validated, retried once for retryable
+model/validation errors, and recorded with pair IDs/count, character counts,
+attempts, status, failure code and elapsed milliseconds. Validated batch answers
+are saved on the conversation turn even if a later batch fails; identical
+request/evidence/model identities can reuse them after revalidation. The merger
+`impact_work._merge_impact_answers` joins pair checks, changes and child cards;
+`summary` stays a string as required by `ANSWER_SCHEMA`. `bind_checks` still
+validates the merged full answer against the full compact-schema context; absent
+cited child rules cannot yield checked relationships and unsupported severity
+labels are rejected. A 280s HTTP timeout does not clear the still-running worker's
+busy flag; worker submission failures do clear it. No retrieval code changed.
+
 Context closure includes ancestor headings and explicit directly mapped ancestor
 qualifications, not every descendant body of every ancestor. A small leaf section
 is included whole; large or unknown sections use bounded original-order context,
@@ -114,19 +136,31 @@ relative-order inversions, exact relocations and unmatched ranges are explicit.
 All references map to unchanged blocks. DOC/PDF unknown structure and parser
 visual gaps remain unknown. XLSX retains physical-row comparison, no business key.
 
-Application services keep the complete old deterministic diff, while admitting
-one interpretation batch/run (20 substantive changes, 18,000 unique source-text
-characters). Overlarge hunks stay pending with a reason; no clipping or omitted
-CHG is called interpreted. Secondary server summaries are not model processing.
-Continuation finds the latest ledger for the exact request, even when another
-comparison intervenes, and revalidates saved answers. Unattempted batches go
-first; failed batches get one retry, then remain pending if still unresolved.
-The server-bound comparison citation array is sized to the available original
-source IDs, not the model-array default. Group membership and both-side
-evidence checks still apply.
-The existing configured request timeout/output cap and bounded temperature
-compatibility retry remain; the text budget is not an input-token measurement.
-The browser/export separates raw computed scope, batch explanations and pending.
+Application services keep the full deterministic diff and unchanged original
+source blocks. Before considering batching, the model receives one whole-comparison
+packet containing all substantive change IDs, titles, exact changed spans, short
+adjacent text, and the two version identities. No changed span is clipped; if the
+serialized evidence exceeds 45,000 characters, exceeds 40 substantive changes,
+or has more than six categories, the one-request path is not used. This is a
+character budget, not a token or model-latency guarantee. Original source IDs
+are bound locally after generation; the structured whole-document transport requires
+a `coverage` key for every substantive change ID and converts theme indices to ID
+groups. Server validation checks every ID once, category separation, and old/new
+evidence membership. A missing coverage key triggers at most one corrected full
+response; persistent omission blocks publication. The model does not read
+all unchanged clause/table text in this compact path, so contextual semantic
+claims still require source review. The 1,000-character schema limit replaces the
+independent 60-word side limit that blocked the saved 23-change final synthesis.
+
+Only above the whole-request budget does category-grouped bounded interpretation
+run (20 changes / 18,000 unique source characters per request). The continuation
+reuses the exact question and source snapshot, revalidates prior batch answers,
+and updates the same logical comparison turn. It prioritizes unattempted groups,
+retries each failed group once, then performs one bounded cross-group synthesis.
+The browser can pause/resume this fallback without duplicating user question
+bubbles. Until complete validation, it shows only progress and the raw diff;
+overlarge or failed work remains explicitly pending, not a completed conclusion.
+The configured model timeout and 280-second HTTP limit still apply per request.
 
 ### S3 structured QA policy
 

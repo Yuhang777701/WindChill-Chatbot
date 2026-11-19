@@ -181,6 +181,160 @@ Also record runtime and token usage on large documents.
 
 ## 7. Progress log
 
+### 2026-11-19 — 81457273 downstream impact source-scope diagnosis (offline)
+
+The saved 81457273/D0000398107 E.10 impact turn failed with “unavailable source.”
+Its first batch had three pairs and succeeded on a second model call; the second
+batch failed twice after generating structured responses. The rejected responses
+were not retained, so the exact offending source ID cannot be recovered. A
+reproducible context defect was confirmed: `scoped_impact_context` limited pairs
+and sources but still supplied changes and pair evidence for other batches,
+allowing the model to choose out-of-batch changes while the validator saw only
+this batch's sources. An existing test also exposed the missing two-pair cap.
+
+Scoped generation now limits changes, pair evidence, child documents and coverage
+along with sources, and batches contain at most two pairs. Validation rejects
+sibling child citations in pair checks and cross-version citations on child cards;
+it no longer silently rewrites unsupported clearance or severity conclusions.
+**565/565 Python tests pass** after the change. No new live Windchill/model impact
+result was produced; success of all direct downstream children remains unverified.
+
+### Comparison strategy redesign: complete coverage before a document-level answer
+
+The 2 interpreted / 21 pending message was accurate for the first request but
+misleading as the headline answer: a single short first batch is not the main
+comparison of two full revisions. The UI now displays only progress plus the
+original computed diff while any substantive changes remain uninterpreted. The
+backend saves and revalidates bounded batch explanations, but returns no batch
+claims as the public document-level answer. After all batches pass, a separate
+bounded model synthesis groups validated themes; the server binds both original
+version sources and validates every substantive change ID exactly once, category
+boundaries and citation membership. Synthesis failure leaves prior work reusable
+but blocks the final conclusion; one retry is allowed. The browser chains each
+single-batch request and the final synthesis, with pause/resume controls, avoiding
+one large HTTP request. Raw differences (including uncertain/secondary entries)
+remain available and are not equated with distinct business requirements.
+
+Offline 23-change regression requires 12 interpretation requests **plus one
+synthesis request**, rather than treating 2/23 as a complete comparison. No live
+comparison or service restart was performed; real `81457273` results remain to
+be verified. Final offline gate: **559/559 Python tests**, including **24/24**
+focused comparison tests. The Node-based frontend regression script could not
+run because Node is not installed; browser-isolated rendering checked progress,
+synthesis gating and completed-answer display. No live content or final
+`81457273` business interpretation has been verified.
+
+### Whole-comparison-first correction (offline follow-up)
+
+The saved `81457273 AA.5 → AB.3` ledger proves the issue was not an infinite loop:
+23/23 computed substantive changes had been interpreted across five batches
+(2, 3, 7, 6, 5). The final synthesis failed validation twice because its
+before/after explanation exceeded an independent **60-word** limit; the result
+could never become complete. Each continuation also appended another question
+and answer, making progress appear as repeated, unfinished conversations.
+
+Comparison now sends one bounded, original-diff-based whole-document model packet
+first, containing exact changed spans and limited nearby context for every
+substantive ID. Server-side old/new source binding and complete ID/category
+validation remain mandatory. If the packet exceeds 45,000 characters, 40
+substantive changes or six categories, the existing bounded fallback groups by
+category and performs final synthesis. The redundant 60-word rejection is removed
+(1,000-character response schema limit retained). Fallback continuation updates
+one saved comparison turn instead of appending repeated user questions. From the
+saved real snapshot, the new one-request packet measured **39,903 characters**
+for all 23 changes; this measurement involved **no model or Windchill request**.
+
+Final offline validation: **561/561 Python tests passed**, including a one-call
+23-change coverage test, a compact-over-budget fallback check, and in-place
+continuation. No live model comparison was run and the current OAuth server was
+not restarted; the new code takes effect only after a later restart. Numeric
+thresholds, table context, and final interpretation quality on the real revisions
+remain unverified. Node frontend tests remain unavailable without Node.
+
+### Whole-comparison coverage correction (offline follow-up)
+
+A subsequent real `81457273 AA.5 → AB.3` whole-comparison request reached
+Windchill acquisition and model output, but was rejected because the answer
+assigned only five of the 23 substantive change IDs. The compact request fitting
+within budget did **not** guarantee model coverage. The whole-request transport
+now uses an existing structured schema with every substantive CHG ID as a
+required `coverage` property, converting model-selected theme indices back to
+source-bound groups. If the model still omits an assignment, the server requests
+at most one complete replacement with the specific validation error; repeated
+omission blocks publication. The outdated 60-word prompt limit was also removed
+to align with the actual 1,000-character response schema. Offline regression
+simulates a five-of-23 initial response, a complete correction, and persistent
+failure. Final offline suite: **563/563 Python tests passed**. No further live
+comparison was run or OAuth server restarted.
+
+### Impact pair ordering, recovery and evidence guards (offline follow-up)
+
+- Stable processing priority uses the existing change inventory's disposition/
+  threshold classification, then change/document/pair ID; this is not an inferred
+  business severity. Batch runs record pair IDs/count, pair and evidence characters,
+  attempts, elapsed milliseconds, status and failure code on saved turns.
+- Each batch undergoes pair binding and answer validation before its result is
+  retained. Retryable failures get one repeat of the failed batch only. On a later
+  identical request with unchanged evidence/model identity, saved validated batches
+  are revalidated and reused; no completed batch needs to be regenerated.
+  A failed turn does not present partial assessments as a complete answer.
+- Merged `summary` is a schema-valid string, not an array. Missing cited child
+  rules require `insufficient_evidence`; unsupported Critical/High severity labels
+  are rejected. Port-bind errors distinguish existing instances; failed worker
+  submission releases busy, but a 280s HTTP timeout leaves an active worker busy.
+- Offline Python suite: **553/553 passed** (`unittest discover -p 'test_*.py'`,
+  `demo/`, 2026-11-18). Focused tests also cover retry/resume and validated
+  merged answer shape. `demo/test.txt` lists four case IDs, not executable offline
+  integration fixtures for all four; no new live request or server restart was
+  performed. End-to-end quality for those four cases and the 280s live limit
+  remain unverified; do not infer final downstream dispositions from this run.
+  The separate `demo/test_impact_report.cjs` frontend test could not run because
+  Node.js is unavailable in this environment (not installed as a project dependency).
+
+### Impact generation batching (full-workflow fix) — 81457273 downstream step
+
+The downstream `document_impact` step worked for small documents (ST1126-2) but
+timed out on 81457273 (SLIDER PHOTO INSPECTION) when its joint context was sent
+in one call. Root cause: `ImpactPolicy.max_characters` (35k) caps per-pair
+selection but is not a global generation budget; all 18 ready pairs / 396
+sources / ~114,622 chars of context were batched into a single model call,
+exceeding the 100s model timeout (measured ~135s).
+
+Fix — character-budgeted impact batching mirroring the comparison pattern:
+- `impact_work.impact_batches(context, policy)` partitions ready pairs by summed
+  `budget.pair_characters` into batches of at most `max_characters` (35k),
+  handling an oversized single pair when a pair alone exceeds the budget.
+- `impact_work.scoped_impact_context(context, pair_ids)` returns a deep-copied
+  context limited to one batch's pairs plus their sources and `document_id`s, so
+  each batch's schema + prompt only see that batch.
+- `llm.complete()` (impact branch) loops over batches, generating each via
+  `_completion`, then `impact_work._merge_impact_answers(primary, extra)` unions
+  `pair_checks`, merges `parent_changes`/`documents` (deduped by change/document
+  id) and concatenates list fields.
+- A historical live run proved batching fires, but crashed with
+  `TypeError: can only concatenate str (not "list") to str` during merging.
+  `_merge_impact_answers` now preserves `summary` as the string required by
+  `ANSWER_SCHEMA`, joining batch summaries with newlines. List fields are
+  independently normalized. Regression tests cover this and full answer shape.
+- `bind_checks` still validates the merged full answer against the full context
+  via the compact shared schema, preserving all citation/binding enforcement.
+
+Historical validation: **546/546** at the time of that earlier run. The
+subsequent batch-resume/guard changes were validated separately below. No
+RAG/retrieval logic changed.
+
+Remaining limitation (documented, out of scope this pass): the live end-to-end
+impact turn for 81457273 could not be confirmed. The batched impact turn is
+correct under unit/regression evidence, but the full live run (retrieval +
+multiple model calls + binding) can exceed the 280s `/api/chat` cap
+(`wrs_chat.ask` uses `future.result(timeout=280)`, surfacing as HTTP 504 "WRS is
+still processing"), and a Windchill OAuth read failed with HTTP 500 mid-retrieval.
+Per instruction, the 280s cap / live validation is left as a documented
+limitation, not an architectural change here. The 8501 server also repeatedly
+lost its in-memory OAuth token (`msal.TokenCache()`, not persisted) on restart,
+and stale server processes can occupy port 8501; `busy=True` after HTTP 504
+may mean the background worker has not finished, rather than a stale lock.
+
 ### 81457273 live comparison and impact follow-up
 
 The saved AA.5 to AB.3 turn interpreted only CHG-06/07 on its first pass;

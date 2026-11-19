@@ -37,6 +37,8 @@ class SummaryPolicy:
     max_seconds: float = 180
     max_seconds_per_document: float = 60
     call_timeout: float = 30
+    retry_attempts: int = 2
+    retry_backoff_base: float = 0.5
     max_final_characters_per_document: int = 18000
 
     def __post_init__(self):
@@ -45,7 +47,8 @@ class SummaryPolicy:
                for k, v in asdict(self).items() if k != "version"):
             raise ChatError("Summary limits must be positive.", 400)
         if any(not isinstance(v, int) for k, v in asdict(self).items()
-               if k not in {"version", "max_seconds", "max_seconds_per_document", "call_timeout"}):
+               if k not in {"version", "max_seconds", "max_seconds_per_document", "call_timeout",
+                            "retry_backoff_base"}):
             raise ChatError("Summary size/call/token limits must be integers.", 400)
         if self.minimum_unit_characters > self.window_characters:
             raise ChatError("Minimum summary unit exceeds the window limit.", 400)
@@ -59,6 +62,25 @@ class SummaryPolicy:
             # ceiling, but reserve enough per window for reasoning plus quoted JSON.
             return cls(version="summary-v2-reasoning", output_tokens_per_call=4000, call_timeout=55)
         return cls()
+
+
+# Iteration 5: bounded backoff retry for transient network/provider errors.
+# These codes mean the call may succeed if retried shortly; every other failure
+# is permanent or needs a human (config, validation, refusal, shape, budget) and
+# must NOT auto-retry. Citation-validation failures are separate: they are never
+# transient and are reported on their own stage.
+TRANSIENT_CODES = {"transport_timeout", "transport_connection", "invalid_response_json"}
+RETRYABLE_HTTP = {429, 500, 502, 503, 504}
+
+
+def transient_failure(error: BaseException) -> bool:
+    """True only for failures that are worth a bounded automatic retry."""
+    code = safe_failure_code(error)
+    if code in TRANSIENT_CODES:
+        return True
+    if code == "provider_http_error":
+        return getattr(error, "status", None) in RETRYABLE_HTTP
+    return False
 
 
 def plan_document(document: dict, policy: SummaryPolicy = SummaryPolicy(), view: dict | None = None) -> dict:
@@ -135,7 +157,7 @@ def checked_claims(reply: dict, unit: dict) -> list[dict]:
 
 def run_summary(documents: list[dict], client, question: str, *, language: str = "English",
                 policy: SummaryPolicy | None = None, previous: dict | None = None, clock=time.monotonic,
-                failures: list[dict] | None = None) -> dict:
+                failures: list[dict] | None = None, sleep=time.sleep) -> dict:
     policy = policy if policy is not None else SummaryPolicy.for_client(client)
     configured_limit = getattr(getattr(client, "config", None), "max_generation_requests", 64)
     if not isinstance(configured_limit, int) or isinstance(configured_limit, bool):
@@ -143,7 +165,7 @@ def run_summary(documents: list[dict], client, question: str, *, language: str =
     with generation_run(configured_limit) as budget:
         before = budget.requests
         result = _run_summary(documents, client, question, language=language, policy=policy,
-                              previous=previous, clock=clock, failures=failures)
+                              previous=previous, clock=clock, failures=failures, sleep=sleep)
         observed_http = getattr(client, "generation_requests_observed", False) is True
         result["report"]["generation_http_requests"] = budget.requests - before if observed_http else None
         result["report"]["generation_http_request_scope"] = (
@@ -155,7 +177,8 @@ def run_summary(documents: list[dict], client, question: str, *, language: str =
 
 
 def _run_summary(documents: list[dict], client, question: str, *, language: str,
-                 policy: SummaryPolicy, previous: dict | None, clock, failures: list[dict] | None) -> dict:
+                 policy: SummaryPolicy, previous: dict | None, clock, failures: list[dict] | None,
+                 sleep=time.sleep) -> dict:
     started = clock()
     plans = [plan_document(doc, policy) for doc in documents]
     if len(documents) + len(failures or []) > 12 or len({d["id"] for d in documents}) != len(documents):
@@ -228,31 +251,78 @@ def _run_summary(documents: list[dict], client, question: str, *, language: str,
                 if reason in {"generation_request_limit", "generation_deadline"}:
                     state["failure_code"] = reason
                 continue
-            calls += 1
-            document["calls"] += 1
+            # One window may be attempted several times: only transient network/provider
+            # failures retry, with bounded exponential backoff. Call, input and output
+            # budget reservations are granted once and reused by retries.
+            state["entered_processing"] = True
+            state["attempts"] = 0
+            state["transient_retries"] = 0
+            state["retry_state"] = "not_executed"
             input_bytes += size
             document["input_bytes"] += size
             output_reserved += policy.output_tokens_per_call
-            state["entered_processing"] = True
+            attempt_budget_reason = None
             before = clock()
-            failure_stage = "generation"
-            try:
-                with stage("summary_generation"):
-                    reply = client.summarize_window(unit, question, language, policy.output_tokens_per_call,
-                                                    min(policy.call_timeout, remaining))
-                failure_stage = "citation_validation"
-                with stage("citation_validation"):
-                    claims = checked_claims(reply, unit)
-                state.update(status="generated" if claims else "insufficient", reply=reply, claims=claims,
-                             reason=None if claims else "no_supported_claims")
-            except ChatError as error:
-                code = safe_failure_code(error)
-                state.update(status="pending" if code in {"generation_request_limit", "generation_deadline"} else "failed",
-                             reason=code if code in {"generation_request_limit", "generation_deadline"}
-                             else failure_stage + "_failed",
-                             failure_code=code, error_type=type(error).__name__, error_status=error.status)
-            finally:
-                document["elapsed_seconds"] += max(0, clock() - before)
+            while True:
+                if attempt_budget_reason:
+                    state["reason"] = attempt_budget_reason
+                    if attempt_budget_reason in {"generation_request_limit", "generation_deadline"}:
+                        state["failure_code"] = attempt_budget_reason
+                    break
+                calls += 1
+                document["calls"] += 1
+                state["attempts"] += 1
+                state["retry_state"] = "awaiting_retry" if state["attempts"] > 1 else "running"
+                before = clock()
+                failure_stage = "generation"
+                try:
+                    with stage("summary_generation"):
+                        reply = client.summarize_window(unit, question, language, policy.output_tokens_per_call,
+                                                        min(policy.call_timeout, remaining))
+                    failure_stage = "citation_validation"
+                    with stage("citation_validation"):
+                        claims = checked_claims(reply, unit)
+                    state.update(status="generated" if claims else "insufficient", reply=reply, claims=claims,
+                                 reason=None if claims else "no_supported_claims",
+                                 retry_state="complete")
+                    break
+                except ChatError as error:
+                    code = safe_failure_code(error)
+                    transient = transient_failure(error) and failure_stage == "generation"
+                    quota = code in {"generation_request_limit", "generation_deadline"}
+                    if transient and state["transient_retries"] < policy.retry_attempts:
+                        state["transient_retries"] += 1
+                        state["retry_state"] = "awaiting_retry"
+                        backoff = policy.retry_backoff_base * (2 ** (state["transient_retries"] - 1))
+                        state["retry_backoff_seconds"] = backoff
+                        remaining = min(policy.max_seconds - (clock() - started),
+                                        policy.max_seconds_per_document - document["elapsed_seconds"])
+                        if remaining <= 0:
+                            attempt_budget_reason = "time_budget"
+                            state["failure_code"] = code
+                            break
+                        sleep(backoff)
+                        continue
+                    if transient:
+                        # Transient error exhausted its bounded auto-retries. Keep the window
+                        # recoverable (pending) so the next run genuinely resumes it, and never
+                        # present it as a completed result.
+                        state.update(status="pending", reason="transient_retries_exhausted",
+                                     failure_code=code, error_type=type(error).__name__,
+                                     error_status=error.status, retry_state="transient_failed",
+                                     deadline_exceeded=remaining <= 0)
+                        document["elapsed_seconds"] += max(0, clock() - before)
+                        break
+                    # Citation-validation, config, refusal, shape and budget failures need a
+                    # human; they stay distinct from transient network failures. Quota and
+                    # deadline windows remain resumeable on the next run.
+                    state.update(status="pending" if quota else "failed",
+                                 reason=code if quota else failure_stage + "_failed",
+                                 failure_code=code, error_type=type(error).__name__,
+                                 error_status=error.status,
+                                 retry_state="awaiting_retry" if quota else "needs_human")
+                    document["elapsed_seconds"] += max(0, clock() - before)
+                    break
             if clock() - started > policy.max_seconds or document["elapsed_seconds"] > policy.max_seconds_per_document:
                 state["deadline_exceeded"] = True
     all_sources = {}
@@ -267,6 +337,15 @@ def _run_summary(documents: list[dict], client, question: str, *, language: str,
                     omitted.append({"claim_id": claim["id"], "reason": "final_output_budget"})
         statuses = [u["status"] for u in document["units"]]
         body_established = any(c["field"] in {"purpose", "scope", "main", "conditions", "exceptions"} for c in retained_claims)
+        unit_retries = [u["transient_retries"] for u in document["units"] if u.get("transient_retries")]
+        retry_summary = {
+            "attempts": sum(u.get("attempts", 0) for u in document["units"]),
+            "transient_retries": sum(unit_retries),
+            "windows_retried": sum(1 for r in unit_retries if r),
+            "awaiting_retry": sum(1 for u in document["units"] if u.get("retry_state") == "awaiting_retry"),
+            "transient_failed": sum(1 for u in document["units"] if u.get("retry_state") == "transient_failed"),
+            "needs_human": sum(1 for u in document["units"] if u.get("retry_state") == "needs_human"),
+        }
         document.update(
             status="complete" if statuses and all(s == "generated" for s in statuses) and not omitted
             and body_established and not any(u.get("deadline_exceeded") for u in document["units"]) else
@@ -276,12 +355,14 @@ def _run_summary(documents: list[dict], client, question: str, *, language: str,
             processed_characters=sum(u["characters"] for u, s in zip(plan["units"], document["units"]) if s["entered_processing"]),
             locally_generated_characters=sum(u["characters"] for u, s in zip(plan["units"], document["units"]) if s["status"] == "generated"),
             final_claims=retained_claims, omitted_claims=omitted,
+            retry=retry_summary,
             final_key_content_retention="unlabeled",
             fields={field: {"status": "generated_unverified" if any(c["field"] == field for c in retained_claims)
                              else "not_established_from_generated_claims"} for field in FIELDS},
             scope="Statuses describe processing of retained text, not semantic completeness or original-file completeness.",
             reasons=sorted({u["reason"] for u in document["units"] if u.get("reason")}
                            | ({"final_output_budget"} if omitted else set())
+                           | ({"transient_retries_exhausted"} if any(u.get("reason") == "transient_retries_exhausted" for u in document["units"]) else set())
                            | ({"body_summary_not_established"} if not body_established else set())
                            | ({"no_retained_text"} if not statuses else set())
                            | ({"deadline_exceeded"} if any(u.get("deadline_exceeded") for u in document["units"]) else set())),
@@ -297,12 +378,27 @@ def _run_summary(documents: list[dict], client, question: str, *, language: str,
     for failure in failures or []:
         work.append({**failure, "document_id": failure.get("document_id", failure["number"] + "_" + failure["version"]),
                      "status": "failed", "final_claims": [], "units": [], "final_key_content_retention": "unlabeled"})
+    retry_units = [u for d in work for u in d.get("units", [])]
+    retry_report = {
+        "windows_transient_retried": sum(1 for u in retry_units if u.get("transient_retries")),
+        "windows_awaiting_retry_next_run": sum(1 for u in retry_units if u.get("retry_state") == "awaiting_retry"),
+        "windows_transient_failed": sum(1 for u in retry_units if u.get("retry_state") == "transient_failed"),
+        "windows_needs_human": sum(1 for u in retry_units if u.get("retry_state") == "needs_human"),
+        "windows_completed": sum(1 for u in retry_units if u.get("retry_state") == "complete"),
+        "extra_attempts": sum(u.get("transient_retries", 0) for u in retry_units),
+        "retry_attempts_cap": policy.retry_attempts,
+        "backoff_scope": ("Bounded exponential backoff applies only to transient network/provider "
+                          "errors (transport timeout/connection, invalid response JSON, provider "
+                          "HTTP 429/5xx). Citation-validation, config, refusal, shape and budget "
+                          "failures are never auto-retried and are reported separately."),
+    }
     report = {"policy": asdict(policy), "model_policy": model_policy,
               "request_key": request_key, "options_key": options_key, "documents": work,
               "calls": calls, "input_bytes": input_bytes, "reserved_output_tokens": output_reserved,
-              "call_count_scope": "Logical window attempts; generation_http_requests counts actual HTTP admissions.",
+              "retry": retry_report,
+              "call_count_scope": "Logical window attempts (a transient window and its 2 retries count as 3 attempts); generation_http_requests counts actual HTTP admissions.",
               "input_budget_scope": "Exact adapter request-body UTF-8 bytes for ModelClient; custom-client fallback explicitly estimated. Provider-added tokens unknown.",
-              "deadline_scope": "Admission checked before each call and overrun flagged afterwards; HTTP timeout is not remote cancellation.",
+              "deadline_scope": "Admission and remaining budget are checked before each call, including before each transient retry; HTTP timeout is not remote cancellation.",
               "token_usage": "unknown", "classification_quality": "unlabeled", "online_validation": "pending"}
     context = {"mode": "document_summary", "sources": list(all_sources.values()), "changes": [],
                "documents": [], "required_document_ids": [], "change_evidence": [],

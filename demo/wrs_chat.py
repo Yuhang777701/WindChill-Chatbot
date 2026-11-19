@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from typing import Callable, Protocol
 
+from analysis import verified_parent_sample
 from chat import ChatService, SessionStore, now, response_language, validate_shape
 from content import ContentAcquisition
 from diagnostics import CURRENT, attach, observed, task_run
@@ -163,6 +164,21 @@ def empty_case() -> dict:
     }
 
 
+def explicit_version_check(question: str) -> dict | None:
+    match = re.fullmatch(
+        r"(?:please\s+)?(?:list|show)\s+(?:the\s+)?(?:latest|most\s+recent|recent)\s+"
+        r"(?:2|two)\s+(?:major\s+)?(?:versions|revisions)\s+(?:of|for)\s+"
+        r"(?:document\s+)?([A-Za-z0-9][A-Za-z0-9._-]{0,79}?)[?.]?",
+        question.strip(), flags=re.IGNORECASE | re.ASCII,
+    )
+    if not match:
+        return None
+    return {
+        "mode": "version_check", "root": match[1].upper(), "selections": [],
+        "query": question.strip(), "freshness": "refresh", "direction": "downstream", "clarification": "",
+    }
+
+
 def validate_wrs_plan(plan: dict) -> None:
     validate_shape(plan, WRS_PLAN_SCHEMA, "routing")
     if not 0 < len(plan["query"].strip()) <= 6000 or len(plan["clarification"]) > 1000:
@@ -286,12 +302,19 @@ class WrsConversation:
         self.store.load(session_id)
         with self.lock:
             if self.state["busy"]:
-                raise ChatError("A WRS answer is already in progress. Wait before retrying.", 409)
+                raise ChatError("A WRS answer is still running (possibly after a 280-second HTTP timeout). Check status before retrying; do not submit a duplicate.", 409)
             self.state.update(busy=True, message="Understanding the question and conversation context…")
-        future = self.executor.submit(self._ask, session_id, question.strip(), continue_turn_id=continue_turn_id)
+        try:
+            future = self.executor.submit(self._ask, session_id, question.strip(), continue_turn_id=continue_turn_id)
+        except RuntimeError:
+            with self.lock:
+                self.state.update(busy=False, message="The worker could not start; retry after restarting the service.")
+            raise ChatError("The WRS worker could not start. Restart the service and sign in again.", 503) from None
         try:
             return future.result(timeout=280)
         except TimeoutError:
+            with self.lock:
+                self.state["message"] = "HTTP timed out after 280 seconds; the worker may still be running. Check status before retrying."
             raise ChatError("WRS is still processing. Reopen this conversation after completion; do not submit a duplicate.", 504) from None
 
     def _connect(self) -> WrsClient:
@@ -949,6 +972,10 @@ class WrsConversation:
                 for item in wanted
             )
         suitable = suitable and (mode in {"document_qa", "document_summary"} or data["source_mode"] != "wrs_documents")
+        if suitable and mode in {"change_summary", "impact_analysis"} and verified_parent_sample(
+            data["parents"]["old"].get("provenance", {}), data["parents"]["new"].get("provenance", {}),
+        ):
+            suitable = data["scenario"].get("analysis_profile") == "verified_st1126_ac_ad"
         if mode == "impact_analysis":
             retained_tree = data["scenario"].get("document_tree", {}) if data else {}
             suitable = suitable and (
@@ -1065,6 +1092,9 @@ class WrsConversation:
                 plan = self._continued_plan(session, question, continue_turn_id)
                 if (trace := CURRENT.get()) is not None:
                     trace.skip("routing", "validated_saved_plan_continuation")
+            elif (plan := explicit_version_check(question)) is not None:
+                if (trace := CURRENT.get()) is not None:
+                    trace.skip("routing", "explicit_single_document_version_check")
             else:
                 plan = planner.client.plan(question, catalog, history)
             validate_wrs_plan(plan)
@@ -1110,7 +1140,14 @@ class WrsConversation:
             if plan["mode"] not in {"conversation", "clarification", "follow_up"}:
                 session["wrs_context"] = context
             turn["duration_ms"] = round((time.monotonic() - started) * 1000)
-            session["turns"].append(turn)
+            if continue_turn_id and plan["mode"] == "change_summary":
+                position = next(index for index, saved in enumerate(session["turns"])
+                                if saved["id"] == continue_turn_id)
+                turn["id"] = continue_turn_id
+                turn["created_at"] = session["turns"][position]["created_at"]
+                session["turns"][position] = turn
+            else:
+                session["turns"].append(turn)
             self.progress("The answer was saved. You can ask a follow-up or start a new question.")
         except (ChatError, OSError) as error:
             if isinstance(error, ChatError):

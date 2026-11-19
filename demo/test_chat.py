@@ -494,7 +494,7 @@ class ComparisonTests(unittest.TestCase):
             with self.subTest(summary_length=len(summary)), self.assertRaises(ChatError):
                 validate_answer(answer, self.context)
 
-    def test_independent_categories_and_long_sides_cannot_be_merged_into_one_wall(self) -> None:
+    def test_independent_categories_and_oversized_sides_cannot_be_merged_into_one_wall(self) -> None:
         answer = answer_for(self.context)
         target = answer["change_groups"][0]
         extra = answer["change_groups"].pop(1)
@@ -504,7 +504,9 @@ class ComparisonTests(unittest.TestCase):
             validate_answer(answer, self.context)
         answer = answer_for(self.context)
         answer["change_groups"][0]["after"] = "word " * 61
-        with self.assertRaisesRegex(ChatError, "60 words"):
+        validate_answer(answer, self.context)
+        answer["change_groups"][0]["after"] = "word " * 210
+        with self.assertRaisesRegex(ChatError, "text length is out of bounds"):
             validate_answer(answer, self.context)
 
     def test_comparison_transport_has_its_own_schema_prompt_and_compact_evidence(self) -> None:

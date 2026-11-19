@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from analysis import build
 from chat import ChatService
 from documents import EXTRACTORS
+from fixture_case import HISTORICAL, historical_extract
 from storage import SQLiteStore, VectorStore
 from state_config import state_directory
 from llm import ChatError, ModelClient, ModelConfig
@@ -24,9 +25,24 @@ DEMO = Path(__file__).resolve().parent
 ROOT = DEMO.parent
 
 
+def _historical_children() -> dict[str, dict]:
+    """Offline demo: resolve historical scenario revisions (e.g. RQIDC001_AY) from test
+    snapshots when the exact revision is not on disk. This is build-time only and keeps
+    analysis.build production-pure; it honours the same contract fixture_case uses."""
+    resolved: dict[str, dict] = {}
+    scenario = json.loads((DEMO / "scenario.json").read_text(encoding="utf-8"))
+    for name in scenario["children"]:
+        if name in HISTORICAL and not (ROOT / "child_document" / name).exists():
+            resolved[name] = historical_extract(ROOT / "child_document" / name, "child", ROOT)
+    return resolved
+
+
 def generate(*, state_dir: Path | None = None) -> dict:
     directory = state_dir if state_dir is not None else state_directory()
-    data = build(ROOT, DEMO, document_store=SQLiteStore(directory / "content.sqlite3"))
+    data = build(
+        ROOT, DEMO, document_store=SQLiteStore(directory / "content.sqlite3"),
+        extracted=_historical_children(),
+    )
     web = DEMO / "web"
     web.mkdir(exist_ok=True)
     payload = json.dumps(data, ensure_ascii=False, indent=2)
@@ -455,7 +471,8 @@ def main() -> None:
             LocalHandler.conversation.close()
         if LocalHandler.oauth:
             LocalHandler.oauth.close()
-        parser.exit(1, f"Cannot bind local port {port}. Stop any OAuth probe or other service using that port.\n")
+        parser.exit(1, f"Cannot bind 127.0.0.1:{port}: another instance or service may already be listening. "
+                       "Use the existing instance or stop that specific process before restarting; restarting OAuth chat requires signing in again.\n")
     with server:
         host = "localhost" if args.wrs_chat else "127.0.0.1"
         print(f"Open http://{host}:{port} (Ctrl+C to stop)", flush=True)

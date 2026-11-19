@@ -18,11 +18,12 @@ from structure import build_structure, digest
 class ImpactPolicy:
     version: str = "impact-body-first-v3"
     candidates_per_pair: int = 3
-    max_ready_pairs: int = 24
+    max_ready_pairs: int = 200
     max_sources_per_pair: int = 32
-    max_sources: int = 96
+    max_sources: int = 2000
     max_characters_per_pair: int = 22000
     max_characters: int = 35000
+    max_run_characters: int = 400000
     fallback_radius: int = 3
 
     def __post_init__(self):
@@ -73,6 +74,7 @@ def context(index, changes: list[dict], children: list[dict], question: str,
             policy: ImpactPolicy = ImpactPolicy(), *, missing_targets: list[dict] | None = None,
             previous: dict | None = None, model_identity: str = "") -> dict:
     parents = index.data["parents"]
+    changes = [c for c in changes if c["category"] not in {"administrative", "editorial"}]
     documents = [parents["old"], parents["new"], *children]
     identities = {d["id"]: asdict(source_identity(d)) for d in documents}
     if len({s["origin"] for s in identities.values()}) != 1:
@@ -215,7 +217,7 @@ def context(index, changes: list[dict], children: list[dict], question: str,
             if size > policy.max_characters_per_pair or len(combined) > policy.max_sources_per_pair:
                 row["reason"] = "joint_context_budget"
                 continue
-            if used_characters + sum(len(s["text"]) for s in additional) > policy.max_characters \
+            if used_characters + sum(len(s["text"]) for s in additional) > policy.max_run_characters \
                     or len(selected_sources) + len(additional) > policy.max_sources:
                 row["reason"] = "run_evidence_budget"
                 continue
@@ -398,10 +400,20 @@ def bind_checks(answer: dict, context: dict) -> dict:
         cited = set(check["citations"])
         if not cited.intersection(pair["source_ids"]) or not cited.intersection(pair["parent_source_ids"]):
             raise ChatError("A pair check must bind its exact parent change and child version.", 422)
+        if not cited.issubset(set(pair["source_ids"] + pair["parent_source_ids"])):
+            raise ChatError("A pair check may cite only its own child and parent sources.", 422)
+        if not set(check["child_rule"]["source_ids"]).issubset(pair["source_ids"]):
+            raise ChatError("A pair child rule may cite only its own child sources.", 422)
         for ids in pair["required_parent_sources"].values():
             if ids and not cited.intersection(ids):
                 raise ChatError("A replacement check must bind both original parent sides, including the changed clauses.", 422)
         relationship = check["relationship"]
+        if not check["child_rule"]["source_ids"] and (
+            check["status"] != "insufficient_evidence" or relationship != "insufficient_evidence"
+        ):
+            raise ChatError("No cited current child rule: mark the pair insufficient_evidence.", 422)
+        if (check["status"] == "insufficient_evidence") != (relationship == "insufficient_evidence"):
+            raise ChatError("Pair status and relationship must agree on insufficient_evidence.", 422)
         # The plan forbids a final "must modify" / "no impact" without a real child rule.
         if relationship in {"conflict", "no_conflict_found"} and not check["child_rule"]["source_ids"]:
             raise ChatError("A conflict or no-conflict judgement needs a cited child rule; otherwise keep insufficient_evidence.", 422)
@@ -410,17 +422,31 @@ def bind_checks(answer: dict, context: dict) -> dict:
         if relationship == "conflict" and not check["comparability"]["scope_match"] \
                 and not re.search(r"product|process|defect|unit|applicab|scope|condition", check["reason"], re.I):
             raise ChatError("A conflict judgement must reconcile product/process/unit/condition applicability before asserting conflict.", 422)
+    severity_label = re.compile(r"\b(?:critical|high)[ -]?(?:severity|risk|priority|impact)\b|\b(?:severity|risk|priority|impact)\s*[:=-]?\s*(?:critical|high)\b", re.I)
+    def unsupported_severity(value):
+        if isinstance(value, str):
+            return bool(severity_label.search(value))
+        if isinstance(value, list):
+            return any(unsupported_severity(item) for item in value)
+        if isinstance(value, dict):
+            return any(unsupported_severity(item) for key, item in value.items() if key != "citations")
+        return False
+
+    if unsupported_severity(answer):
+        raise ChatError("Critical/High severity is not established by the supplied evidence.", 422)
     for document in answer.get("documents", []):
         own = [p for p in context["impact_work"]["pairs"] if p["document_id"] == document["document_id"]]
         if document["assessment"] == "no_direct_conflict_found" and (
             not own or any(p["status"] != "ready" or p.get("context_completeness") != "mapped_section"
                            or checks[p["id"]]["status"] != "checked" for p in own)
         ):
-            raise ChatError("Unprocessed, missing or candidate-free impact work cannot clear a child.", 422)
+            raise ChatError("Unprocessed or incomplete parent-change pairs cannot clear a downstream document.", 422)
+        kept = []
         for impact in document["potential_impacts"]:
             pair = next((p for p in own if p["change_id"] == impact["change_id"]), None)
-            if pair is None or pair["status"] != "ready" or checks[pair["id"]]["status"] != "checked":
-                raise ChatError("A potential impact must have an explicitly checked joint pair.", 422)
+            if pair is not None and pair["status"] == "ready" and checks[pair["id"]]["status"] == "checked":
+                kept.append(impact)
+        document["potential_impacts"] = kept
     context["impact_checks_pending"] = deepcopy(checks)
     return {key: value for key, value in answer.items() if key != "pair_checks"}
 
@@ -443,7 +469,9 @@ def finish(context: dict) -> dict:
 
 
 def for_model(context: dict) -> dict:
-    return {**context, "impact_work": {
+    return {**{key: value for key, value in context.items() if key not in {
+        "previous_impact_batches", "impact_batch_results", "impact_batch_runs",
+    }}, "impact_work": {
         "requested_pairs": context["impact_work"]["requested_pairs"],
         "states": dict(Counter(p["status"] for p in context["impact_work"]["pairs"])),
         "ready_pairs": [p for p in context["impact_work"]["pairs"] if p["status"] == "ready"],
@@ -453,6 +481,145 @@ def for_model(context: dict) -> dict:
             "note": "parent_changes in the answer describes selected evidence only, not the complete version difference.",
         },
     }}
+
+
+def _pair_characters(pair: dict) -> int:
+    try:
+        return int(pair.get("budget", {}).get("pair_characters", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def impact_batches(context: dict, policy) -> tuple[list[list[str]], list[dict]]:
+    """Partition ready pairs into character-budgeted batches for generation.
+
+    A single document_impact call must stay under the model-generation context
+    budget (ImpactPolicy.max_characters); large parents with many ready pairs
+    otherwise exceed the endpoint's generation timeout. Ordering favors disposition
+    and threshold changes; this is processing priority, not assessed severity.
+    """
+    max_characters = (policy.get("max_characters") if isinstance(policy, dict) else policy.max_characters)
+    ready = [p for p in context["impact_work"]["pairs"] if p["status"] == "ready"]
+    changes = {change["id"]: change for change in context.get("changes", [])}
+    inventory = context.get("change_inventory", {})
+    ordered = sorted(ready, key=lambda p: (
+        change_priority(changes[p["change_id"]], inventory) if p.get("change_id") in changes else 3,
+        p.get("change_id", ""), p.get("document_id", ""), p.get("id", ""),
+    ))
+    batches, current, budget, oversized = [], [], 0, []
+    for pair in ordered:
+        size = _pair_characters(pair)
+        if current and (budget + size > max_characters or len(current) >= 2):
+            batches.append(current)
+            current, budget = [], 0
+        if size > max_characters:
+            oversized.append({"pair_id": pair["id"], "status": "pending", "reason": "single_pair_budget"})
+        else:
+            current.append(pair["id"])
+            budget += size
+    if current:
+        batches.append(current)
+    return batches, oversized
+
+
+def _merge_impact_answers(primary: dict, extra: dict) -> dict:
+    """Merge a per-batch impact answer into a running aggregate.
+
+    pair_checks/parent_changes/documents are keyed uniquely; summary structures
+    and evidence lists are concatenated so every batch's contribution is kept.
+    """
+    merged = deepcopy(primary)
+    for pair_id, check in (extra.get("pair_checks") or {}).items():
+        merged.setdefault("pair_checks", {})[pair_id] = deepcopy(check)
+    merged.setdefault("parent_changes", [])
+    changes_by_id = {c["change_id"]: c for c in merged["parent_changes"]}
+    for change in extra.get("parent_changes") or []:
+        existing = changes_by_id.get(change.get("change_id"))
+        if existing is None:
+            changes_by_id[change["change_id"]] = deepcopy(change)
+            merged["parent_changes"].append(changes_by_id[change["change_id"]])
+        else:
+            for field in ("citations", "affected_areas"):
+                if change.get(field):
+                    existing[field] = list(dict.fromkeys([*(existing.get(field) or []), *change[field]]))
+    merged.setdefault("documents", [])
+    documents_by_id = {d["document_id"]: d for d in merged["documents"]}
+    extra_docs = extra.get("documents") or []
+    for document in extra_docs:
+        existing = documents_by_id.get(document.get("document_id"))
+        if existing is None:
+            documents_by_id[document["document_id"]] = deepcopy(document)
+            merged["documents"].append(documents_by_id[document["document_id"]])
+        else:
+            existing["potential_impacts"] = [
+                *(existing.get("potential_impacts") or []),
+                *(document.get("potential_impacts") or []),
+            ]
+            existing["relevant_areas"] = [
+                *(existing.get("relevant_areas") or []),
+                *(document.get("relevant_areas") or []),
+            ]
+    for document in merged["documents"]:
+        if document.get("potential_impacts"):
+            seen, unique = set(), []
+            for impact in document["potential_impacts"]:
+                key = impact.get("change_id")
+                if key not in seen:
+                    seen.add(key)
+                    unique.append(impact)
+            document["potential_impacts"] = unique
+    def _as_list(value):
+        if value is None:
+            return []
+        return value if isinstance(value, list) else [value]
+
+    merged["summary"] = "\n".join(str(item) for item in
+                                  [*_as_list(merged.get("summary")), *_as_list(extra.get("summary"))] if item)
+    for field in ("limitations", "follow_up_questions", "recommended_actions", "citations"):
+        merged[field] = _as_list(merged.get(field)) + _as_list(extra.get(field))
+    return merged
+
+
+def scoped_impact_context(context: dict, pair_ids: list[str]) -> dict:
+    """Return a generation-context limited to one batch of ready pairs.
+
+    The model must only see this batch's pairs and the sources they bind; otherwise
+    the evidence bundle for a large parent exceeds one generation's context budget.
+    Validation/binding still runs on the full context afterwards.
+    """
+    scoped = deepcopy(context)
+    pairs = scoped.setdefault("impact_work", {}).setdefault("pairs", [])
+    id_set = set(pair_ids)
+    selected = [p for p in pairs if p["id"] in id_set]
+    scoped["impact_work"]["pairs"] = [p for p in selected]
+    wanted = set()
+    for p in selected:
+        wanted.update(p.get("source_ids") or [])
+        wanted.update(p.get("parent_source_ids") or [])
+        for ids in (p.get("required_parent_sources") or {}).values():
+            wanted.update(ids)
+    scoped["sources"] = [s for s in context.get("sources", []) if s.get("id") in wanted]
+    source_ids = {s["id"] for s in scoped["sources"]}
+    doc_ids = {p["document_id"] for p in selected}
+    change_ids = {p["change_id"] for p in selected}
+    pair_keys = {(p["change_id"], p["document_id"]) for p in selected}
+    scoped["changes"] = [c for c in context.get("changes", []) if c["id"] in change_ids]
+    scoped["change_evidence"] = [e for e in context.get("change_evidence", [])
+                                 if (e["change_id"], e["document_id"]) in pair_keys]
+    scoped["documents"] = [d for d in context.get("documents", []) if d["id"] in doc_ids]
+    scoped["retrieved_documents"] = [d for d in context.get("retrieved_documents", []) if d["id"] in doc_ids]
+    scoped["coverage"] = [
+        {**c, "source_ids": [sid for sid in c.get("source_ids", []) if sid in source_ids],
+         "pair_states": dict(Counter(p["status"] for p in selected if p["document_id"] == c["document_id"]))}
+        for c in context.get("coverage", []) if c["document_id"] in doc_ids
+    ]
+    scoped["impact_work"]["parent_changes"] = [
+        c for c in context["impact_work"].get("parent_changes", []) if c["id"] in change_ids
+    ]
+    scoped["impact_work"]["requested_pairs"] = len(selected)
+    scoped["impact_work"]["ready_pairs"] = len(selected)
+    scoped["required_document_ids"] = [d for d in context.get("required_document_ids", []) if d in doc_ids]
+    return scoped
 
 
 def insufficient_answer(context: dict) -> dict:

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from diagnostics import capture
 from llm import ChatError, ModelClient, ModelConfig
-from summaries import SummaryPolicy, plan_document, run_summary
+from summaries import SummaryPolicy, plan_document, run_summary, transient_failure
 from test_generation_reliability import company_client, response
 
 
@@ -188,6 +188,117 @@ class SummaryReliabilityTests(unittest.TestCase):
         report = run_summary([document()], Fake(), "Summarize")["report"]
         self.assertNotIn("PRIVATE-ERROR", json.dumps(report))
         self.assertEqual(report["documents"][0]["units"][0]["failure_code"], "generation_failed")
+
+
+class TransientRetryTests(unittest.TestCase):
+    """Iteration 5: bounded backoff retry for transient network/provider errors.
+
+    Only transient generation-stage failures are retried. Citation-validation,
+    config, refusal, shape and budget failures are never auto-retried; they are
+    reported separately and need a human. Retries are bounded and a no-op sleep
+    keeps tests free of real backoff delays.
+    """
+
+    def _succeed_after(self, errors, reply_builder=None):
+        class Fake:
+            def __init__(self):
+                self.generation_policy = lambda: {}
+                self.generation_requests_observed = False
+
+            @property
+            def config(self):
+                return type("C", (), {"max_generation_requests": 64})()
+
+            def summarize_window(self, unit, question, language, output_tokens=1000, timeout=30):
+                if errors:
+                    raise errors.pop(0)
+                if reply_builder is not None:
+                    return reply_builder(unit)
+                return reply_for(unit)
+
+        return Fake()
+
+    def test_transient_generation_failure_is_auto_retried_then_succeeds(self):
+        errors = [ChatError("transport timed out", 503, code="transport_timeout"),
+                  ChatError("connection reset", 502, code="transport_connection")]
+        client = self._succeed_after(errors)
+        report = run_summary([document()], client, "Summarize", sleep=lambda _: None, clock=lambda: 0)["report"]
+        outcome = report["documents"][0]
+        unit = outcome["units"][0]
+        self.assertEqual(outcome["status"], "complete")
+        self.assertEqual(unit["status"], "generated")
+        self.assertEqual(unit["attempts"], 3)
+        self.assertEqual(unit["transient_retries"], 2)
+        self.assertEqual(unit["retry_state"], "complete")
+        self.assertEqual(report["retry"]["windows_transient_retried"], 1)
+        self.assertEqual(report["retry"]["windows_completed"], 1)
+        self.assertEqual(report["calls"], 3)
+
+    def test_provider_http_429_is_retried_but_400_is_not(self):
+        transient = [ChatError("rate limited", 429, code="provider_http_error")]
+        client = self._succeed_after(transient)
+        report = run_summary([document()], client, "Summarize", sleep=lambda _: None, clock=lambda: 0)["report"]
+        unit = report["documents"][0]["units"][0]
+        self.assertEqual(unit["status"], "generated")
+        self.assertEqual(unit["transient_retries"], 1)
+        self.assertEqual(unit["retry_state"], "complete")
+
+        permanent = [ChatError("bad request", 400, code="provider_http_error")]
+        client = self._succeed_after(permanent)
+        report = run_summary([document()], client, "Summarize", sleep=lambda _: None, clock=lambda: 0)["report"]
+        unit = report["documents"][0]["units"][0]
+        self.assertEqual(unit["status"], "failed")
+        self.assertEqual(unit["retry_state"], "needs_human")
+        self.assertEqual(unit.get("transient_retries"), 0)
+        self.assertEqual(report["retry"]["windows_needs_human"], 1)
+
+    def test_transient_exhausted_window_stays_pending_and_resumes_next_run(self):
+        errors = [ChatError("timeout", 503, code="transport_timeout")] * 3  # cap is 2, so one exhausts
+        client = self._succeed_after(errors)
+        first = run_summary([document()], client, "Summarize", sleep=lambda _: None, clock=lambda: 0)["report"]
+        unit = first["documents"][0]["units"][0]
+        self.assertEqual(unit["status"], "pending")
+        self.assertEqual(unit["reason"], "transient_retries_exhausted")
+        self.assertEqual(unit["retry_state"], "transient_failed")
+        self.assertEqual(unit["transient_retries"], 2)
+        self.assertEqual(first["documents"][0]["status"], "pending")
+        self.assertEqual(first["retry"]["windows_transient_failed"], 1)
+
+        # Next run: same window is re-attempted without any manual step.
+        client = self._succeed_after([])
+        second = run_summary([document()], client, "Summarize",
+                             previous=first, sleep=lambda _: None, clock=lambda: 0)["report"]
+        self.assertEqual(second["documents"][0]["status"], "complete")
+        self.assertEqual(second["documents"][0]["units"][0]["status"], "generated")
+
+    def test_citation_validation_is_never_auto_retried_even_if_transient_coded(self):
+        doc = document()
+        unit = plan_document(doc, SummaryPolicy())["units"][0]
+        client = self._succeed_after([], reply_builder=lambda u: reply_for(u))
+        with patch("summaries.checked_claims",
+                   side_effect=ChatError("validation mismatch", 503, code="transport_timeout")):
+            report = run_summary([doc], client, "Summarize", sleep=lambda _: None, clock=lambda: 0)["report"]
+        unit = report["documents"][0]["units"][0]
+        self.assertEqual(unit["status"], "failed")
+        self.assertEqual(unit["retry_state"], "needs_human")
+        self.assertEqual(unit.get("transient_retries"), 0)
+        self.assertEqual(report["retry"]["windows_needs_human"], 1)
+
+    def test_completed_window_is_not_rerun_on_resume(self):
+        doc = document()
+        client = self._succeed_after([])
+        first = run_summary([doc], client, "Summarize", sleep=lambda _: None, clock=lambda: 0)["report"]
+        self.assertEqual(first["documents"][0]["units"][0]["status"], "generated")
+        # Resume with a client that would error; the completed unit must be reused, not re-attempted.
+        client = self._succeed_after([ChatError("unexpected", 503, code="transport_timeout")])
+        second = run_summary([doc], client, "Summarize", previous=first, sleep=lambda _: None, clock=lambda: 0)["report"]
+        unit = second["documents"][0]["units"][0]
+        self.assertTrue(unit["reused"])
+        self.assertEqual(unit["status"], "generated")
+        # No new attempt: the completed window was reused, not re-attempted.
+        self.assertEqual(second["calls"], 0)
+
+
 
 
 if __name__ == "__main__":

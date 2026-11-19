@@ -208,6 +208,22 @@ class ConversationTests(unittest.TestCase):
             self.last_route_call = planner.call_args
             return result
 
+    def test_worker_submit_failure_clears_busy_and_timeout_keeps_busy(self):
+        with patch.object(self.workspace.executor, "submit", side_effect=RuntimeError("shutting down")):
+            with self.assertRaisesRegex(ChatError, "worker could not start"):
+                self.ask("hello")
+        self.assertFalse(self.workspace.status()["busy"])
+        pending = Mock()
+        pending.result.side_effect = TimeoutError()
+        with patch.object(self.workspace.executor, "submit", return_value=pending):
+            with self.assertRaisesRegex(ChatError, "still processing"):
+                self.ask("hello")
+            self.assertTrue(self.workspace.status()["busy"])
+            with self.assertRaisesRegex(ChatError, "still running"):
+                self.ask("hello")
+        with self.workspace.lock:
+            self.workspace.state["busy"] = False
+
     def test_greeting_needs_no_windchill_or_sources(self):
         self.browser.authenticated = False
         result = self.ask_planned("你好", plan_for("conversation", query="Hello"))
@@ -375,6 +391,32 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(result["turns"][-1]["status"], "complete")
         self.assertFalse(result["turns"][-1]["tool_evidence"]["has_comparison_baseline"])
 
+    def test_explicit_recent_versions_uses_the_named_root_not_the_model_route(self):
+        number = "81457273"
+        for document in self.browser.transport.documents:
+            if document["Number"] == NUMBER:
+                document["Number"] = number
+        self.model.plan.side_effect = lambda *args: plan_for(
+            "version_check", [{"number": number, "version": ""}], root=NUMBER,
+        )
+        turn = self.ask(f"list the recent 2 versions of {number}")["turns"][-1]
+        self.assertEqual(turn["status"], "complete", turn.get("error"))
+        self.assertEqual(turn["mode"], "version_check")
+        self.assertEqual(turn["tool_evidence"]["number"], number)
+        self.assertTrue(turn["tool_evidence"]["has_comparison_baseline"])
+        self.model.plan.assert_not_called()
+        self.assertFalse(any(binary for _, binary in self.browser.transport.calls))
+
+    def test_multi_document_recent_versions_still_uses_normal_validation(self):
+        self.model.plan.side_effect = lambda *args: plan_for(
+            "version_check", [{"number": "D100", "version": ""}], root=NUMBER,
+        )
+        turn = self.ask(f"list the recent 2 versions of {NUMBER} and D100")["turns"][-1]
+        self.model.plan.assert_called_once()
+        self.assertEqual(turn["status"], "error")
+        self.assertIn("needs a single document root", turn["error"])
+        self.assertFalse(self.browser.transport.calls)
+
     def test_version_check_with_one_major_reports_latest_without_comparison_error(self):
         self.browser.transport.documents = self.browser.transport.documents[1:]
         result = self.ask_planned("最新版本是什么", plan_for("version_check"))
@@ -537,6 +579,41 @@ class ConversationTests(unittest.TestCase):
             {item["number"] for item in focused["execution_evidence"]["files"]}, {NUMBER, "D100"},
         )
         self.assertEqual(len(focused["execution_evidence"]["files"]), 3)
+
+    def test_comparison_continuation_updates_one_logical_turn(self):
+        from comparison_work import ComparisonPolicy
+        self.model.synthesize_comparison.side_effect = lambda context, themes, question: answer_for(context, model_response=True)
+        def bounded(data):
+            service = self.factory(data)
+            service.comparison_policy = ComparisonPolicy()
+            return service
+        self.workspace.service_factory = bounded
+        question = "Compare the versions"
+        first = self.ask_planned(question, plan_for("change_summary"))
+        original = first["turns"][-1]
+        self.assertEqual(original["status"], "complete", original.get("error"))
+        downloads = sum(binary for _, binary in self.browser.transport.calls)
+        continued = self.workspace.ask(self.session["id"], question, continue_turn_id=original["id"])
+        self.assertEqual(len(continued["turns"]), len(first["turns"]))
+        self.assertEqual(continued["turns"][-1]["id"], original["id"])
+        self.assertEqual(continued["turns"][-1]["status"], "complete")
+        self.assertEqual(sum(binary for _, binary in self.browser.transport.calls), downloads)
+
+    def test_cached_generic_profile_is_rebuilt_without_overwriting_old_snapshot(self):
+        first = self.ask_planned("Compare", plan_for("change_summary"))["turns"][-1]
+        self.assertEqual(first["status"], "complete", first.get("error"))
+        path = self.directory / "snapshots" / (first["snapshot_id"] + ".json")
+        original = path.read_bytes()
+        downloads = sum(binary for _, binary in self.browser.transport.calls)
+        with patch("wrs_chat.verified_parent_sample", return_value=True), \
+                patch("wrs.verified_parent_sample", return_value=True):
+            second = self.ask_planned("Compare again", plan_for("change_summary"))["turns"][-1]
+        self.assertEqual(second["status"], "complete", second.get("error"))
+        self.assertNotEqual(first["snapshot_id"], second["snapshot_id"])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(sum(binary for _, binary in self.browser.transport.calls), downloads)
+        current = self.workspace.snapshot(self.session["id"])
+        self.assertEqual(current["scenario"]["analysis_profile"], "verified_st1126_ac_ad")
 
     def test_no_retrieved_evidence_and_missing_reference_do_not_make_impact_cards(self):
         selection = [{"number": "D100", "version": ""}]
@@ -754,7 +831,9 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual(errors, [])
                 page.reload()
                 expect(page.locator(".answer-body")).to_have_count(3)
-                page.locator(".citation").first.click()
+                comparison_evidence = page.locator(".comparison-group").first.locator("details")
+                comparison_evidence.locator("summary").click()
+                comparison_evidence.locator(".citation").first.click()
                 expect(page.locator("#source-dialog")).to_be_visible()
                 expect(page.locator("#source-metadata")).not_to_contain_text("SHA-256")
                 expect(page.locator("#source-metadata")).not_to_contain_text("WRS object")

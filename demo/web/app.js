@@ -18,6 +18,7 @@
   };
   let data, status, documents = [], documentsById = new Map(), sessions = [];
   let active = null, busy = false, pending = null, view = "chat";
+  let autoComparisonPaused = false;
   let sourceId = "", sourceAnchor = "", sourceQuery = "";
   let libraryFiles = [], libraryPreview = null;
   let libraryDeleting = false;
@@ -127,21 +128,26 @@
     window.scrollTo({top: 0, behavior: "smooth"});
   }
   function citationRenderer(turn) {
-    const sourceById = new Map(turn.sources.map((source) => [source.id, source]));
-    const numbers = new Map();
-    function citations(ids) {
+    const sourcesByTurn = new Map();
+    const numbered = new Map();
+    function citations(ids, sourceTurn = turn) {
+      if (!sourcesByTurn.has(sourceTurn)) {
+        sourcesByTurn.set(sourceTurn, new Map(sourceTurn.sources.map(source => [source.id, source])));
+      }
       return `<span class="citations">${ids.map((id) => {
-        const source = sourceById.get(id);
+        const source = sourcesByTurn.get(sourceTurn).get(id);
         if (!source) return "";
-        if (!numbers.has(id)) numbers.set(id, numbers.size + 1);
-        return `<button class="citation" data-source="${esc(source.document_id)}" data-snapshot="${esc(turn.snapshot_id || "")}" data-anchor="${esc(source.anchor)}" title="${esc(source.filename)} · ${esc(source.location)}" aria-label="Source ${numbers.get(id)}: ${esc(source.filename)}, ${esc(source.location)}">${numbers.get(id)}</button>`;
+        const snapshotId = sourceTurn.snapshot_id || "";
+        const key = JSON.stringify([snapshotId, id]);
+        if (!numbered.has(key)) numbered.set(key, {source, snapshotId, number: numbered.size + 1});
+        const {number} = numbered.get(key);
+        return `<button class="citation" data-source="${esc(source.document_id)}" data-snapshot="${esc(snapshotId)}" data-anchor="${esc(source.anchor)}" title="${esc(source.filename)} · ${esc(source.location)}" aria-label="Source ${number}: ${esc(source.filename)}, ${esc(source.location)}">${number}</button>`;
       }).join("")}</span>`;
     }
     function sourceList() {
-      if (!numbers.size) return "";
-      return `<details class="sources-list"><summary>${numbers.size} cited paragraphs · inspect source evidence</summary><div class="source-list-items">${[...numbers].map(([id, number]) => {
-        const source = sourceById.get(id);
-        return `<button class="source-list-item" data-source="${esc(source.document_id)}" data-snapshot="${esc(turn.snapshot_id || "")}" data-anchor="${esc(source.anchor)}"><b class="citation">${number}</b><span>${esc(source.filename)}<small>${esc(source.anchor)} · ${esc(source.location)}</small></span></button>`;
+      if (!numbered.size) return "";
+      return `<details class="sources-list"><summary>${numbered.size} cited paragraphs · inspect source evidence</summary><div class="source-list-items">${[...numbered.values()].map(({source, snapshotId, number}) => {
+        return `<button class="source-list-item" data-source="${esc(source.document_id)}" data-snapshot="${esc(snapshotId)}" data-anchor="${esc(source.anchor)}"><b class="citation">${number}</b><span>${esc(source.filename)}<small>${esc(source.anchor)} · ${esc(source.location)}</small></span></button>`;
       }).join("")}</div></details>`;
     }
     return {citations, sourceList};
@@ -179,31 +185,35 @@
         const ids = group.citations.filter((id) => sourceById.get(id)?.role === role);
         return `<section><h4>${esc(labels[name])} · ${name === "old" ? "Before" : "After"}</h4><p>${esc(text)}${citations(ids)}</p></section>`;
       };
-      return `<section class="comparison-group"><h3>${index ? `${index}. ` : ""}${esc(group.title)}</h3><p class="comparison-explanation">${esc(group.after)}${citations(group.citations)}</p><details class="comparison-secondary"><summary>Before and after</summary><div class="comparison-grid">${side("old", "parent_old", group.before)}${side("new", "parent_new", group.after)}</div></details></section>`;
+      return `<section class="comparison-group"><h3>${index ? `${index}. ` : ""}${esc(group.title)}</h3><p class="comparison-explanation">${esc(group.after)}</p><details class="comparison-secondary"><summary>Before and after · source evidence</summary><div class="comparison-grid">${side("old", "parent_old", group.before)}${side("new", "parent_new", group.after)}</div></details></section>`;
     }
     function secondaryCard(group) {
       const ids = new Set(group.change_ids);
       return `<section class="comparison-group"><h3>${esc(group.title)}</h3><p>${esc(group.after)}${citations(group.citations)}</p><details><summary>Inspect original wording</summary>${renderChanges((turn.revision_changes || []).filter((change) => ids.has(change.id)), turn.comparison, turn.snapshot_id)}</details></section>`;
     }
-    const primary = answer.change_groups.filter((group) => group.kind === "substantive");
+    const primary = comparisonKeyChanges(turn);
     const uncertain = answer.change_groups.filter((group) => group.kind === "uncertain");
     const uncertainHtml = uncertain.length ? `<aside class="comparison-verification"><strong>Original-document verification needed</strong><p>Unclassified text differences are retained below. No business meaning or lack of impact is assumed.</p><details><summary>Inspect uncertain text changes</summary>${uncertain.map(secondaryCard).join("")}</details></aside>` : "";
     const rawCount = turn.revision_changes?.length || 0;
-    const overview = `<h3 class="section-heading">${icon("compare")}Key changes</h3><p class="comparison-overview">${primary.length} key ${primary.length === 1 ? "change" : "changes"}</p>`;
-    const raw = rawCount ? `<details class="chat-diff"><summary>Inspect all ${rawCount} text differences · ${esc(labels.old)} → ${esc(labels.new)}</summary>${renderChanges(turn.revision_changes, turn.comparison, turn.snapshot_id)}</details>` : "";
+    const work = turn.comparison_work;
+    const unfinished = Boolean(work && work.complete !== true);
+    const overview = `<h3 class="section-heading">${icon("compare")}Key changes</h3><p class="comparison-overview">${!primary.length && unfinished
+      ? "No key changes have been interpreted yet."
+      : `${primary.length} ${unfinished ? "interpreted " : ""}key ${primary.length === 1 ? "change" : "changes"}`}</p>`;
+    const raw = rawCount ? `<details class="chat-diff"><summary>Inspect all ${rawCount} text differences · ${esc(labels.old)} → ${esc(labels.new)}</summary><p>Extracted differences can include page numbers, print stamps, and layout changes. The count is not a count of changed requirements.</p>${renderChanges(turn.revision_changes, turn.comparison, turn.snapshot_id)}</details>` : "";
     const notes = [...(turn.comparison_notes || []), ...answerNotes(turn)];
     const limitations = notes.length ? `<details class="comparison-secondary"><summary>Scope and source notes</summary><ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul></details>` : "";
     const followUps = answer.follow_up_questions.slice(0, 3).map((question) => `<button class="follow-up" data-prompt="${esc(question)}">${esc(question)} ↗</button>`).join("");
-    const work = turn.comparison_work;
-    const ledger = work ? `<aside class="limitations"><strong>Comparison processing scope</strong><p>${work.computed_changes} computed changes;
-      ${work.model_interpreted_ids.length} substantive changes locally interpreted; ${work.pending_ids.length} pending.
-      Secondary/raw groups are not model interpretations. Shadow alignment does not replace the original diff.</p>
-      <p>Shadow events: ${turn.comparison_shadow.events.length}; ambiguity observations: ${turn.comparison_shadow.ambiguities.length}. Semantic alignment remains unlabeled.</p>
-      <details><summary>All interpretation batches</summary>${work.batches.map((batch, index) =>
-        `<section><h4>Batch ${index + 1}: ${esc(batch.status)} · ${batch.change_ids.length} changes</h4>
-        ${batch.answer ? batch.answer.change_groups.filter(group => group.kind === "substantive").map(groupCard).join("") : `<p>${esc(batch.reason)}</p>`}</section>`).join("")}</details>
-      ${work.pending_ids.length ? `<button class="text-button" data-prompt="${esc(turn.question)}" data-continue-turn="${esc(turn.id)}">Interpret next pending batch</button>` : ""}</aside>` : "";
-    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">Revision comparison</span></div><div class="answer-body"><h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}${ledger}<p class="answer-summary">${esc(answer.summary)}</p>${overview}${primary.map((group, index) => groupCard(group, index + 1)).join("")}${uncertainHtml}${raw}${limitations}${sourceList()}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div></div></article>`;
+    const failed = (work?.batches || []).filter(batch => batch.status === "failed");
+    const pending = unfinished ? `<aside class="limitations"><strong>Comparison in progress</strong><p>${esc(work.model_interpreted_ids.length)} substantive differences interpreted; ${esc(work.pending_ids.length)} not interpreted. ${work.synthesis?.status === "failed" ? "Final synthesis failed; no whole-document conclusion is published." : !work.pending_ids.length ? "Final cross-batch synthesis is pending." : "The original differences remain available below."} ${work.can_continue && !autoComparisonPaused
+      ? "The next step will run automatically; you can pause after the current request." : ""}</p>
+      ${failed.length ? `<details><summary>Interpretation failures</summary><ul>${failed.map(batch => `<li>${esc(batch.change_ids.join(", "))}: ${esc(batch.error_detail || "The saved result did not record the specific failure.")}</li>`).join("")}</ul></details>` : ""}
+      ${work.synthesis?.status === "failed" ? `<p>${esc(work.synthesis.error_detail || "Synthesis did not pass validation.")}</p>` : ""}
+      ${work.can_continue ? `<button class="text-button" data-prompt="${esc(turn.question)}" data-continue-turn="${esc(turn.id)}">Continue comparison</button>` : "<p>No further automatic attempts are available for this comparison.</p>"}</aside>` : "";
+    if (unfinished) {
+      return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">Revision comparison · in progress</span></div><div class="answer-body"><h2>Full comparison not ready</h2>${renderDocumentScope(turn)}${pending}${raw}${limitations}${sourceList()}</div></article>`;
+    }
+    return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">Revision comparison</span></div><div class="answer-body"><h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}<p class="answer-summary">${esc(answer.summary)}</p>${overview}${primary.map((group, index) => groupCard(group, index + 1)).join("")}${uncertainHtml}${raw}${limitations}${sourceList()}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div></div></article>`;
   }
   function renderReadTask(turn) {
     const task = turn.task_evidence;
@@ -239,9 +249,83 @@
     }).join("");
     return `<section class="read-task-evidence"><h3>Document results · ${esc(labels[task.status] || task.status)}</h3><p>${esc(task.goal)}</p><p class="task-progress">Completed ${progress.succeeded}/${progress.total} checks · Failed ${progress.failed} · Pending ${progress.pending}</p>${task.error ? `<p class="task-error">${esc(task.error)}</p>` : ""}${steps}</section>`;
   }
-  function renderAnswer(turn) {
-    const answer = turn.answer;
-    if (turn.summary_report) {
+  function impactDocumentLabel(id) {
+    return id.startsWith("UNAVAILABLE:") ? id.slice("UNAVAILABLE:".length).replaceAll(":", " ") : id.replace(/_([^_]+)$/, " $1");
+  }
+  function comparisonKeyChanges(turn) {
+    if (turn.comparison_work && turn.comparison_work.complete !== true) return [];
+    return turn.answer.change_groups.filter(group => group.kind === "substantive");
+  }
+  function matchingParentComparison(turn, earlierTurns) {
+    // The impact ledger stores source identities in old parent, new parent, then child order.
+    const parents = Object.values(turn.impact_work?.source_identities || {}).slice(0, 2);
+    const fields = ["origin", "number", "version", "sha256"];
+    if (parents.length !== 2 || !parents.every(parent => fields.every(field => parent[field]))) return null;
+    return earlierTurns.findLast(candidate =>
+      candidate.status === "complete" && Array.isArray(candidate.answer?.change_groups)
+      && (!candidate.comparison_work || candidate.comparison_work.complete === true)
+      && ["old", "new"].every((side, index) => {
+        const identity = candidate.comparison?.[side]?.provenance;
+        return fields.every(field => identity?.[field] === parents[index][field]);
+      })
+    );
+  }
+  function renderParentKeyChanges(turn, earlierTurns, citations) {
+    const heading = `<h3 class="section-heading">${icon("compare")}Parent document key changes</h3>`;
+    const comparison = matchingParentComparison(turn, earlierTurns);
+    if (comparison) {
+      const groups = comparisonKeyChanges(comparison);
+      const pending = comparison.comparison_work?.pending_ids.length
+        ? "<p>The saved version comparison is partial; some changes have not yet been interpreted.</p>" : "";
+      return `${heading}${pending}${groups.length ? `<ol class="grounded-list">${groups.map(group =>
+        `<li><strong>${esc(group.title)}</strong><p>${esc(group.after)}${citations(group.citations, comparison)}</p></li>`
+      ).join("")}</ol>` : "<p>The saved version comparison has no interpreted key changes to display.</p>"}`;
+    }
+    const inventory = turn.impact_work?.parent_changes || [];
+    const keyChanges = inventory.filter(change => ["requirement", "reference", "terminology", "content"].includes(change.category));
+    const titles = [...new Set(keyChanges.map(change => change.title))];
+    return `${heading}<p>No matching saved version comparison was found in this conversation. ${titles.length
+      ? "The change topics below come from the parent diff, not from an interpreted version comparison."
+      : "Ask for a version comparison to get the full list of key changes."}</p>${titles.length
+      ? `<ul class="grounded-list">${titles.map(title => `<li>${esc(title)}</li>`).join("")}</ul>` : ""}`;
+  }
+  function impactReview(turn) {
+    const pairs = turn.impact_work?.pairs || [];
+    const notes = ["Findings apply only to the excerpts reviewed. A document link or similar wording does not prove impact; missing evidence does not establish no impact."];
+    const actions = [];
+    const unfinished = pairs.filter(pair => ["pending", "ready"].includes(pair.status));
+    const unfinishedIds = new Set(unfinished.map(pair => pair.change_id));
+    const reviewedIds = new Set(pairs.filter(pair => ["checked", "insufficient_evidence"].includes(pair.status)).map(pair => pair.change_id));
+    const inventory = turn.impact_work?.parent_changes || [];
+    const titles = (ids, include) => [...new Set(inventory.filter(change => ids.has(change.id) && include(change.id)).map(change => change.title))];
+    const notReviewed = titles(unfinishedIds, id => !reviewedIds.has(id));
+    const partlyReviewed = titles(unfinishedIds, id => reviewedIds.has(id));
+    if (unfinished.length) {
+          if (!notReviewed.length && !partlyReviewed.length) notes.push("Some downstream checks were not completed.");
+        }
+        const unresolved = pairs.filter(pair => ["insufficient_evidence", "reference_only", "no_candidates"].includes(pair.status));
+        if (unresolved.length) {
+          const labels = [...new Set(unresolved.map(pair => impactDocumentLabel(pair.document_id)))].join(", ");
+          actions.push(`The reviewed excerpts were not enough to establish the impact for ${labels}. Please verify the applicable clauses and any tables in the source documents before deciding.`);
+        }
+    const missing = [...new Set(pairs.filter(pair => pair.status === "missing_content").map(pair =>
+      impactDocumentLabel(pair.document_id)
+    ))];
+    if (missing.length) {
+      notes.push(`Downstream content was unavailable for ${missing.join(", ")}.`);
+      actions.push(`Obtain the original downstream versions for ${missing.join(", ")} and review the applicable rules before deciding impact.`);
+    }
+    if (pairs.some(pair => pair.status === "missing_parent_content")) {
+      notes.push("Some checks lacked required text from the parent revision pair.");
+      actions.push("Check the original before-and-after parent clauses before deciding the corresponding downstream impact.");
+    }
+    const partial = unfinished.length > 0 || pairs.some(pair =>
+      ["missing_content", "missing_parent_content", "reference_only", "no_candidates"].includes(pair.status));
+    return {notes, actions, notReviewed, partlyReviewed, partial, hasReviewed: reviewedIds.size > 0};
+  }
+    function renderAnswer(turn, earlierTurns = []) {
+      const answer = turn.answer;
+      if (turn.summary_report) {
       const {citations, sourceList} = citationRenderer(turn);
       const report = turn.summary_report;
       const documents = report.documents.map(doc => {
@@ -271,31 +355,58 @@
       `<li>${esc(row.document_id)}: ${esc(row.status)} · ${row.source_ids.length} sources · ${row.necessary_context_missing.length} required blocks omitted · ${row.unselected_heading_targets.length} heading targets pending.
       ${row.multiple_heading_matches ? "Multiple heading matches; no unique semantic alignment asserted." : ""}
       Provisional windows/headers do not establish complete clause context.</li>`).join("")}</ul></aside>` : "";
-    const impactWork = turn.impact_work ? `<aside class="limitations"><strong>Parent-change × Child work scope</strong>
-      <p>${turn.impact_work.requested_pairs} requested pairs; ${turn.impact_work.ready_pairs} evidence packages selected;
-      ${turn.impact_work.model_checked_pairs} checked pairs; ${turn.impact_work.newly_processed_pairs || 0} new validated responses;
-      ${turn.impact_work.reused_pairs || 0} retained from previous runs. None of these counts measures business correctness.</p>
-      <details><summary>Pair-by-pair status and unfinished scope</summary><ul>${turn.impact_work.pairs.map(pair =>
-        `<li>${esc(pair.change_id)} × ${esc(pair.document_id)}: ${esc(pair.status)} · ${esc(pair.model_status)}.
-        ${esc(pair.reason || "")} No candidates/unprocessed/reference-only evidence does not establish no impact.</li>`).join("")}</ul></details>
-      <button class="text-button" data-prompt="${esc(turn.question)}" data-continue-turn="${esc(turn.id)}">Continue unfinished impact work</button>
-      <p>Repeats the same exact scope and reuses validated checks only. Evidence that cannot fit still requires a narrower explicit scope.</p></aside>` : "";
-    const summaryCitations = citations(answer.citations);
-    const changes = answer.parent_changes.length ? `<h3 class="section-heading">${icon("compare")}Key parent changes</h3>${answer.parent_changes.map((change) =>
+    const isImpact = turn.mode === "impact_analysis";
+    const impact = isImpact ? impactReview(turn) : null;
+    const renderChangesConsidered = () => answer.parent_changes.length ? `<h${isImpact ? 4 : 3} class="section-heading">${icon("compare")}${isImpact ? "Parent changes considered in this assessment" : "Key parent changes"}</h${isImpact ? 4 : 3}>${answer.parent_changes.map((change) =>
       `<div class="parent-change"><span class="change-code">${esc(change.change_id)}</span>${esc(change.summary)}${citations(change.citations)}</div>`
     ).join("")}` : "";
-    const docs = answer.documents.map((doc) =>
-      `<details class="impact-document" open><summary><span class="doc-symbol">${icon("file")}</span><span class="impact-document-title"><strong>Impact on ${esc(doc.document_id)}</strong><small>Supplied downstream revision · evidence-based review</small></span><span class="assessment-tag ${esc(doc.assessment)}">${esc(assessments[doc.assessment])}</span>${icon("chevron", "doc-chevron")}</summary><div class="document-detail"><p class="document-overview">${esc(doc.overview)}${citations(doc.citations)}</p><h4 class="document-section-title"><span class="tiny-square"></span>Relevant areas</h4>${doc.relevant_areas.length ? `<ul class="grounded-list">${doc.relevant_areas.map((area) => `<li>${esc(area.text)}${citations(area.citations)}</li>`).join("")}</ul>` : '<p class="document-overview">No sufficiently relevant clause was established in the selected excerpts.</p>'}<h4 class="document-section-title"><span class="tiny-square amber"></span>Potential impacts</h4>${doc.potential_impacts.length ? doc.potential_impacts.map((impact, index) =>
-        `<section class="potential-impact"><h4>${index + 1}. ${esc(impact.title)} <span class="change-code">${esc(impact.change_id)}</span></h4><p>${esc(impact.reason)}${citations(impact.citations)}</p><p class="action-line"><strong>Recommended action:</strong> ${esc(impact.recommended_action)}</p></section>`
-      ).join("") : '<p class="document-overview">No specific impact is asserted from the available evidence. This is not an exhaustive clearance.</p>'}<div class="conclusion"><strong>Conclusion</strong>${esc(doc.conclusion)}${citations(doc.citations)}</div></div></details>`
-    ).join("");
-    const actions = answer.recommended_actions.length ? `<h3 class="section-heading">${icon("check")}Recommended next steps</h3><ol class="grounded-list">${answer.recommended_actions.map((action) => `<li>${esc(action.text)}${citations(action.citations)}</li>`).join("")}</ol>` : "";
+    const orderedDocs = isImpact ? [...answer.documents.filter(doc => doc.assessment === "review_required"),
+      ...answer.documents.filter(doc => doc.assessment !== "review_required")] : answer.documents;
+    const renderDocs = () => orderedDocs.map((doc) => {
+          const docLabel = isImpact ? impactDocumentLabel(doc.document_id) : String(doc.document_id || "").startsWith("UNAVAILABLE:")
+            ? String(doc.document_id).slice("UNAVAILABLE:".length).split(":").join(" ") + " (content unavailable)"
+            : doc.document_id;
+          const docPairs = isImpact ? (turn.impact_work?.pairs || []).filter(pair => pair.document_id === doc.document_id) : [];
+          const notAssessed = docPairs.length > 0 && docPairs.every(pair => ["pending", "ready"].includes(pair.status));
+          const label = isImpact && doc.document_id.startsWith("UNAVAILABLE:") ? "Content unavailable"
+            : notAssessed ? "Not yet assessed"
+            : isImpact && doc.assessment === "review_required" ? "Finding to verify" : assessments[doc.assessment];
+          const conclusion = isImpact ? (notAssessed
+                      ? `<p class="document-overview">Downstream checks for this document have not been completed.</p>`
+                      : "") : "";
+          const detail = `<details class="impact-document"${isImpact ? "" : " open"}><summary><span class="doc-symbol">${icon("file")}</span><span class="impact-document-title"><strong>${isImpact ? "" : "Impact on "}${esc(docLabel)}</strong>${!isImpact ? "<small>Supplied downstream revision · evidence-based review</small>" : ""}</span><span class="assessment-tag ${esc(doc.assessment)}">${esc(label)}</span>${icon("chevron", "doc-chevron")}</summary><div class="document-detail"><p class="document-overview">${esc(doc.overview)}${citations(doc.citations)}</p><h4 class="document-section-title"><span class="tiny-square"></span>Relevant areas</h4>${doc.relevant_areas.length ? `<ul class="grounded-list">${doc.relevant_areas.map((area) => `<li>${esc(area.text)}${citations(area.citations)}</li>`).join("")}</ul>` : '<p class="document-overview">No sufficiently relevant clause was established in the selected excerpts.</p>'}<h4 class="document-section-title"><span class="tiny-square amber"></span>Potential impacts</h4>${doc.potential_impacts.length ? doc.potential_impacts.map((impact, index) =>
+            `<section class="potential-impact"><h4>${index + 1}. ${esc(impact.title)} <span class="change-code">${esc(impact.change_id)}</span></h4><p>${esc(impact.reason)}${citations(impact.citations)}</p><p class="action-line"><strong>Recommended action:</strong> ${esc(impact.recommended_action)}</p></section>`
+          ).join("") : '<p class="document-overview">No specific impact is asserted from the available evidence. This is not an exhaustive clearance.</p>'}${isImpact ? "" : `<div class="conclusion"><strong>Conclusion</strong>${esc(doc.conclusion)}${citations(doc.citations)}</div>`}</div></details>`;
+          return isImpact ? `<section>${detail}${conclusion}</section>` : detail;
+        }).join("");
+    const renderActions = () => {
+      const actionItems = [
+        ...answer.recommended_actions.map(action => `<li>${esc(action.text)}${citations(action.citations)}</li>`),
+        ...(impact?.actions || []).map(text => `<li>${esc(text)}</li>`)
+      ];
+      const heading = `<h3 class="section-heading">${icon("check")}${isImpact ? "Recommended checks and next steps" : "Recommended next steps"}</h3>`;
+      return actionItems.length ? `${heading}<ol class="grounded-list">${actionItems.join("")}</ol>`
+        : isImpact ? `${heading}<p>No additional checks were recorded in this assessment.</p>` : "";
+    };
     const notes = answerNotes(turn);
-    const limitations = notes.length ? `<aside class="limitations"><strong>Important notes</strong><ul>${notes.map((limitation) => `<li>${esc(limitation)}</li>`).join("")}</ul></aside>` : "";
+    const notesList = items => `<ul>${[...new Set(items)].map(note => `<li>${esc(note)}</li>`).join("")}</ul>`;
+    const limitations = impact ? `<aside class="limitations"><strong>Important notes</strong>${notesList(impact.notes)}
+      ${notes.length ? `<details${!turn.impact_work ? " open" : ""}><summary>Evidence and source limitations</summary>${notesList(notes)}</details>` : ""}</aside>`
+      : notes.length ? `<aside class="limitations"><strong>Important notes</strong>${notesList(notes)}</aside>` : "";
+    const scopeStatus = (title, items) => items.length ? `<p><strong>${title}:</strong> ${items.map(esc).join("; ")}.</p>` : "";
+    const impactScope = impact?.partial ? `<p class="document-scope"><strong>Partial downstream assessment.</strong> Results below do not cover the full parent revision.</p>` : "";
+    const outstanding = impact ? scopeStatus("Not yet assessed downstream", impact.notReviewed)
+      + scopeStatus("Further downstream checks needed", impact.partlyReviewed) : "";
+    const renderSummary = () => isImpact && turn.impact_work
+      ? `${!impact.hasReviewed ? '<p class="answer-summary">No downstream conclusion was established for this assessment.</p>' : ""}${answer.summary ? `<details class="comparison-secondary"><summary>Original assessment summary</summary><p>${esc(answer.summary)}${citations(answer.citations)}</p></details>` : ""}`
+      : `<p class="answer-summary">${esc(answer.summary)}${citations(answer.citations)}</p>`;
     const questions = answer.follow_up_questions;
     const followUps = questions.slice(0, 3).map((question) => `<button class="follow-up" data-prompt="${esc(question)}">${esc(question)} ↗</button>`).join("");
+    const content = isImpact
+      ? `${renderParentKeyChanges(turn, earlierTurns, citations)}<h3 class="section-heading">${icon("file")}Downstream impact by document</h3>${impactScope}${renderChangesConsidered()}${outstanding}${renderDocs()}${renderSummary()}${limitations}${renderActions()}`
+      : `${renderSummary()}${renderReadTask(turn)}${renderChangesConsidered()}${renderDocs()}${renderActions()}${limitations}`;
     const sourceSummary = sourceList();
-    const body = `<h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}${qaCoverage}${impactWork}<p class="answer-summary">${esc(answer.summary)}${summaryCitations}</p>${renderReadTask(turn)}${changes}${docs}${actions}${limitations}${sourceSummary}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div>`;
+    const body = `<h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}${qaCoverage}${content}${sourceSummary}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div>`;
     const modeLabel = {
       document_qa: "Document Q&A",
       impact_analysis: "Impact analysis",
@@ -311,7 +422,7 @@
     }[turn.mode] || "Document answer";
     const scope = turn.retrieved_documents?.length
       ? `<p class="retrieval-details">Based on selected excerpts from ${turn.retrieved_documents.map((doc) => esc(doc.filename)).join(", ")}.</p>` : "";
-    const diff = turn.revision_changes?.length
+    const diff = !isImpact && turn.revision_changes?.length
       ? `<details class="chat-diff"><summary>Inspect ${turn.revision_changes.length} actual text changes · ${esc(versionLabel(data.parents.old))} → ${esc(versionLabel(data.parents.new))}</summary>${renderChanges(turn.revision_changes)}</details>` : "";
     return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">${esc(modeLabel)}</span></div><div class="answer-body">${body}${scope}${diff}</div></article>`;
   }
@@ -321,14 +432,21 @@
     $("#welcome").hidden = Boolean(hasMessages);
     $("#messages").hidden = !hasMessages;
     $("#chat-view").classList.toggle("in-conversation", Boolean(hasMessages));
-    $("#messages").innerHTML = turns.map((turn) =>
-      `<div class="user-message"><div class="user-bubble">${esc(turn.question)}</div></div>${turn.status === "complete" ? renderAnswer(turn) :
+    $("#messages").innerHTML = turns.map((turn, index) =>
+      `<div class="user-message"><div class="user-bubble">${esc(turn.question)}</div></div>${turn.status === "complete" ? renderAnswer(turn, turns.slice(0, index)) :
         `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot</div><div class="turn-error"><p>${esc(turn.error)}</p>${renderReadTask(turn)}<button class="text-button" data-prompt="${esc(turn.question)}">Retry this question</button></div></article>`}`
-    ).join("") + (pending ? `<div class="user-message"><div class="user-bubble">${esc(pending.question)}</div></div><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot</div><div class="thinking" role="status"><span class="thinking-dots"><i></i><i></i><i></i></span><div>Waiting for ${esc(status.model)}<small id="thinking-time">Retrieving evidence and requesting a model response…</small></div></div>` : "");
+    ).join("") + (pending ? `<div class="user-message"><div class="user-bubble">${esc(pending.question)}</div></div><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot</div><div class="thinking" role="status"><span class="thinking-dots"><i></i><i></i><i></i></span><div>Waiting for ${esc(status.model)}<small id="thinking-time">Retrieving evidence and requesting a model response…</small></div></div>${pending.comparison ? '<button class="text-button" data-pause-comparison>Pause after this batch</button>' : ""}` : "");
     updateSend();
   }
-  async function sendQuestion(question, continueTurnId = "") {
-    if (busy || !data) return;
+  async function sendQuestion(question, continueTurnId = "", autoComparison = false) {
+    if (busy || !data || (autoComparison && autoComparisonPaused)) return;
+    if (autoComparison && $("#question").value.trim()) {
+      autoComparisonPaused = true;
+      notice("Comparison paused because a new question is drafted. Resume from the saved batch when ready.");
+      renderChat();
+      return;
+    }
+    if (!autoComparison) autoComparisonPaused = false;
     question = question.trim();
     if (!question || question.length > 6000) { notice("Enter a question between 1 and 6,000 characters.", true); return; }
     if (!status?.ready) {
@@ -339,12 +457,13 @@
     }
     busy = true;
     const submittedAt = Date.now();
-    pending = {question};
+    pending = {question, comparison: autoComparison || Boolean(continueTurnId && active?.turns?.at(-1)?.comparison_work)};
     $("#question").value = ""; $("#notice").hidden = true;
     showView("chat"); renderChat(); scrollConversation();
     const timer = setInterval(() => {
       if ($("#thinking-time")) $("#thinking-time").textContent = `${Math.round((Date.now() - submittedAt) / 1000)}s · ${status.chat_acquisition ? status.acquisition?.message || "Retrieving sources…" : "The model is still processing."}`;
     }, 1000);
+    let nextComparison = null;
     try {
       if (!active?.id) {
         active = await api("/api/sessions", {case_id: data.case_id});
@@ -357,6 +476,11 @@
       if (status.chat_acquisition) await refreshChatSources();
       pending = null;
       await refreshSessions();
+      const latest = active.turns.at(-1);
+      if (status.chat_acquisition && latest?.status === "complete" && latest.mode === "change_summary"
+          && latest.comparison_work?.can_continue && latest.comparison_work.complete !== true) {
+        nextComparison = {sessionId: active.id, turnId: latest.id};
+      }
       $("#model-dot").className = "status-dot ready";
     } catch (error) {
       const failedId = active?.id;
@@ -377,6 +501,9 @@
       catch (listError) { notice(`${error.message} Conversation list: ${listError.message}`, true); }
     } finally {
       busy = false; clearInterval(timer); renderChat(); renderRecent(); scrollConversation();
+      if (nextComparison && !autoComparisonPaused && active?.id === nextComparison.sessionId) {
+        sendQuestion(question, nextComparison.turnId, true);
+      }
     }
   }
   function exportFile(value, filename) {
@@ -581,6 +708,11 @@
       $("#question").focus(); updateSend();
     }
     if (button.dataset.view) showView(button.dataset.view);
+    if (button.hasAttribute("data-pause-comparison")) {
+      autoComparisonPaused = true;
+      notice("Comparison will pause after the current batch. You can resume from its saved result.");
+      button.disabled = true;
+    }
     if (button.dataset.prompt) sendQuestion(button.dataset.prompt, button.dataset.continueTurn || "");
     if (button.dataset.deleteSession) {
       event.stopPropagation();

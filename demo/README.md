@@ -56,9 +56,36 @@ Historical acceptance results below are not claims of current business accuracy.
 
 ### Authorized demo hardening
 
-**Current final gate: 488/488 tests pass (120.804 seconds).** Real localhost WRS
+**Current offline gate: 563/563 Python tests pass.** Earlier real localhost WRS
 acceptance covers summary, hybrid QA, comparison and a joint-evidence impact
 review. This supersedes the historical offline-only status above, not its facts.
+
+Impact generation uses **character-budgeted batching** so that large documents do
+not exceed the model timeout: ready pairs are partitioned by summed
+`budget.pair_characters` into batches of at most `ImpactPolicy.max_characters`
+(35k) and two pairs. Each batch exposes only its selected changes, pair evidence,
+child documents, coverage and sources to the model; citations to other pairs or
+child versions are rejected. Each batch is generated as a scoped `_completion`
+call, and the per-batch answers are merged (`impact_work._merge_impact_answers`), keeping the schema's
+`summary` a string. Disposition/threshold pairs run first (priority is not severity).
+Each batch records IDs, count, evidence/pair characters, attempts, elapsed time and
+status. Retryable generation/validation failures get one retry on that batch only;
+validated batch responses are retained in the conversation turn on failure and
+reused for the same request/evidence/model identity after revalidation. The merged
+answer still passes `bind_checks` and final answer validation; missing cited child
+rules must be insufficient_evidence, and unsupported Critical/High claims are
+rejected. An HTTP 504 can still leave the worker running; wait for its status to
+clear rather than resubmitting. See [impact_work.py](./impact_work.py) and the
+ROADMAP progress log. RAG/retrieval logic is unchanged.
+
+Known live limitation: on 81457273 the full downstream impact turn (retrieval +
+multiple batched model calls + binding) can exceed the 280s `/api/chat` cap in
+`wrs_chat.ask` (`future.result(timeout=280)`, surfacing as HTTP 504 "WRS is still
+processing"), and a Windchill OAuth read returned HTTP 500 mid-retrieval. The
+batching fix is validated by unit/regression tests; the end-to-end live impact for
+this specific document is not yet confirmed. Restarting the server also drops the
+in-memory MSAL token (requires sign-in again), and stale server processes can
+hold port 8501; `busy=True` after an HTTP timeout may indicate the worker is still running.
 
 The user's subsequent implementation approval includes the existing company
 embedding service and necessary local parsing/OCR tools. Normal WRS QA and
@@ -448,7 +475,7 @@ Default comparisons select the latest two distinct **letter revisions**, then th
 
 A direct request such as `list the recent 2 versions of 81457273` uses the named document as the only root and refreshes its Windchill version metadata without asking the model to select a document. This uses the same latest-two-major-revisions rule; it does not download the files. Other phrasings and multi-document requests still use the normal routing and validation.
 
-Revision interpretation advances through unattempted batches before retrying failed batches. Each failed batch gets one more attempt per matching work ledger. Returning to the exact comparison request after comparing something else resumes its own ledger. The comparison shows all verified themes so far, lists failures separately, and retains the original differences even when no interpretation has passed. Long changes retain their original citations rather than being rejected by a fixed citation count.
+Revision comparison now tries **one whole-document interpretation first**. It sends all substantive change IDs, titles and exact changed spans with nearby text in a bounded 45,000-character evidence packet; unmodified source blocks remain local. The whole-document response schema now requires a `coverage` assignment for **each** substantive change ID; the server converts those assignments to groups, binds citations from the original old/new snapshot, and rejects missing/duplicate IDs, mixed categories, or incorrect source membership. If coverage is incomplete, it requests at most one full replacement with the validator feedback; a second omission remains an explicit error, never a partial conclusion. Changed spans are never clipped to fit the packet; if all changes do not fit (or there are more than 40), it falls back to category-grouped bounded batches and a final synthesis. The 60-word-per-side validator that rejected an otherwise schema-bounded final synthesis was removed; the existing 1,000-character schema limit still applies. If a batch is needed, continuation updates the **same comparison turn** rather than adding another copy of the question; the browser offers pause/resume. Until all batches and synthesis pass validation, only progress and the original deterministic diff are shown. Failed or oversized changes are never reported as interpreted. Compact changed-span context is not the full clause or table: verify material scope/exception claims against the expandable original diff and cited source before relying on them. This redesign has only been validated offline; the live `81457273 AA.5 → AB.3` answer has not been re-run.
 
 Relation queries no longer click or scrape Document Tree. `WrsClient.tree()` requests Structure XML using the verified `VersionID`, validates direct paths/root/link IDs and access-rights flags, then queries the returned exact OR IDs through WRS to obtain number, version and state. UI **downstream** means where-used (`ancestors`); **upstream** means used documents (`descendants`). These labels describe the structural query, not universal business impact. The response records both UI and API directions, root version, source, time and coverage.
 

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import base64
 import hashlib
@@ -271,6 +271,18 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(data["changes"][0]["category"], "content")
         self.assertEqual(data["scenario"]["required_references"], [])
 
+    def test_explicit_and_latest_pair_use_identical_content_based_classification(self):
+        for row, revision in zip(self.transport.documents[:2], ("AC", "AD")):
+            row.update(Number="ST1126-2", Revision=revision, Version=revision + ".1")
+        self.payload.update(number="ST1126-2", old_version="AC.1", new_version="AD.1")
+        digests = tuple(hashlib.sha256(self.transport.bodies[key]).hexdigest() for key in ("1", "2"))
+        with patch("analysis.VERIFIED_PARENT_HASHES", digests):
+            explicit = prepare_case(self.client, self.directory, self.payload, lambda message: None)
+            latest = prepare_case(self.client, self.directory, self.payload, lambda message: None,
+                                  major_revisions=True)
+        self.assertEqual(explicit["scenario"]["analysis_profile"], latest["scenario"]["analysis_profile"])
+        self.assertEqual(explicit["changes"], latest["changes"])
+
     def test_history_can_resolve_an_exact_nonlatest_iteration(self):
         original = self.transport.documents[0]
         self.transport.documents[0] = {**original, "ID": "OR:wt.doc.WTDocument:4", "Version": "A.2"}
@@ -363,7 +375,7 @@ class AcquisitionTests(unittest.TestCase):
                 context["execution_evidence"] = facts
                 context["answer_language"] = "Chinese"
                 with patch.object(ModelClient, "_completion", return_value={}) as completion:
-                    ModelClient(ModelConfig("synthetic-test-only")).complete(context, [], "请概述")
+                    ModelClient(ModelConfig("synthetic-test-only")).complete(context, [], "è¯·æ¦‚è¿°")
                 messages = completion.call_args.args[0]
                 self.assertIn("authoritative for actions in THIS request", messages[0]["content"])
                 self.assertIn("not as a checklist to show the customer", messages[0]["content"])

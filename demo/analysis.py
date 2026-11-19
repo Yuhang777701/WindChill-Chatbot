@@ -276,11 +276,26 @@ def build(
     identity = "|".join(doc["sha256"] for doc in [old, new, *children])
     identity += json.dumps(scenario, sort_keys=True, ensure_ascii=False)
     case_id = hashlib.sha256(("offline-impact-v1|" + identity).encode()).hexdigest()[:20]
+    try:
+        from change_inventory import build_inventory
+        change_inventory = build_inventory(changes)
+    except Exception:
+        # The inventory is additive diagnostic metadata; a parse/version mismatch
+        # must not fail the case build. The raw `changes` remain authoritative.
+        change_inventory = {
+            "policy": "change-inventory-v1", "per_change": [], "summary": {
+                "raw_changes": len(changes), "raw_changes_with_technical_unit": 0,
+                "derived_units": 0, "technical_units": 0,
+                "counts": {"analyzed": 0, "not_analyzed": 0, "unresolvable": 0, "noise": 0},
+            },
+            "limitations": ["Change inventory failed to build; derived units unavailable."],
+        }
     return {
         "schema_version": 1, "case_id": case_id, "scenario": scenario,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "method": "Local paragraph diff and lexical evidence retrieval. Chat adds model-assisted interpretation; citations and coverage remain explicit.",
         "parents": {"old": old, "new": new}, "children": children,
         "changes": changes, "pairs": pairs, "missing_references": missing,
+        "change_inventory": change_inventory,
         "insights": [] if generic or scenario.get("analysis_profile") == "verified_st1126_ac_ad" else make_insights(changes, children),
     }
