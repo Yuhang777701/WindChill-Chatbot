@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from typing import Callable
 import re
 
 from diagnostics import CURRENT, stage
@@ -16,21 +17,34 @@ from structure import build_structure, digest
 
 @dataclass(frozen=True)
 class ImpactPolicy:
-    version: str = "impact-body-first-v3"
+    version: str = "impact-body-first-v4"
     candidates_per_pair: int = 3
-    max_ready_pairs: int = 200
+    max_ready_pairs: int = 60
     max_sources_per_pair: int = 32
-    max_sources: int = 2000
+    max_sources: int = 600
     max_characters_per_pair: int = 22000
-    max_characters: int = 35000
-    max_run_characters: int = 400000
+    max_characters: int = 30000
+    max_run_characters: int = 150000
     fallback_radius: int = 3
+    max_pairs_per_batch: int = 2
 
     def __post_init__(self):
-        if not isinstance(self.version, str) or not self.version or any(
-            isinstance(value, bool) or not isinstance(value, int) or value < (0 if key == "fallback_radius" else 1)
-            for key, value in asdict(self).items() if key != "version"
-        ) or self.max_sources_per_pair > 40:
+        values = asdict(self)
+        invalid_integer = any(
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < (0 if key == "fallback_radius" else 1)
+            for key, value in values.items()
+            if key != "version"
+        )
+        if (
+            not isinstance(self.version, str)
+            or not self.version
+            or invalid_integer
+            or self.max_sources_per_pair > 40
+            or self.max_characters > self.max_run_characters
+            or self.max_characters_per_pair > self.max_run_characters
+        ):
             raise ChatError("Invalid joint impact policy.", 400)
 
 
@@ -38,116 +52,247 @@ def reference_only(text: str) -> bool:
     return bool(re.fullmatch(r"\s*(?:see|refer to|reference:|参考|见)\s+[\w.-]+[ .]*", text, re.I))
 
 
-def _technical_query(data: dict, change: dict, question: str, *, inventory: dict | None = None) -> str | None:
-    """Return a unit-scoped technical query for Child-rule seeking, or None.
-
-    When a change carries analyzed technical units we aggregate their compact
-    unit queries (object/action/defect/disposition/value tokens) instead of the
-    whole-hunk blob that is dominated by document numbers and revision stamps.
-    ``None`` means "no technical units; use the whole-hunk fallback".
-    """
-    units = change_units_for(change, inventory if inventory is not None else data.get("change_inventory", {}))
-    technical = [unit_query(u) for u in units]
-    query = " ".join(q for q in technical if q)
-    if not query:
+def _technical_query(
+    data: dict,
+    change: dict,
+    question: str,
+    *,
+    inventory: dict | None = None,
+) -> str | None:
+    units = change_units_for(
+        change,
+        inventory if inventory is not None else data.get("change_inventory", {}),
+    )
+    technical = [unit_query(unit) for unit in units]
+    unique = list(dict.fromkeys(query for query in technical if query))
+    if not unique:
         return None
-    return question + "\n" + "\n".join(dict.fromkeys(q for q in technical if q))
+    return question + "\n" + "\n".join(unique)
 
 
 def _rule_priority(block: dict, roles: dict[str, str]) -> int:
     text = block["text"]
-    if roles[block["id"]] not in {"body", "unknown"} or re.search(
-        r"\brevision\s+(?:history|record)|\bdescription\s+of\s+change|\bcurrent\s+revision\b", text, re.I,
+    role = roles.get(block["id"], "unknown")
+    if role not in {"body", "unknown"} or re.search(
+        r"\brevision\s+(?:history|record)|\bdescription\s+of\s+change|\bcurrent\s+revision\b",
+        text,
+        re.I,
     ):
         return 3
     if re.match(r"heading\s*\d", block.get("style", ""), re.I) or re.fullmatch(
-        r"\s*(?:title|purpose|scope|references?|responsibilities)\s*[:.]?\s*", text, re.I,
+        r"\s*(?:title|purpose|scope|references?|responsibilities)\s*[:.]?\s*",
+        text,
+        re.I,
     ):
         return 2
     return 0 if re.search(
         r"\b(?:shall|must|required|effectivity|duration|rework|reject|return|"
-        r"sampling|tolerance|threshold)\b|[<>≥≤]=?\s*\d", text, re.I,
+        r"sampling|tolerance|threshold)\b|[<>≥≤]=?\s*\d",
+        text,
+        re.I,
     ) else 1
 
 
-def context(index, changes: list[dict], children: list[dict], question: str,
-            policy: ImpactPolicy = ImpactPolicy(), *, missing_targets: list[dict] | None = None,
-            previous: dict | None = None, model_identity: str = "") -> dict:
+def _category_kind(category: str) -> str:
+    return {
+        "requirement": "substantive",
+        "reference": "substantive",
+        "terminology": "substantive",
+        "content": "substantive",
+        "approval": "substantive",
+        "administrative": "administrative",
+        "editorial": "editorial",
+        "unclassified": "uncertain",
+    }.get(category, "uncertain")
+
+
+def context(
+    index,
+    changes: list[dict],
+    children: list[dict],
+    question: str,
+    policy: ImpactPolicy = ImpactPolicy(),
+    *,
+    missing_targets: list[dict] | None = None,
+    previous: dict | None = None,
+    model_identity: str = "",
+) -> dict:
     parents = index.data["parents"]
-    changes = [c for c in changes if c["category"] not in {"administrative", "editorial"}]
+    changes = [
+        change for change in changes
+        if change.get("category") not in {"administrative", "editorial"}
+    ]
     documents = [parents["old"], parents["new"], *children]
-    identities = {d["id"]: asdict(source_identity(d)) for d in documents}
-    if len({s["origin"] for s in identities.values()}) != 1:
+    identities = {document["id"]: asdict(source_identity(document)) for document in documents}
+    if len({identity["origin"] for identity in identities.values()}) != 1:
         raise ChatError("Joint impact evidence cannot mix source environments.", 409)
-    views = {d["id"]: build_structure(d) for d in documents if d["blocks"]}
+
+    views = {
+        document["id"]: build_structure(document)
+        for document in documents
+        if document["blocks"]
+    }
     inventory = build_inventory(changes)
     changes = sorted(changes, key=lambda change: change_priority(change, inventory))
-    missing_targets = missing_targets if missing_targets is not None else index.data.get("missing_children", [])
-    request_key = digest([asdict(policy), {
-        key: views[key]["identity"] if key in views else identity for key, identity in identities.items()
-    }, changes, question, model_identity, missing_targets])
-    prior = {p["id"]: p for p in previous.get("pairs", [])
-             if p.get("status") in {"checked", "insufficient_evidence"}
-             and p.get("model_status") in {"response_validated", "previous_response_validated"}} \
-        if previous and previous.get("request_key") == request_key else {}
-    selected_sources, descriptors, pairs = {}, {}, []
-    ready_count = used_characters = 0
+    missing_targets = (
+        missing_targets
+        if missing_targets is not None
+        else index.data.get("missing_children", [])
+    )
+    request_key = digest([
+        asdict(policy),
+        {
+            key: views[key]["identity"] if key in views else identity
+            for key, identity in identities.items()
+        },
+        changes,
+        question,
+        model_identity,
+        missing_targets,
+    ])
+    prior = {
+        pair["id"]: pair
+        for pair in previous.get("pairs", [])
+        if pair.get("status") in {"checked", "insufficient_evidence"}
+        and pair.get("model_status") in {
+            "response_validated",
+            "previous_response_validated",
+        }
+    } if previous and previous.get("request_key") == request_key else {}
+
+    selected_sources: dict[str, dict] = {}
+    descriptors: dict[str, dict] = {}
+    pairs: list[dict] = []
+    ready_count = 0
+    used_characters = 0
     unavailable = [{
         "id": "UNAVAILABLE:" + item["number"] + ":" + item["version"],
         "filename": item["number"] + " " + item["version"] + " (content unavailable)",
-        "sha256": "unknown", "warnings": ["No original content identity or parsed evidence is available."],
+        "sha256": "unknown",
+        "warnings": ["No original content identity or parsed evidence is available."],
         "target": item,
     } for item in missing_targets]
+
     for change in changes:
         technical = _technical_query(index.data, change, question, inventory=inventory)
-        parent_blocks, parent_groups, core = {}, {}, {}
+        parent_blocks: dict[str, list[dict]] = {}
+        parent_groups: dict[str, list[dict]] = {}
+        core: dict[str, list[str]] = {}
         invalid_parent = False
+
         for side in ("old", "new"):
             document = parents[side]
-            canonical = {b["id"]: b for b in document["blocks"]}
-            core[side] = [document["id"] + ":" + b["id"] for b in change[side + "_blocks"]]
+            canonical = {block["id"]: block for block in document["blocks"]}
+            core[side] = [
+                document["id"] + ":" + block["id"]
+                for block in change[side + "_blocks"]
+            ]
             required_side = change["operation"] != ("insert" if side == "old" else "delete")
             invalid_parent |= required_side and not bool(core[side])
-            wanted = set()
+            wanted: set[str] = set()
             parent_groups[side] = []
+
             for block in change[side + "_blocks"]:
                 if canonical.get(block["id"]) != block:
-                    raise ChatError("A parent change does not map to the exact retained source block.", 409)
+                    raise ChatError(
+                        "A parent change does not map to the exact retained source block.",
+                        409,
+                    )
                 with stage("context_expansion"):
-                    group = closure(document, block["id"], views[document["id"]], policy.fallback_radius,
-                                    compact=technical is not None)
-                    parent_groups[side].append(group)
-                    wanted.update(group["block_ids"])
-            parent_blocks[side] = [b for b in document["blocks"] if b["id"] in wanted]
-        parent_sources = [original_source(parents[side], b) for side in ("old", "new") for b in parent_blocks[side]]
+                    group = closure(
+                        document,
+                        block["id"],
+                        views[document["id"]],
+                        policy.fallback_radius,
+                        compact=technical is not None,
+                    )
+                parent_groups[side].append(group)
+                wanted.update(group["block_ids"])
+            parent_blocks[side] = [
+                block for block in document["blocks"] if block["id"] in wanted
+            ]
+
+        parent_sources = [
+            original_source(parents[side], block)
+            for side in ("old", "new")
+            for block in parent_blocks[side]
+        ]
+        descriptors[change["id"]] = {
+            "id": change["id"],
+            "title": change["title"],
+            "category": change["category"],
+            "kind": _category_kind(change["category"]),
+            "action": change["action"],
+            "operation": change["operation"],
+            "old_text": change["old_text"],
+            "new_text": change["new_text"],
+            "old_sources": [
+                original_source(parents["old"], block)["id"]
+                for block in parent_blocks["old"]
+            ],
+            "new_sources": [
+                original_source(parents["new"], block)["id"]
+                for block in parent_blocks["new"]
+            ],
+            "core_old_sources": core["old"],
+            "core_new_sources": core["new"],
+            "context_sources": [],
+            "retrieval_target": "technical_units" if technical is not None else "whole_hunk",
+        }
+
         for child in children:
             row = {
-                "id": "PAIR:" + digest([asdict(policy), [
-                    views[d["id"]]["identity"] if d["id"] in views else identities[d["id"]]
-                    for d in (parents["old"], parents["new"], child)
-                ], change["id"], child["id"]])[:24],
-                "change_id": change["id"], "document_id": child["id"], "status": "pending",
-                "model_status": "not_executed", "source_ids": [], "parent_source_ids": [],
-                "required_parent_sources": core, "business_quality": "unlabeled",
+                "id": "PAIR:" + digest([
+                    asdict(policy),
+                    [
+                        views[document["id"]]["identity"]
+                        if document["id"] in views
+                        else identities[document["id"]]
+                        for document in (parents["old"], parents["new"], child)
+                    ],
+                    change["id"],
+                    child["id"],
+                ])[:24],
+                "change_id": change["id"],
+                "document_id": child["id"],
+                "status": "pending",
+                "model_status": "not_executed",
+                "source_ids": [],
+                "parent_source_ids": [],
+                "required_parent_sources": core,
+                "business_quality": "unlabeled",
             }
             pairs.append(row)
+
             saved = prior.get(row["id"])
             if saved:
                 check = saved.get("model_check", {})
                 cited = set(check.get("citations", []))
-                child_ids = {child["id"] + ":" + b["id"] for b in child["blocks"]}
-                parent_ids = {s["id"] for s in parent_sources}
-                if (check.get("status") != saved["status"] or not check.get("reason")
-                        or not cited.issubset(child_ids | parent_ids)
-                        or not cited.intersection(child_ids) or not cited.intersection(parent_ids)
-                        or any(ids and not cited.intersection(ids) for ids in core.values())):
-                    raise ChatError("Retained impact work failed exact source/check validation.", 409)
-                row.update(status=saved["status"], model_status="previous_response_validated",
-                           model_check=deepcopy(check), reused=True,
-                           source_ids=list(saved.get("source_ids", [])),
-                           parent_source_ids=list(saved.get("parent_source_ids", [])),
-                           reason="validated_previous_run_not_new_model_work")
+                child_ids = {child["id"] + ":" + block["id"] for block in child["blocks"]}
+                parent_ids = {source["id"] for source in parent_sources}
+                if (
+                    check.get("status") != saved["status"]
+                    or not check.get("reason")
+                    or not cited.issubset(child_ids | parent_ids)
+                    or not cited.intersection(child_ids)
+                    or not cited.intersection(parent_ids)
+                    or any(ids and not cited.intersection(ids) for ids in core.values())
+                ):
+                    raise ChatError(
+                        "Retained impact work failed exact source/check validation.",
+                        409,
+                    )
+                row.update(
+                    status=saved["status"],
+                    model_status="previous_response_validated",
+                    model_check=deepcopy(check),
+                    reused=True,
+                    source_ids=list(saved.get("source_ids", [])),
+                    parent_source_ids=list(saved.get("parent_source_ids", [])),
+                    reason="validated_previous_run_not_new_model_work",
+                )
                 continue
+
             if invalid_parent:
                 row.update(status="missing_parent_content", reason="required_diff_side_missing")
                 continue
@@ -155,22 +300,38 @@ def context(index, changes: list[dict], children: list[dict], question: str,
                 row.update(status="missing_content", reason="child_retained_text_missing")
                 continue
             if ready_count >= policy.max_ready_pairs:
-                row["reason"] = "pair_count_budget"
+                row.update(status="deferred", reason="pair_count_budget")
                 continue
-            parent_characters = sum(len(s["text"]) for s in parent_sources)
-            if len(parent_sources) >= policy.max_sources_per_pair or parent_characters >= policy.max_characters_per_pair:
-                row.update(reason="joint_context_budget", budget={
-                    "parent_sources": len(parent_sources), "parent_characters": parent_characters,
-                    "reason": "mandatory_parent_context_leaves_no_room_for_child",
-                })
+
+            parent_characters = sum(len(source["text"]) for source in parent_sources)
+            if (
+                len(parent_sources) >= policy.max_sources_per_pair
+                or parent_characters >= policy.max_characters_per_pair
+            ):
+                row.update(
+                    status="deferred",
+                    reason="joint_context_budget",
+                    budget={
+                        "parent_sources": len(parent_sources),
+                        "parent_characters": parent_characters,
+                        "reason": "mandatory_parent_context_leaves_no_room_for_child",
+                    },
+                )
                 continue
-            rank_query = technical if technical is not None \
-                else question + "\n" + change_query(index.data, change)
+
+            rank_query = technical if technical is not None else question + "\n" + change_query(index.data, change)
             ranked = index.task_rank(
-                rank_query, [child], max(24, policy.candidates_per_pair * 8),
+                rank_query,
+                [child],
+                max(24, policy.candidates_per_pair * 8),
             ) if rank_query else []
-            roles = {b["ref"]["block_id"]: b["role"]["value"] for b in views[child["id"]]["blocks"]}
-            ranked = sorted(ranked, key=lambda block: _rule_priority(block, roles))[:policy.candidates_per_pair]
+            roles = {
+                block["ref"]["block_id"]: block["role"]["value"]
+                for block in views[child["id"]]["blocks"]
+            }
+            ranked = sorted(ranked, key=lambda block: _rule_priority(block, roles))[
+                :policy.candidates_per_pair
+            ]
             if not ranked:
                 row.update(
                     status="no_candidates",
@@ -178,463 +339,1057 @@ def context(index, changes: list[dict], children: list[dict], question: str,
                     retrieval_target="technical_units" if technical is not None else "whole_hunk",
                 )
                 continue
+
             with stage("context_expansion"):
-                groups = [closure(child, b["id"], views[child["id"]], policy.fallback_radius,
-                                  compact=technical is not None)
-                          for b in ranked]
-            wanted, admitted_groups, omitted_groups = set(), [], []
+                groups = [
+                    closure(
+                        child,
+                        block["id"],
+                        views[child["id"]],
+                        policy.fallback_radius,
+                        compact=technical is not None,
+                    )
+                    for block in ranked
+                ]
+
+            wanted: set[str] = set()
+            admitted_groups: list[dict] = []
+            omitted_groups: list[dict] = []
             for candidate, group in zip(ranked, groups):
                 proposed = wanted | set(group["block_ids"])
-                package = {s["id"]: s for s in [
-                    *parent_sources, *[original_source(child, b) for b in child["blocks"] if b["id"] in proposed],
+                package = {source["id"]: source for source in [
+                    *parent_sources,
+                    *[
+                        original_source(child, block)
+                        for block in child["blocks"]
+                        if block["id"] in proposed
+                    ],
                 ]}
-                if len(package) > policy.max_sources_per_pair or sum(
-                        len(s["text"]) for s in package.values()) > policy.max_characters_per_pair:
-                    omitted_groups.append({"seed_id": candidate["id"], "reason": "complete_candidate_group_budget",
-                                           "required_sources": len(package),
-                                           "required_characters": sum(len(s["text"]) for s in package.values())})
+                package_characters = sum(len(source["text"]) for source in package.values())
+                if (
+                    len(package) > policy.max_sources_per_pair
+                    or package_characters > policy.max_characters_per_pair
+                ):
+                    omitted_groups.append({
+                        "seed_id": candidate["id"],
+                        "reason": "complete_candidate_group_budget",
+                        "required_sources": len(package),
+                        "required_characters": package_characters,
+                    })
                 else:
                     wanted = proposed
                     admitted_groups.append(group)
+
             row["omitted_candidate_groups"] = omitted_groups
             if not admitted_groups:
-                row.update(reason="joint_context_budget", budget={
-                    "parent_sources": len(parent_sources), "candidate_groups": omitted_groups,
-                })
+                row.update(
+                    status="deferred",
+                    reason="joint_context_budget",
+                    budget={
+                        "parent_sources": len(parent_sources),
+                        "candidate_groups": omitted_groups,
+                    },
+                )
                 continue
-            groups = admitted_groups
-            own = [original_source(child, b) for b in child["blocks"] if b["id"] in wanted]
-            if not omitted_groups and all(reference_only(s["text"]) for s in own):
-                row.update(status="reference_only", reason="a_document_reference_is_not_a_child_requirement")
+
+            own = [
+                original_source(child, block)
+                for block in child["blocks"]
+                if block["id"] in wanted
+            ]
+            if not omitted_groups and own and all(reference_only(source["text"]) for source in own):
+                row.update(
+                    status="reference_only",
+                    reason="a_document_reference_is_not_a_child_requirement",
+                )
                 continue
-            combined = {s["id"]: s for s in [*parent_sources, *own]}
-            size = sum(len(s["text"]) for s in combined.values())
-            row["budget"] = {"pair_sources": len(combined), "pair_characters": size,
-                             "parent_sources": len(parent_sources), "child_sources": len(own),
-                             "source_limit_exceeded": len(combined) > policy.max_sources_per_pair,
-                             "character_limit_exceeded": size > policy.max_characters_per_pair}
-            additional = [s for key, s in combined.items() if key not in selected_sources]
-            if size > policy.max_characters_per_pair or len(combined) > policy.max_sources_per_pair:
-                row["reason"] = "joint_context_budget"
-                continue
-            if used_characters + sum(len(s["text"]) for s in additional) > policy.max_run_characters \
-                    or len(selected_sources) + len(additional) > policy.max_sources:
-                row["reason"] = "run_evidence_budget"
-                continue
-            row.update(status="ready", reason="joint_evidence_selected_not_model_checked",
-                       retrieval_target="technical_units" if technical is not None else "whole_hunk",
-                       source_ids=[s["id"] for s in own], parent_source_ids=[s["id"] for s in parent_sources],
-                       context_completeness="provisional" if omitted_groups or any(
-                           g["structure_completeness"] != "mapped_section" or g["unknown_headers"]
-                           for g in [*groups, *parent_groups["old"], *parent_groups["new"]]
-                       ) else "mapped_section",
-                       parent_context_completeness={
-                           side: "not_applicable" if not core[side] else
-                           "provisional" if any(g["structure_completeness"] != "mapped_section" or g["unknown_headers"]
-                                                for g in parent_groups[side]) else "mapped_section"
-                           for side in ("old", "new")
-                       })
-            selected_sources.update(combined)
-            used_characters += sum(len(s["text"]) for s in additional)
-            ready_count += 1
-            descriptors[change["id"]] = {
-                "id": change["id"], "title": change["title"], "category": change["category"],
-                "kind": {"requirement": "substantive", "reference": "substantive", "terminology": "substantive",
-                         "content": "substantive", "approval": "substantive",
-                         "administrative": "administrative",
-                         "editorial": "editorial", "unclassified": "uncertain"}[change["category"]],
-                "action": change["action"], "operation": change["operation"],
-                "old_text": change["old_text"], "new_text": change["new_text"],
-                "old_sources": [original_source(parents["old"], b)["id"] for b in parent_blocks["old"]],
-                "new_sources": [original_source(parents["new"], b)["id"] for b in parent_blocks["new"]],
-                "core_old_sources": core["old"], "core_new_sources": core["new"], "context_sources": [],
+
+            combined = {source["id"]: source for source in [*parent_sources, *own]}
+            size = sum(len(source["text"]) for source in combined.values())
+            row["budget"] = {
+                "pair_sources": len(combined),
+                "pair_characters": size,
+                "parent_sources": len(parent_sources),
+                "child_sources": len(own),
+                "source_limit_exceeded": len(combined) > policy.max_sources_per_pair,
+                "character_limit_exceeded": size > policy.max_characters_per_pair,
             }
+            additional = [
+                source for source_id, source in combined.items()
+                if source_id not in selected_sources
+            ]
+            if (
+                size > policy.max_characters_per_pair
+                or len(combined) > policy.max_sources_per_pair
+            ):
+                row.update(status="deferred", reason="joint_context_budget")
+                continue
+            if (
+                used_characters + sum(len(source["text"]) for source in additional)
+                > policy.max_run_characters
+                or len(selected_sources) + len(additional) > policy.max_sources
+            ):
+                row.update(status="deferred", reason="run_evidence_budget")
+                continue
+
+            all_groups = [
+                *admitted_groups,
+                *parent_groups["old"],
+                *parent_groups["new"],
+            ]
+            row.update(
+                status="ready",
+                reason="joint_evidence_selected_not_model_checked",
+                retrieval_target="technical_units" if technical is not None else "whole_hunk",
+                source_ids=[source["id"] for source in own],
+                parent_source_ids=[source["id"] for source in parent_sources],
+                context_completeness=(
+                    "provisional"
+                    if omitted_groups or any(
+                        group["structure_completeness"] != "mapped_section"
+                        or group["unknown_headers"]
+                        for group in all_groups
+                    )
+                    else "mapped_section"
+                ),
+                parent_context_completeness={
+                    side: (
+                        "not_applicable"
+                        if not core[side]
+                        else "provisional"
+                        if any(
+                            group["structure_completeness"] != "mapped_section"
+                            or group["unknown_headers"]
+                            for group in parent_groups[side]
+                        )
+                        else "mapped_section"
+                    )
+                    for side in ("old", "new")
+                },
+            )
+            selected_sources.update(combined)
+            used_characters += sum(len(source["text"]) for source in additional)
+            ready_count += 1
+
         for target in unavailable:
-            pairs.append({"id": "PAIR:" + digest([asdict(policy), identities[parents["old"]["id"]],
-                                                identities[parents["new"]["id"]], change["id"], target["target"]])[:24],
-                          "change_id": change["id"], "document_id": target["id"], "status": "missing_content",
-                          "reason": "child_acquisition_failed", "model_status": "not_executed",
-                          "source_ids": [], "parent_source_ids": [], "required_parent_sources": core,
-                          "business_quality": "unlabeled"})
-    work = {"policy": asdict(policy), "request_key": request_key, "source_identities": identities,
-            "unavailable_targets": [d["target"] for d in unavailable],
-            "requested_pairs": len(changes) * (len(children) + len(unavailable)),
-            "pairs": pairs, "ready_pairs": ready_count, "model_checked_pairs": 0,
-            "reused_pairs": len([p for p in pairs if p.get("reused")]),
-            "used_characters": used_characters, "business_quality": "unlabeled",
-            "scope": "Readiness, model processing and business correctness are different measurements."}
+            pairs.append({
+                "id": "PAIR:" + digest([
+                    asdict(policy),
+                    identities[parents["old"]["id"]],
+                    identities[parents["new"]["id"]],
+                    change["id"],
+                    target["target"],
+                ])[:24],
+                "change_id": change["id"],
+                "document_id": target["id"],
+                "status": "missing_content",
+                "reason": "child_acquisition_failed",
+                "model_status": "not_executed",
+                "source_ids": [],
+                "parent_source_ids": [],
+                "required_parent_sources": core,
+                "business_quality": "unlabeled",
+            })
+
+    work = {
+        "policy": asdict(policy),
+        "request_key": request_key,
+        "source_identities": identities,
+        "unavailable_targets": [document["target"] for document in unavailable],
+        "requested_pairs": len(changes) * (len(children) + len(unavailable)),
+        "pairs": pairs,
+        "ready_pairs": ready_count,
+        "model_checked_pairs": 0,
+        "reused_pairs": sum(bool(pair.get("reused")) for pair in pairs),
+        "used_characters": used_characters,
+        "business_quality": "unlabeled",
+        "scope": "Readiness, model processing and business correctness are different measurements.",
+    }
     requested_ids = {change["id"] for change in changes}
-    work["parent_changes"] = [
-        {"id": change["id"], "title": change["title"], "category": change["category"],
-         "in_scope": change["id"] in requested_ids,
-         "pair_states": dict(Counter(p["status"] for p in pairs if p["change_id"] == change["id"]))}
-        for change in index.data["changes"]
-    ]
+    work["parent_changes"] = [{
+        "id": change["id"],
+        "title": change["title"],
+        "category": change["category"],
+        "in_scope": change["id"] in requested_ids,
+        "pair_states": dict(Counter(
+            pair["status"] for pair in pairs if pair["change_id"] == change["id"]
+        )),
+    } for change in index.data["changes"]]
+    work["omissions"] = dict(Counter(
+        pair.get("reason", "unspecified")
+        for pair in pairs
+        if pair["status"] != "ready"
+    ))
+
     coverage = [{
-        "document_id": child["id"], "total_paragraphs": len(child["blocks"]),
-        "retrieved_paragraphs": sum(s["document_id"] == child["id"] for s in selected_sources.values()),
-        "source_ids": [s["id"] for s in selected_sources.values() if s["document_id"] == child["id"]],
-        "pair_states": dict(Counter(p["status"] for p in pairs if p["document_id"] == child["id"])),
+        "document_id": child["id"],
+        "total_paragraphs": len(child["blocks"]),
+        "retrieved_paragraphs": sum(
+            source["document_id"] == child["id"]
+            for source in selected_sources.values()
+        ),
+        "source_ids": [
+            source["id"] for source in selected_sources.values()
+            if source["document_id"] == child["id"]
+        ],
+        "pair_states": dict(Counter(
+            pair["status"] for pair in pairs if pair["document_id"] == child["id"]
+        )),
         "text_review": "Only explicitly checked pairs can support conclusions; not an exhaustive impact clearance.",
     } for child in children]
     coverage.extend({
-        "document_id": d["id"], "total_paragraphs": None, "retrieved_paragraphs": 0, "source_ids": [],
+        "document_id": document["id"],
+        "total_paragraphs": None,
+        "retrieved_paragraphs": 0,
+        "source_ids": [],
         "pair_states": {"missing_content": len(changes)},
         "text_review": "Child acquisition failed; no content identity or no-impact conclusion was inferred.",
-    } for d in unavailable)
+    } for document in unavailable)
+
     if (trace := CURRENT.get()) is not None:
         trace.policy["impact_joint"] = asdict(policy)
-        trace.selection.update(requested_pairs=len(pairs), joint_ready_pairs=ready_count,
-                               omissions=dict(Counter(p["reason"] for p in pairs if p["status"] != "ready")))
+        trace.selection.update(
+            requested_pairs=len(pairs),
+            joint_ready_pairs=ready_count,
+            omissions=work["omissions"],
+        )
+
     return {
-        "mode": "impact_analysis", "case_id": index.data["case_id"],
+        "mode": "impact_analysis",
+        "case_id": index.data["case_id"],
         "version_source": index.data["scenario"]["version_source"],
         "relationship_source": index.data["scenario"]["relationship_source"],
         "missing_references": index.data["missing_references"],
-        "changes": list(descriptors.values()), "sources": list(selected_sources.values()),
-        "documents": [{"id": d["id"], "filename": d["filename"], "sha256": d["sha256"], "warnings": d["warnings"]}
-                      for d in [*children, *unavailable]],
-        "required_document_ids": [d["id"] for d in [*children, *unavailable]],
-        "retrieved_documents": [{"id": d["id"], "filename": d["filename"], "role": d["role"]} for d in children],
-        "coverage": coverage, "change_evidence": [
-            {"change_id": p["change_id"], "document_id": p["document_id"],
-             "source_ids": p["source_ids"] if p["status"] == "ready" else []} for p in pairs
-        ],
+        "change_inventory": inventory,
+        "changes": list(descriptors.values()),
+        "sources": list(selected_sources.values()),
+        "documents": [{
+            "id": document["id"],
+            "filename": document["filename"],
+            "sha256": document["sha256"],
+            "warnings": document["warnings"],
+        } for document in [*children, *unavailable]],
+        "required_document_ids": [document["id"] for document in [*children, *unavailable]],
+        "retrieved_documents": [{
+            "id": document["id"],
+            "filename": document["filename"],
+            "role": document["role"],
+        } for document in children],
+        "coverage": coverage,
+        "change_evidence": [{
+            "change_id": pair["change_id"],
+            "document_id": pair["document_id"],
+            "source_ids": pair["source_ids"] if pair["status"] == "ready" else [],
+        } for pair in pairs],
         "retrieval_method": index.retrieval_method + " Parent-change x Child joint structural closure.",
-        "impact_policy": asdict(policy), "impact_work": work, "impact_blocked": not ready_count,
+        "impact_policy": asdict(policy),
+        "impact_work": work,
+        "impact_blocked": not ready_count,
     }
 
 
 def _check_schema(child_source: dict, pair_source: dict) -> dict:
     return object_schema({
-            "status": {"type": "string", "enum": ["checked", "insufficient_evidence"]},
-            "reason": {"type": "string", "minLength": 1, "maxLength": 600},
-            # Iteration 3 judgment contract: every impact must answer these.
-            "parent_change": object_schema({
-                "old_requirement": {"type": "string", "minLength": 1, "maxLength": 400},
-                "new_requirement": {"type": "string", "minLength": 1, "maxLength": 400},
-            }),
-            "child_rule": object_schema({
-                "quoted_rule": {"type": "string", "minLength": 1, "maxLength": 600},
-                "source_ids": {"type": "array", "maxItems": 40,
-                               "items": child_source},
-            }),
-            "comparability": object_schema({
-                "scope_match": {"type": "boolean"},
-                "note": {"type": "string", "maxLength": 400},
-            }),
-            "relationship": {"type": "string", "enum": [
-                "conflict", "potential_dependency", "no_conflict_found", "insufficient_evidence",
-            ]},
-            "recommendation": {"type": "string", "minLength": 1, "maxLength": 600},
-            "citations": {"type": "array", "minItems": 2, "maxItems": 40,
-                          "items": pair_source},
+        "status": {"type": "string", "enum": ["checked", "insufficient_evidence"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 600},
+        "parent_change": object_schema({
+            "old_requirement": {"type": "string", "minLength": 1, "maxLength": 400},
+            "new_requirement": {"type": "string", "minLength": 1, "maxLength": 400},
+        }),
+        "child_rule": object_schema({
+            "quoted_rule": {"type": "string", "minLength": 1, "maxLength": 600},
+            "source_ids": {"type": "array", "maxItems": 40, "items": child_source},
+        }),
+        "comparability": object_schema({
+            "scope_match": {"type": "boolean"},
+            "note": {"type": "string", "maxLength": 400},
+        }),
+        "relationship": {
+            "type": "string",
+            "enum": [
+                "conflict",
+                "potential_dependency",
+                "no_conflict_found",
+                "insufficient_evidence",
+            ],
+        },
+        "recommendation": {"type": "string", "minLength": 1, "maxLength": 600},
+        "citations": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 40,
+            "items": pair_source,
+        },
     })
 
 
 def schema(base: dict, context: dict, *, compact: bool = False) -> dict:
     result = deepcopy(base)
     if compact:
-        # The compact transport and validation are served the same schema. Guarantee a
-        # shared child/pair source enum (global over all selected sources) so a valid
-        # model citation is never rejected for belonging to a sibling pair; per-pair
-        # correctness is enforced semantically in bind_checks.
-        if "$defs" not in result:
-            result["$defs"] = {}
-        if "source_id" not in result["$defs"]:
-            result["$defs"]["source_id"] = {
-                "type": "string", "enum": [s["id"] for s in context.get("sources", [])],
-            }
+        result.setdefault("$defs", {})
+        result["$defs"].setdefault("source_id", {
+            "type": "string",
+            "enum": [source["id"] for source in context.get("sources", [])],
+        })
         source_ref = {"$ref": "#/$defs/source_id"}
         result["$defs"]["pair_check"] = _check_schema(source_ref, source_ref)
     result["properties"]["pair_checks"] = object_schema({
-        pair["id"]: {"$ref": "#/$defs/pair_check"} if compact else _check_schema(
-            {"type": "string", "enum": pair["source_ids"]},
-            {"type": "string", "enum": pair["parent_source_ids"] + pair["source_ids"]},
-        ) for pair in context["impact_work"]["pairs"] if pair["status"] == "ready"
+        pair["id"]: (
+            {"$ref": "#/$defs/pair_check"}
+            if compact
+            else _check_schema(
+                {"type": "string", "enum": pair["source_ids"]},
+                {
+                    "type": "string",
+                    "enum": pair["parent_source_ids"] + pair["source_ids"],
+                },
+            )
+        )
+        for pair in context["impact_work"]["pairs"]
+        if pair["status"] == "ready"
     })
-    result["required"].append("pair_checks")
+    if "pair_checks" not in result["required"]:
+        result["required"].append("pair_checks")
+
     for document in result["properties"].get("documents", {}).get("items", {}).get("anyOf", []):
-        key = document["properties"]["document_id"]["enum"][0]
-        if any(p["document_id"] == key and (p["status"] != "ready" or
-               p.get("context_completeness") != "mapped_section") for p in context["impact_work"]["pairs"]):
+        document_id = document["properties"]["document_id"]["enum"][0]
+        if any(
+            pair["document_id"] == document_id
+            and (
+                pair["status"] != "ready"
+                or pair.get("context_completeness") != "mapped_section"
+            )
+            for pair in context["impact_work"]["pairs"]
+        ):
             document["properties"]["assessment"]["enum"] = [
-                value for value in document["properties"]["assessment"]["enum"] if value != "no_direct_conflict_found"
+                value
+                for value in document["properties"]["assessment"]["enum"]
+                if value != "no_direct_conflict_found"
             ]
     return result
 
 
-def _expand_refs(schema: dict, defs: dict, _seen: int = 0) -> dict:
-    """Inline local JSON-Schema $refs so the compact schema can be structurally validated.
-
-    The compact schema the model is served references #/$defs/*. The local validator
-    (chat.validate_shape) does not resolve refs, so expand them once here and validate
-    that expanded form. This keeps transport and validation parameter-identical.
-    """
+def _expand_refs(value, defs: dict, _seen: int = 0):
     if _seen > 10:
-        return schema
-    if isinstance(schema, dict):
-        if "$ref" in schema and len(schema) == 1:
-            target = schema["$ref"].removeprefix("#/$defs/")
+        return value
+    if isinstance(value, dict):
+        if "$ref" in value and len(value) == 1:
+            target = value["$ref"].removeprefix("#/$defs/")
             if target in defs:
                 return _expand_refs(deepcopy(defs[target]), defs, _seen + 1)
-        return {key: _expand_refs(value, defs, _seen + 1) for key, value in schema.items()}
-    if isinstance(schema, list):
-        return [_expand_refs(item, defs, _seen + 1) for item in schema]
-    return schema
+        return {key: _expand_refs(item, defs, _seen + 1) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_expand_refs(item, defs, _seen + 1) for item in value]
+    return value
+
+
+def _neutralize_unsupported_severity(value):
+    if isinstance(value, str):
+        value = re.sub(
+            r"\b(?:critical|high)[ -]?(?:severity|risk|priority|impact)\b",
+            "potential impact requiring review",
+            value,
+            flags=re.I,
+        )
+        value = re.sub(
+            r"\b(?:severity|risk|priority|impact)\s*[:=-]?\s*(?:critical|high)\b",
+            "impact: requires review",
+            value,
+            flags=re.I,
+        )
+        return value
+    if isinstance(value, list):
+        return [_neutralize_unsupported_severity(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: item if key == "citations" else _neutralize_unsupported_severity(item)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _validate_pair_check(pair: dict, check: dict) -> str | None:
+    if not isinstance(check, dict):
+        return "pair_check_not_an_object"
+    citations = check.get("citations")
+    if not isinstance(citations, list):
+        return "citations_not_a_list"
+    cited = set(citations)
+    child_sources = set(pair.get("source_ids") or [])
+    parent_sources = set(pair.get("parent_source_ids") or [])
+    if not cited.intersection(child_sources):
+        return "missing_child_citation"
+    if not cited.intersection(parent_sources):
+        return "missing_parent_citation"
+    if not cited.issubset(child_sources | parent_sources):
+        return "cross_pair_citation"
+
+    child_rule = check.get("child_rule")
+    if not isinstance(child_rule, dict):
+        return "child_rule_not_an_object"
+    child_rule_ids = child_rule.get("source_ids")
+    if not isinstance(child_rule_ids, list):
+        return "child_rule_source_ids_not_a_list"
+    child_rule_sources = set(child_rule_ids)
+    if not child_rule_sources.issubset(child_sources):
+        return "invalid_child_rule_source"
+
+    for side, source_ids in (pair.get("required_parent_sources") or {}).items():
+        if source_ids and not cited.intersection(source_ids):
+            return f"missing_required_parent_side:{side}"
+
+    status = check.get("status")
+    relationship = check.get("relationship")
+    if (status == "insufficient_evidence") != (relationship == "insufficient_evidence"):
+        return "status_relationship_mismatch"
+    if not child_rule_sources and relationship != "insufficient_evidence":
+        return "missing_child_rule_requires_insufficient_evidence"
+    if relationship == "conflict":
+        comparability = check.get("comparability")
+        if not isinstance(comparability, dict):
+            return "comparability_not_an_object"
+        if not comparability.get("scope_match"):
+            explanation = " ".join([
+                str(check.get("reason") or ""),
+                str(comparability.get("note") or ""),
+            ])
+            if not re.search(
+                r"product|process|defect|unit|applicab|scope|condition",
+                explanation,
+                re.I,
+            ):
+                return "unreconciled_scope_mismatch"
+    return None
 
 
 def bind_checks(answer: dict, context: dict) -> dict:
     from chat import validate_shape
-    checks = answer.get("pair_checks")
-    # Validate against the same compact schema the model generated against, expanded so
-    # the structural validator (no $ref support) can apply it. Pair-level correctness
-    # (exact parent change + child version) is enforced semantically below.
-    pair_schema = schema(object_schema({}), context, compact=True)
-    expanded = _expand_refs(pair_schema["properties"]["pair_checks"], pair_schema["$defs"])
-    validate_shape(checks, expanded, "pair_checks")
-    for pair in context["impact_work"]["pairs"]:
-        if pair["status"] != "ready":
-            continue
-        check = checks[pair["id"]]
-        cited = set(check["citations"])
-        if not cited.intersection(pair["source_ids"]) or not cited.intersection(pair["parent_source_ids"]):
-            raise ChatError("A pair check must bind its exact parent change and child version.", 422)
-        if not cited.issubset(set(pair["source_ids"] + pair["parent_source_ids"])):
-            raise ChatError("A pair check may cite only its own child and parent sources.", 422)
-        if not set(check["child_rule"]["source_ids"]).issubset(pair["source_ids"]):
-            raise ChatError("A pair child rule may cite only its own child sources.", 422)
-        for ids in pair["required_parent_sources"].values():
-            if ids and not cited.intersection(ids):
-                raise ChatError("A replacement check must bind both original parent sides, including the changed clauses.", 422)
-        relationship = check["relationship"]
-        if not check["child_rule"]["source_ids"] and (
-            check["status"] != "insufficient_evidence" or relationship != "insufficient_evidence"
-        ):
-            raise ChatError("No cited current child rule: mark the pair insufficient_evidence.", 422)
-        if (check["status"] == "insufficient_evidence") != (relationship == "insufficient_evidence"):
-            raise ChatError("Pair status and relationship must agree on insufficient_evidence.", 422)
-        # The plan forbids a final "must modify" / "no impact" without a real child rule.
-        if relationship in {"conflict", "no_conflict_found"} and not check["child_rule"]["source_ids"]:
-            raise ChatError("A conflict or no-conflict judgement needs a cited child rule; otherwise keep insufficient_evidence.", 422)
-        # A conflict that compares mismatched scope (product/process/defect/unit) must
-        # reconcile that mismatch; a numeric difference alone (e.g. >15 vs >=5) is not proof.
-        if relationship == "conflict" and not check["comparability"]["scope_match"] \
-                and not re.search(r"product|process|defect|unit|applicab|scope|condition", check["reason"], re.I):
-            raise ChatError("A conflict judgement must reconcile product/process/unit/condition applicability before asserting conflict.", 422)
-    severity_label = re.compile(r"\b(?:critical|high)[ -]?(?:severity|risk|priority|impact)\b|\b(?:severity|risk|priority|impact)\s*[:=-]?\s*(?:critical|high)\b", re.I)
-    def unsupported_severity(value):
-        if isinstance(value, str):
-            return bool(severity_label.search(value))
-        if isinstance(value, list):
-            return any(unsupported_severity(item) for item in value)
-        if isinstance(value, dict):
-            return any(unsupported_severity(item) for key, item in value.items() if key != "citations")
-        return False
 
-    if unsupported_severity(answer):
-        raise ChatError("Critical/High severity is not established by the supplied evidence.", 422)
+    if not isinstance(answer, dict):
+        raise ChatError("Impact model response must be an object.", 422)
+    neutralized = _neutralize_unsupported_severity(deepcopy(answer))
+    if neutralized != answer:
+        context.setdefault("impact_validation_warnings", []).append(
+            "Unsupported Critical/High labels were replaced with neutral impact language."
+        )
+    answer = neutralized
+    checks = answer.get("pair_checks")
+    if not isinstance(checks, dict):
+        raise ChatError("Impact response did not contain pair_checks.", 422)
+
+    pair_schema = schema(object_schema({}), context, compact=True)
+    expanded_pair_schema = _expand_refs(
+        pair_schema["properties"]["pair_checks"],
+        pair_schema["$defs"],
+    )
+    try:
+        validate_shape(checks, expanded_pair_schema, "pair_checks")
+    except (ChatError, KeyError, TypeError, ValueError) as exc:
+        context.setdefault("impact_validation_warnings", []).append(
+            f"Complete batch structural validation failed; valid individual pairs were retained: {exc}"
+        )
+
+    validated: dict[str, dict] = {}
+    rejected: dict[str, str] = {}
+    ready_pairs = [
+        pair for pair in context["impact_work"]["pairs"] if pair["status"] == "ready"
+    ]
+    expanded_check_schema = _expand_refs(
+        pair_schema["$defs"]["pair_check"],
+        pair_schema["$defs"],
+    )
+
+    for pair in ready_pairs:
+        pair_id = pair["id"]
+        check = checks.get(pair_id)
+        if check is None:
+            rejected[pair_id] = "missing_pair_check"
+            continue
+        try:
+            validate_shape(check, expanded_check_schema, f"pair_checks.{pair_id}")
+        except (ChatError, KeyError, TypeError, ValueError) as exc:
+            rejected[pair_id] = f"pair_schema_validation_failed:{exc}"[:600]
+            continue
+        reason = _validate_pair_check(pair, check)
+        if reason:
+            rejected[pair_id] = reason
+        else:
+            validated[pair_id] = deepcopy(check)
+
+    validated_pair_ids = set(validated)
     for document in answer.get("documents", []):
-        own = [p for p in context["impact_work"]["pairs"] if p["document_id"] == document["document_id"]]
-        if document["assessment"] == "no_direct_conflict_found" and (
-            not own or any(p["status"] != "ready" or p.get("context_completeness") != "mapped_section"
-                           or checks[p["id"]]["status"] != "checked" for p in own)
-        ):
-            raise ChatError("Unprocessed or incomplete parent-change pairs cannot clear a downstream document.", 422)
+        if not isinstance(document, dict):
+            continue
+        document_id = document.get("document_id")
+        own = [pair for pair in ready_pairs if pair["document_id"] == document_id]
+        if document.get("assessment") == "no_direct_conflict_found":
+            complete_clearance = bool(own) and all(
+                pair["id"] in validated_pair_ids
+                and pair.get("context_completeness") == "mapped_section"
+                and validated[pair["id"]]["status"] == "checked"
+                and validated[pair["id"]]["relationship"] == "no_conflict_found"
+                for pair in own
+            )
+            if not complete_clearance:
+                document["assessment"] = "insufficient_evidence"
+                document["conclusion"] = (
+                    "The checked evidence does not support clearing the complete downstream "
+                    "document because some parent-change pairs were incomplete or not validated."
+                )
+                answer.setdefault("limitations", []).append(
+                    f"Document {document_id} was not cleared because complete validated pair coverage was unavailable."
+                )
+
         kept = []
-        for impact in document["potential_impacts"]:
-            pair = next((p for p in own if p["change_id"] == impact["change_id"]), None)
-            if pair is not None and pair["status"] == "ready" and checks[pair["id"]]["status"] == "checked":
+        removed = 0
+        for impact in document.get("potential_impacts") or []:
+            if not isinstance(impact, dict):
+                removed += 1
+                continue
+            pair = next((
+                item for item in own
+                if item["change_id"] == impact.get("change_id")
+                and item["id"] in validated_pair_ids
+            ), None)
+            if (
+                pair is not None
+                and validated[pair["id"]]["status"] == "checked"
+                and validated[pair["id"]]["relationship"] in {
+                    "conflict",
+                    "potential_dependency",
+                }
+            ):
                 kept.append(impact)
+            else:
+                removed += 1
         document["potential_impacts"] = kept
-    context["impact_checks_pending"] = deepcopy(checks)
+        if removed:
+            answer.setdefault("limitations", []).append(
+                f"{removed} unsupported potential impact item(s) for document {document_id} were removed."
+            )
+
+    context["impact_checks_pending"] = validated
+    context["impact_rejected_pairs_pending"] = rejected
+    if rejected:
+        answer.setdefault("limitations", []).append(
+            f"{len(rejected)} pair check(s) failed validation and remain retryable."
+        )
     return {key: value for key, value in answer.items() if key != "pair_checks"}
 
 
 def finish(context: dict) -> dict:
     work = deepcopy(context["impact_work"])
     checks = context.get("impact_checks_pending", {})
+    rejected = context.get("impact_rejected_pairs_pending", {})
     for pair in work["pairs"]:
-        if pair["status"] == "ready" and pair["id"] in checks:
-            pair.update(status=checks[pair["id"]]["status"], model_status="response_validated",
-                        model_check=checks[pair["id"]])
-    work["model_checked_pairs"] = sum(p["status"] == "checked" for p in work["pairs"])
-    work["newly_processed_pairs"] = sum(p["model_status"] == "response_validated" for p in work["pairs"])
-    work["model_processed_pairs"] = sum(
-        p["model_status"] in {"response_validated", "previous_response_validated"} for p in work["pairs"]
+        if pair["status"] != "ready":
+            continue
+        pair_id = pair["id"]
+        if pair_id in checks:
+            check = checks[pair_id]
+            pair.update(
+                status=check["status"],
+                model_status="response_validated",
+                model_check=deepcopy(check),
+                reason="validated_model_pair_check",
+            )
+        elif pair_id in rejected:
+            pair.update(
+                status="ready",
+                model_status="response_invalid",
+                validation_error=rejected[pair_id],
+                reason="model_pair_check_rejected_retryable",
+            )
+
+    work["model_checked_pairs"] = sum(pair.get("status") == "checked" for pair in work["pairs"])
+    work["newly_processed_pairs"] = sum(
+        pair.get("model_status") == "response_validated" for pair in work["pairs"]
     )
+    work["model_processed_pairs"] = sum(
+        pair.get("model_status") in {"response_validated", "previous_response_validated"}
+        for pair in work["pairs"]
+    )
+    work["invalid_model_pairs"] = sum(
+        pair.get("model_status") == "response_invalid" for pair in work["pairs"]
+    )
+    work["model_statuses"] = dict(Counter(
+        pair.get("model_status", "unknown") for pair in work["pairs"]
+    ))
+    work["validation_warnings"] = list(context.get("impact_validation_warnings", []))
     for change in work.get("parent_changes", []):
-        change["pair_states"] = dict(Counter(p["status"] for p in work["pairs"] if p["change_id"] == change["id"]))
+        related = [pair for pair in work["pairs"] if pair["change_id"] == change["id"]]
+        change["pair_states"] = dict(Counter(pair["status"] for pair in related))
+        change["model_states"] = dict(Counter(
+            pair.get("model_status", "unknown") for pair in related
+        ))
     return work
 
 
 def for_model(context: dict) -> dict:
-    return {**{key: value for key, value in context.items() if key not in {
-        "previous_impact_batches", "impact_batch_results", "impact_batch_runs",
-    }}, "impact_work": {
-        "requested_pairs": context["impact_work"]["requested_pairs"],
-        "states": dict(Counter(p["status"] for p in context["impact_work"]["pairs"])),
-        "ready_pairs": [p for p in context["impact_work"]["pairs"] if p["status"] == "ready"],
-        "parent_change_scope": {
-            "requested": [c["id"] for c in context["impact_work"].get("parent_changes", []) if c["in_scope"]],
-            "selected": [c["id"] for c in context["changes"]],
-            "note": "parent_changes in the answer describes selected evidence only, not the complete version difference.",
+    return {
+        **{
+            key: value
+            for key, value in context.items()
+            if key not in {
+                "previous_impact_batches",
+                "impact_batch_results",
+                "impact_batch_runs",
+            }
         },
-    }}
+        "impact_work": {
+            "requested_pairs": context["impact_work"]["requested_pairs"],
+            "states": dict(Counter(
+                pair["status"] for pair in context["impact_work"]["pairs"]
+            )),
+            "ready_pairs": [
+                pair for pair in context["impact_work"]["pairs"]
+                if pair["status"] == "ready"
+            ],
+            "parent_change_scope": {
+                "requested": [
+                    change["id"]
+                    for change in context["impact_work"].get("parent_changes", [])
+                    if change["in_scope"]
+                ],
+                "selected": [change["id"] for change in context["changes"]],
+                "note": (
+                    "parent_changes in the answer describes selected evidence only, "
+                    "not the complete version difference."
+                ),
+            },
+        },
+    }
 
 
-def _pair_characters(pair: dict) -> int:
-    try:
-        return int(pair.get("budget", {}).get("pair_characters", 0) or 0)
-    except (TypeError, ValueError):
-        return 0
+def _batch_source_characters(context: dict, pair_ids: list[str]) -> int:
+    pair_id_set = set(pair_ids)
+    wanted: set[str] = set()
+    for pair in context["impact_work"]["pairs"]:
+        if pair["id"] not in pair_id_set:
+            continue
+        wanted.update(pair.get("source_ids") or [])
+        wanted.update(pair.get("parent_source_ids") or [])
+        for source_ids in (pair.get("required_parent_sources") or {}).values():
+            wanted.update(source_ids)
+    return sum(
+        len(source.get("text", ""))
+        for source in context.get("sources", [])
+        if source.get("id") in wanted
+    )
 
 
 def impact_batches(context: dict, policy) -> tuple[list[list[str]], list[dict]]:
-    """Partition ready pairs into character-budgeted batches for generation.
-
-    A single document_impact call must stay under the model-generation context
-    budget (ImpactPolicy.max_characters); large parents with many ready pairs
-    otherwise exceed the endpoint's generation timeout. Ordering favors disposition
-    and threshold changes; this is processing priority, not assessed severity.
-    """
-    max_characters = (policy.get("max_characters") if isinstance(policy, dict) else policy.max_characters)
-    ready = [p for p in context["impact_work"]["pairs"] if p["status"] == "ready"]
+    max_characters = (
+        policy.get("max_characters") if isinstance(policy, dict) else policy.max_characters
+    )
+    max_pairs = (
+        policy.get("max_pairs_per_batch", 2)
+        if isinstance(policy, dict)
+        else policy.max_pairs_per_batch
+    )
+    ready = [
+        pair for pair in context["impact_work"]["pairs"]
+        if pair["status"] == "ready"
+        and pair.get("model_status") not in {
+            "response_validated",
+            "previous_response_validated",
+        }
+    ]
     changes = {change["id"]: change for change in context.get("changes", [])}
     inventory = context.get("change_inventory", {})
-    ordered = sorted(ready, key=lambda p: (
-        change_priority(changes[p["change_id"]], inventory) if p.get("change_id") in changes else 3,
-        p.get("change_id", ""), p.get("document_id", ""), p.get("id", ""),
+    ordered = sorted(ready, key=lambda pair: (
+        change_priority(changes[pair["change_id"]], inventory)
+        if pair.get("change_id") in changes else 3,
+        pair.get("change_id", ""),
+        pair.get("document_id", ""),
+        pair.get("id", ""),
     ))
-    batches, current, budget, oversized = [], [], 0, []
+
+    batches: list[list[str]] = []
+    current: list[str] = []
+    oversized: list[dict] = []
     for pair in ordered:
-        size = _pair_characters(pair)
-        if current and (budget + size > max_characters or len(current) >= 2):
+        pair_id = pair["id"]
+        single_size = _batch_source_characters(context, [pair_id])
+        if single_size > max_characters:
+            oversized.append({
+                "pair_id": pair_id,
+                "status": "pending",
+                "model_status": "not_executed",
+                "reason": "single_pair_budget",
+                "required_characters": single_size,
+                "maximum_characters": max_characters,
+            })
+            continue
+        candidate = [*current, pair_id]
+        if current and (
+            len(candidate) > max_pairs
+            or _batch_source_characters(context, candidate) > max_characters
+        ):
             batches.append(current)
-            current, budget = [], 0
-        if size > max_characters:
-            oversized.append({"pair_id": pair["id"], "status": "pending", "reason": "single_pair_budget"})
+            current = [pair_id]
         else:
-            current.append(pair["id"])
-            budget += size
+            current = candidate
     if current:
         batches.append(current)
     return batches, oversized
 
 
-def _merge_impact_answers(primary: dict, extra: dict) -> dict:
-    """Merge a per-batch impact answer into a running aggregate.
-
-    pair_checks/parent_changes/documents are keyed uniquely; summary structures
-    and evidence lists are concatenated so every batch's contribution is kept.
-    """
-    merged = deepcopy(primary)
-    for pair_id, check in (extra.get("pair_checks") or {}).items():
-        merged.setdefault("pair_checks", {})[pair_id] = deepcopy(check)
-    merged.setdefault("parent_changes", [])
-    changes_by_id = {c["change_id"]: c for c in merged["parent_changes"]}
-    for change in extra.get("parent_changes") or []:
-        existing = changes_by_id.get(change.get("change_id"))
-        if existing is None:
-            changes_by_id[change["change_id"]] = deepcopy(change)
-            merged["parent_changes"].append(changes_by_id[change["change_id"]])
-        else:
-            for field in ("citations", "affected_areas"):
-                if change.get(field):
-                    existing[field] = list(dict.fromkeys([*(existing.get(field) or []), *change[field]]))
-    merged.setdefault("documents", [])
-    documents_by_id = {d["document_id"]: d for d in merged["documents"]}
-    extra_docs = extra.get("documents") or []
-    for document in extra_docs:
-        existing = documents_by_id.get(document.get("document_id"))
-        if existing is None:
-            documents_by_id[document["document_id"]] = deepcopy(document)
-            merged["documents"].append(documents_by_id[document["document_id"]])
-        else:
-            existing["potential_impacts"] = [
-                *(existing.get("potential_impacts") or []),
-                *(document.get("potential_impacts") or []),
-            ]
-            existing["relevant_areas"] = [
-                *(existing.get("relevant_areas") or []),
-                *(document.get("relevant_areas") or []),
-            ]
-    for document in merged["documents"]:
-        if document.get("potential_impacts"):
-            seen, unique = set(), []
-            for impact in document["potential_impacts"]:
-                key = impact.get("change_id")
-                if key not in seen:
-                    seen.add(key)
-                    unique.append(impact)
-            document["potential_impacts"] = unique
-    def _as_list(value):
-        if value is None:
-            return []
-        return value if isinstance(value, list) else [value]
-
-    merged["summary"] = "\n".join(str(item) for item in
-                                  [*_as_list(merged.get("summary")), *_as_list(extra.get("summary"))] if item)
-    for field in ("limitations", "follow_up_questions", "recommended_actions", "citations"):
-        merged[field] = _as_list(merged.get(field)) + _as_list(extra.get(field))
-    return merged
-
-
 def scoped_impact_context(context: dict, pair_ids: list[str]) -> dict:
-    """Return a generation-context limited to one batch of ready pairs.
-
-    The model must only see this batch's pairs and the sources they bind; otherwise
-    the evidence bundle for a large parent exceeds one generation's context budget.
-    Validation/binding still runs on the full context afterwards.
-    """
     scoped = deepcopy(context)
-    pairs = scoped.setdefault("impact_work", {}).setdefault("pairs", [])
-    id_set = set(pair_ids)
-    selected = [p for p in pairs if p["id"] in id_set]
-    scoped["impact_work"]["pairs"] = [p for p in selected]
-    wanted = set()
-    for p in selected:
-        wanted.update(p.get("source_ids") or [])
-        wanted.update(p.get("parent_source_ids") or [])
-        for ids in (p.get("required_parent_sources") or {}).values():
-            wanted.update(ids)
-    scoped["sources"] = [s for s in context.get("sources", []) if s.get("id") in wanted]
-    source_ids = {s["id"] for s in scoped["sources"]}
-    doc_ids = {p["document_id"] for p in selected}
-    change_ids = {p["change_id"] for p in selected}
-    pair_keys = {(p["change_id"], p["document_id"]) for p in selected}
-    scoped["changes"] = [c for c in context.get("changes", []) if c["id"] in change_ids]
-    scoped["change_evidence"] = [e for e in context.get("change_evidence", [])
-                                 if (e["change_id"], e["document_id"]) in pair_keys]
-    scoped["documents"] = [d for d in context.get("documents", []) if d["id"] in doc_ids]
-    scoped["retrieved_documents"] = [d for d in context.get("retrieved_documents", []) if d["id"] in doc_ids]
-    scoped["coverage"] = [
-        {**c, "source_ids": [sid for sid in c.get("source_ids", []) if sid in source_ids],
-         "pair_states": dict(Counter(p["status"] for p in selected if p["document_id"] == c["document_id"]))}
-        for c in context.get("coverage", []) if c["document_id"] in doc_ids
+    pair_id_set = set(pair_ids)
+    selected = [
+        deepcopy(pair)
+        for pair in context["impact_work"]["pairs"]
+        if pair["id"] in pair_id_set and pair["status"] == "ready"
     ]
+    scoped["impact_work"]["pairs"] = selected
+    wanted: set[str] = set()
+    for pair in selected:
+        wanted.update(pair.get("source_ids") or [])
+        wanted.update(pair.get("parent_source_ids") or [])
+        for source_ids in (pair.get("required_parent_sources") or {}).values():
+            wanted.update(source_ids)
+    scoped["sources"] = [
+        deepcopy(source)
+        for source in context.get("sources", [])
+        if source.get("id") in wanted
+    ]
+    retained_source_ids = {source["id"] for source in scoped["sources"]}
+    document_ids = {pair["document_id"] for pair in selected}
+    change_ids = {pair["change_id"] for pair in selected}
+    pair_keys = {(pair["change_id"], pair["document_id"]) for pair in selected}
+    scoped["changes"] = [
+        deepcopy(change)
+        for change in context.get("changes", [])
+        if change["id"] in change_ids
+    ]
+    scoped["change_evidence"] = [
+        deepcopy(evidence)
+        for evidence in context.get("change_evidence", [])
+        if (evidence["change_id"], evidence["document_id"]) in pair_keys
+    ]
+    scoped["documents"] = [
+        deepcopy(document)
+        for document in context.get("documents", [])
+        if document["id"] in document_ids
+    ]
+    scoped["retrieved_documents"] = [
+        deepcopy(document)
+        for document in context.get("retrieved_documents", [])
+        if document["id"] in document_ids
+    ]
+    scoped["coverage"] = [{
+        **deepcopy(item),
+        "source_ids": [
+            source_id for source_id in item.get("source_ids", [])
+            if source_id in retained_source_ids
+        ],
+        "pair_states": dict(Counter(
+            pair["status"] for pair in selected
+            if pair["document_id"] == item["document_id"]
+        )),
+        "text_review": (
+            "This generation covers only the explicitly listed scoped pairs; "
+            "it is not complete downstream-document clearance."
+        ),
+    } for item in context.get("coverage", []) if item["document_id"] in document_ids]
     scoped["impact_work"]["parent_changes"] = [
-        c for c in context["impact_work"].get("parent_changes", []) if c["id"] in change_ids
+        deepcopy(change)
+        for change in context["impact_work"].get("parent_changes", [])
+        if change["id"] in change_ids
     ]
     scoped["impact_work"]["requested_pairs"] = len(selected)
     scoped["impact_work"]["ready_pairs"] = len(selected)
-    scoped["required_document_ids"] = [d for d in context.get("required_document_ids", []) if d in doc_ids]
+    scoped["required_document_ids"] = [
+        document_id
+        for document_id in context.get("required_document_ids", [])
+        if document_id in document_ids
+    ]
+    scoped["impact_batch"] = {
+        "pair_ids": list(pair_ids),
+        "pair_count": len(selected),
+        "source_count": len(scoped["sources"]),
+        "source_characters": sum(len(source.get("text", "")) for source in scoped["sources"]),
+        "scope": "This batch is a partial parent-change/downstream-document review.",
+    }
+    for key in (
+        "impact_checks_pending",
+        "impact_rejected_pairs_pending",
+        "impact_validation_warnings",
+    ):
+        scoped.pop(key, None)
     return scoped
+
+
+def apply_batch_work(full_context: dict, batch_work: dict) -> None:
+    full_pairs = {pair["id"]: pair for pair in full_context["impact_work"]["pairs"]}
+    for batch_pair in batch_work.get("pairs", []):
+        if batch_pair["id"] in full_pairs:
+            full_pairs[batch_pair["id"]].update(deepcopy(batch_pair))
+    work = full_context["impact_work"]
+    work["model_checked_pairs"] = sum(
+        pair.get("status") == "checked" for pair in work["pairs"]
+    )
+    work["model_processed_pairs"] = sum(
+        pair.get("model_status") in {"response_validated", "previous_response_validated"}
+        for pair in work["pairs"]
+    )
+    work["invalid_model_pairs"] = sum(
+        pair.get("model_status") == "response_invalid" for pair in work["pairs"]
+    )
+    work["model_statuses"] = dict(Counter(
+        pair.get("model_status", "unknown") for pair in work["pairs"]
+    ))
+    for change in work.get("parent_changes", []):
+        related = [pair for pair in work["pairs"] if pair["change_id"] == change["id"]]
+        change["pair_states"] = dict(Counter(pair["status"] for pair in related))
+        change["model_states"] = dict(Counter(
+            pair.get("model_status", "unknown") for pair in related
+        ))
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _merge_impact_answers(primary: dict, extra: dict) -> dict:
+    merged = deepcopy(primary)
+    merged.setdefault("parent_changes", [])
+    changes_by_id = {
+        change["change_id"]: change
+        for change in merged["parent_changes"]
+        if isinstance(change, dict) and change.get("change_id")
+    }
+    for change in extra.get("parent_changes") or []:
+        if not isinstance(change, dict) or not change.get("change_id"):
+            continue
+        existing = changes_by_id.get(change["change_id"])
+        if existing is None:
+            existing = deepcopy(change)
+            changes_by_id[change["change_id"]] = existing
+            merged["parent_changes"].append(existing)
+        else:
+            for field in ("citations", "affected_areas"):
+                existing[field] = list(dict.fromkeys([
+                    *(existing.get(field) or []),
+                    *(change.get(field) or []),
+                ]))
+
+    merged.setdefault("documents", [])
+    documents_by_id = {
+        document["document_id"]: document
+        for document in merged["documents"]
+        if isinstance(document, dict) and document.get("document_id")
+    }
+    assessment_rank = {
+        "conflict_found": 4,
+        "potential_impact": 3,
+        "insufficient_evidence": 2,
+        "no_direct_conflict_found": 1,
+    }
+    for document in extra.get("documents") or []:
+        if not isinstance(document, dict) or not document.get("document_id"):
+            continue
+        existing = documents_by_id.get(document["document_id"])
+        if existing is None:
+            existing = deepcopy(document)
+            documents_by_id[document["document_id"]] = existing
+            merged["documents"].append(existing)
+            continue
+        existing["potential_impacts"] = [
+            *(existing.get("potential_impacts") or []),
+            *(document.get("potential_impacts") or []),
+        ]
+        existing["relevant_areas"] = [
+            *(existing.get("relevant_areas") or []),
+            *(document.get("relevant_areas") or []),
+        ]
+        if assessment_rank.get(document.get("assessment"), 0) > assessment_rank.get(existing.get("assessment"), 0):
+            existing["assessment"] = document.get("assessment")
+        if document.get("overview"):
+            existing["overview"] = document["overview"]
+        if document.get("conclusion"):
+            existing["conclusion"] = document["conclusion"]
+
+    for document in merged["documents"]:
+        unique_impacts = []
+        seen = set()
+        for impact in document.get("potential_impacts") or []:
+            if not isinstance(impact, dict):
+                continue
+            key = (
+                impact.get("change_id"),
+                tuple(sorted(impact.get("citations") or [])),
+                impact.get("affected_area") or impact.get("relevant_area") or "",
+            )
+            if key not in seen:
+                seen.add(key)
+                unique_impacts.append(impact)
+        document["potential_impacts"] = unique_impacts
+        document["relevant_areas"] = list(dict.fromkeys(document.get("relevant_areas") or []))
+
+    for field in ("limitations", "follow_up_questions", "recommended_actions", "citations"):
+        merged[field] = list(dict.fromkeys(
+            str(item)
+            for item in [*_as_list(merged.get(field)), *_as_list(extra.get(field))]
+            if item
+        ))
+    merged.setdefault("batch_summaries", [])
+    for summary in (merged.get("summary"), extra.get("summary")):
+        if summary and summary not in merged["batch_summaries"]:
+            merged["batch_summaries"].append(summary)
+    document_count = len(merged.get("documents") or [])
+    impact_count = sum(
+        len(document.get("potential_impacts") or [])
+        for document in merged.get("documents") or []
+    )
+    merged["summary"] = (
+        f"Validated batches currently cover {document_count} downstream document(s) "
+        f"and retain {impact_count} supported potential impact item(s). "
+        "Unprocessed or rejected pairs remain unestablished."
+    )
+    return merged
 
 
 def insufficient_answer(context: dict) -> dict:
     reused = context["impact_work"].get("reused_pairs", 0)
     return {
         "title": "Retained impact work; no new model check" if reused else "Impact analysis not established",
-        "summary": (f"{reused} validated prior results were reused; no new evidence package is ready. "
-                    "Read the preceding answer for its original conclusions and citations. "
-                    "Any unfinished pairs remain unestablished.") if reused else
-                   "No joint parent/child evidence package is ready. This does not establish absence of impact.",
-        "citations": [], "parent_changes": [], "documents": [{
-            "document_id": key, "assessment": "insufficient_evidence",
+        "summary": (
+            f"{reused} validated prior results were reused; no new evidence package is ready. "
+            "Read the preceding answer for its original conclusions and citations. "
+            "Any unfinished pairs remain unestablished."
+        ) if reused else (
+            "No joint parent/child evidence package is ready. "
+            "This does not establish absence of impact."
+        ),
+        "citations": [],
+        "parent_changes": [],
+        "documents": [{
+            "document_id": document_id,
+            "assessment": "insufficient_evidence",
             "overview": "Missing, unprocessed or candidate-free evidence cannot clear this document.",
-            "relevant_areas": [], "potential_impacts": [], "conclusion": "Review the pair work ledger and missing evidence.",
+            "relevant_areas": [],
+            "potential_impacts": [],
+            "conclusion": "Review the pair work ledger and missing evidence.",
             "citations": [],
-        } for key in context["required_document_ids"]],
-        "recommended_actions": [], "limitations": ["No model pair checks were performed."], "follow_up_questions": [],
+        } for document_id in context["required_document_ids"]],
+        "recommended_actions": [],
+        "limitations": ["No model pair checks were performed."],
+        "follow_up_questions": [],
     }
+
+
+def run_impact_batches(
+    context: dict,
+    base_schema: dict,
+    generate_batch: Callable[..., dict],
+) -> tuple[dict, dict]:
+    """Run all ready pairs with scoped generation and batch-level fault isolation.
+
+    generate_batch must accept keyword arguments model_context and response_schema,
+    and return a decoded answer dictionary.
+    """
+    batches, oversized = impact_batches(context, context["impact_policy"])
+    aggregate_answer: dict | None = None
+    batch_results: list[dict] = []
+
+    for batch_number, pair_ids in enumerate(batches, start=1):
+        scoped = scoped_impact_context(context, pair_ids)
+        try:
+            raw_answer = generate_batch(
+                model_context=for_model(scoped),
+                response_schema=schema(base_schema, scoped, compact=True),
+            )
+            validated_answer = bind_checks(raw_answer, scoped)
+            batch_work = finish(scoped)
+            apply_batch_work(context, batch_work)
+            aggregate_answer = (
+                deepcopy(validated_answer)
+                if aggregate_answer is None
+                else _merge_impact_answers(aggregate_answer, validated_answer)
+            )
+            batch_results.append({
+                "batch_number": batch_number,
+                "status": "completed",
+                "pair_ids": list(pair_ids),
+                "validated_pairs": batch_work.get("newly_processed_pairs", 0),
+                "invalid_pairs": batch_work.get("invalid_model_pairs", 0),
+                "warnings": batch_work.get("validation_warnings", []),
+            })
+        except ChatError as exc:
+            for pair in context["impact_work"]["pairs"]:
+                if pair["id"] in pair_ids:
+                    pair.update(
+                        status="ready",
+                        model_status="generation_failed",
+                        reason="batch_generation_or_validation_failed",
+                        generation_error=str(exc)[:600],
+                    )
+            batch_results.append({
+                "batch_number": batch_number,
+                "status": "failed",
+                "pair_ids": list(pair_ids),
+                "reason": str(exc)[:600],
+                "retryable": True,
+            })
+        except (KeyError, TypeError, ValueError) as exc:
+            for pair in context["impact_work"]["pairs"]:
+                if pair["id"] in pair_ids:
+                    pair.update(
+                        status="ready",
+                        model_status="generation_failed",
+                        reason="malformed_batch_result",
+                        generation_error=str(exc)[:600],
+                    )
+            batch_results.append({
+                "batch_number": batch_number,
+                "status": "failed",
+                "pair_ids": list(pair_ids),
+                "reason": f"Malformed batch result: {exc}"[:600],
+                "retryable": True,
+            })
+
+    context["impact_batch_results"] = batch_results
+    context["impact_oversized_pairs"] = oversized
+    completed_batches = sum(result["status"] == "completed" for result in batch_results)
+    failed_batches = sum(result["status"] == "failed" for result in batch_results)
+    processed_pairs = sum(
+        pair.get("model_status") in {"response_validated", "previous_response_validated"}
+        for pair in context["impact_work"]["pairs"]
+    )
+    retryable_pairs = sum(
+        pair.get("model_status") in {"response_invalid", "generation_failed"}
+        for pair in context["impact_work"]["pairs"]
+    )
+    context["impact_batch_runs"] = {
+        "total_batches": len(batches),
+        "completed_batches": completed_batches,
+        "failed_batches": failed_batches,
+        "oversized_pairs": len(oversized),
+        "processed_pairs": processed_pairs,
+        "retryable_pairs": retryable_pairs,
+        "complete": failed_batches == 0 and not oversized and retryable_pairs == 0,
+    }
+
+    if aggregate_answer is None:
+        aggregate_answer = insufficient_answer(context)
+    else:
+        limitations = aggregate_answer.setdefault("limitations", [])
+        if failed_batches:
+            limitations.append(f"{failed_batches} impact batch(es) failed and remain retryable.")
+        if oversized:
+            limitations.append(f"{len(oversized)} pair(s) exceeded the single-batch evidence budget.")
+        if retryable_pairs:
+            limitations.append(f"{retryable_pairs} pair(s) did not produce validated model checks.")
+        aggregate_answer["summary"] = (
+            f"Processed {processed_pairs} validated joint pair(s) across "
+            f"{completed_batches} completed batch(es). {failed_batches} batch(es) failed, "
+            f"and {retryable_pairs} pair(s) remain retryable. Results cover only "
+            "validated pairs and do not constitute complete downstream clearance."
+        )
+
+    return aggregate_answer, context["impact_work"]
