@@ -108,6 +108,7 @@ def _checked_model_answer(bundle, history=None, question=""):
         answer["pair_checks"][row["id"]] = {
             "status": "checked",
             "reason": "Synthetic processing check; product/process/unit applicability reconciled, not business clearance.",
+            "impact_level": "medium",
             "parent_change": {"old_requirement": "Prior supplied clause.",
                               "new_requirement": "Updated supplied clause."},
             "child_rule": {"quoted_rule": "Current child clause.",

@@ -23,6 +23,7 @@ def checked_answer(bundle, history=None, question=""):
     answer["pair_checks"] = {
         row["id"]: {
             "status": "checked", "reason": "Synthetic processing check; product/process/unit applicability reconciled, not business clearance.",
+            "impact_level": "medium",
             "parent_change": {"old_requirement": "Prior supplied clause.",
                               "new_requirement": "Updated supplied clause."},
             "child_rule": {"quoted_rule": "Current child clause.", "source_ids": [row["source_ids"][0]]},
@@ -903,9 +904,24 @@ class ImpactBatchingTests(unittest.TestCase):
         answer["pair_checks"][key]["relationship"] = "insufficient_evidence"
         with self.assertRaisesRegex(ChatError, "must agree"):
             bind_checks(answer, self.bundle)
+        # Prose severity is normalized, not rejected; severity must use impact_level.
         answer = checked_answer(self.bundle)
         answer["summary"] = "Critical impact to downstream product."
-        with self.assertRaisesRegex(ChatError, "Critical/High"):
+        stripped = bind_checks(deepcopy(answer), self.bundle)
+        validate_answer(stripped, self.bundle)
+        self.assertTrue(any(
+            "impact_level" in w for w in self.bundle["impact_validation_warnings"]
+        ))
+        self.assertNotIn("Critical impact", stripped["summary"])
+        # A checked result must carry a real level, never 'none'.
+        answer = checked_answer(self.bundle)
+        answer["pair_checks"][key]["impact_level"] = "none"
+        with self.assertRaisesRegex(ChatError, "level"):
+            bind_checks(answer, self.bundle)
+        # An invalid level is rejected.
+        answer = checked_answer(self.bundle)
+        answer["pair_checks"][key]["impact_level"] = "critical!"
+        with self.assertRaises(ChatError):
             bind_checks(answer, self.bundle)
 
 

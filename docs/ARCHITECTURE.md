@@ -94,6 +94,18 @@ Absent cited child rules cannot yield checked relationships. An incomplete prior
 parent comparison is disclosed as an impact-scope limitation. A 280s HTTP timeout does not clear the still-running worker's
 busy flag; worker submission failures do clear it. No retrieval code changed.
 
+Business impact output grades every downstream file with a single structured
+`impact_level` enum (critical / high / medium / conditional / low / none), so
+each downstream file maps to a severity, what changed, and a recommended action.
+Every pair check carries `impact_level`; local validation enforces consistency —
+a `checked` pair must carry a real level (never `none`), an
+`insufficient_evidence` pair must be `none`, and an unknown value is rejected.
+Prose severity words are normalized rather than hard-failing the batch, and the
+`relationship` label remains as corroboration while the judgment lives in
+`impact_level`. The renderer shows a colored tag per downstream document
+(highest severity across its pairs) and sorts documents by impact level
+descending.
+
 Page-furniture / revision-stamp hunks inside a parent change are kept in the
 change ledger and inventory but are **not sent to the model**: `impact_work`
 flags any change whose `change_priority(change, inventory)` is `5` (its text

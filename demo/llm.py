@@ -175,7 +175,8 @@ Each potential impact must cite both the parent change and the child clause.
 If there is no relevant child evidence, report insufficient_evidence instead of
 inventing an impact. For each document cite evidence from that exact child version.
 Use exact CHG IDs provided. Never fabricate page numbers, quotations, owners,
-system behavior, timestamps, severity, certainty scores or business approval.
+system behavior, timestamps, certainty scores or business approval. Assign impact
+severity only through the structured impact_level field, never in prose.
 Use each source's location metadata: Word anchors are paragraphs, NOT Word pages;
 PDF locations identify pages/paragraphs and XLSX locations identify sheets/rows with column context.
 
@@ -1015,18 +1016,21 @@ The retrieval query is English. Conversation/clarification must have empty docum
                 "Only checked pairs may support potential_impacts; a reference/relation/similarity alone is not impact. "
                 "No candidates, missing content and pending budgets cannot support no_direct_conflict_found. "
                 "A checked result is limited to supplied evidence, never business clearance.\n"
-                "For each pair check answer the judgment contract explicitly: parent_change (old_requirement vs "
-                "new_requirement), child_rule (the current child clause you judge, quoted and cited), "
-                "comparability(scope_match) by reconciling product/process/defect/unit/condition before judging, "
-                "relationship (conflict / potential_dependency / no_conflict_found / insufficient_evidence), and a "
-                "recommendation. Rules: a numeric difference alone (e.g. >15 vs >=5) is never a conflict until product/"
-                "process/unit and applicability match; >4%/shift versus an absolute count may be different-purpose rules "
-                "and must be compared by intended condition. Missing child content must stay insufficient_evidence, never "
-                "'must modify' or 'no impact'. If the only child material is a cover/revision/reference number, report "
-                "that no current rule was found instead of inventing one. There is no business-severity scale here; do not "
-                "invent Critical/High labels. When no cited current child rule supports a judgment, set both "
-                "pair status and relationship to insufficient_evidence, and mark the child assessment "
-                "insufficient_evidence rather than claiming clearance or mandatory revision."
+                "For each pair check answer the judgment contract explicitly: impact_level (critical / high / "
+                "medium / conditional / low / none) describing the effect of the parent change on the child clause, "
+                "parent_change (old_requirement vs new_requirement), child_rule (the current child clause you judge, "
+                "quoted and cited), comparability(scope_match) by reconciling product/process/defect/unit/condition "
+                "before judging, relationship (conflict / potential_dependency / no_conflict_found / "
+                "insufficient_evidence) as an optional corroborating label, and a recommendation. Assign severity "
+                "through impact_level only, never in prose. Rules: a numeric difference alone (e.g. >15 vs >=5) is "
+                "never a conflict until product/process/unit and applicability match; >4%/shift versus an absolute "
+                "count may be different-purpose rules and must be compared by intended condition. Missing child "
+                "content must stay insufficient_evidence with impact_level 'none'; a checked judgment with no "
+                "current-rule conflict should use 'none' or 'low'. If the only child material is a cover/revision/"
+                "reference number, report that no current rule was found instead of inventing one. When no cited "
+                "current child rule supports a judgment, set pair status to insufficient_evidence, impact_level to "
+                "'none', and mark the child assessment insufficient_evidence rather than claiming clearance or "
+                "mandatory revision."
             )
         batch_seq, oversized = batches if context.get("impact_policy") else (None, [])
         limit = (

@@ -282,6 +282,30 @@ uncommitted. Scenario file itself is still present for backward compatibility an
 when API backfill + cleanup lands (next phase).
 
 
+### Structured impact levels for downstream documents (2026-11-20)
+
+Business asked for a severity grading per downstream file (critical / high /
+medium / conditional / low / none) alongside what changed and a recommended
+action, instead of prose-only severity labels that were previously suppressed.
+
+- [impact_work.py](demo/impact_work.py): `_check_schema` now requires a
+  structured `impact_level` enum on every pair check, and `_validate_pair_check`
+  enforces consistency: a `checked` pair must carry a real level (never `none`),
+  an `insufficient_evidence` pair must be `none`, and an unknown value is
+  rejected. `_neutralize_unsupported_severity` no longer hard-rejects prose
+  Critical/High wording; it normalizes redundant prose but never touches the
+  `impact_level` enum itself, and `bind_checks` records a validation warning
+  instead of failing the whole batch. `relationship` remains in the schema as a
+  corroborating label; the impact judgment now lives primarily in `impact_level`.
+- [llm.py](demo/llm.py): the impact prompt now instructs the model to populate
+  `impact_level` and to assign severity only through that field, never in prose.
+- [web/app.js](demo/web/app.js): each downstream document renders a colored
+  `impact-level-tag` (highest severity across its pairs), and docs sort by level
+  descending so the highest-impact files appear first. [web/style.css](demo/web/style.css)
+  adds the six severity colors.
+- Tests updated (synthetic pair checks carry `impact_level`) plus new assertions
+  for level/status consistency. Full offline suite passes 589/589.
+
 ### Comparison path defers page-furniture priority-5 changes for a direct answer (2026-11-20)
 
 Live reports on the two large unverified PDFs (81440885 H.3?J.3 and 81453343) kept returning

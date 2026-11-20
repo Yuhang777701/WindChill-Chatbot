@@ -16,6 +16,28 @@
     no_direct_conflict_found: "No direct conflict in excerpts",
     insufficient_evidence: "Insufficient evidence"
   };
+    const impactLevelMeta = {
+      critical:    { label: "Critical",    rank: 5, cls: "imp-critical" },
+      high:        { label: "High",        rank: 4, cls: "imp-high" },
+      medium:      { label: "Medium",      rank: 3, cls: "imp-medium" },
+      conditional: { label: "Conditional", rank: 2, cls: "imp-conditional" },
+      low:         { label: "Low",         rank: 1, cls: "imp-low" },
+      none:        { label: "None",        rank: 0, cls: "imp-none" }
+    };
+    function impactLevelFor(doc, pairs) {
+      const own = pairs.filter(pair => pair.document_id === doc.document_id);
+      const levels = own
+        .map(pair => pair.model_check && pair.model_check.impact_level)
+        .filter(level => Object.prototype.hasOwnProperty.call(impactLevelMeta, level));
+      if (!levels.length) return null;
+      levels.sort((a, b) => impactLevelMeta[b].rank - impactLevelMeta[a].rank);
+      return impactLevelMeta[levels[0]];
+    }
+    function impactLevelTag(doc, pairs) {
+      const meta = impactLevelFor(doc, pairs);
+      if (!meta) return "";
+      return `<span class="impact-level-tag ${meta.cls}">${meta.label}</span>`;
+    }
   let data, status, documents = [], documentsById = new Map(), sessions = [];
   let active = null, busy = false, pending = null, view = "chat";
   let autoComparisonPaused = false;
@@ -366,9 +388,16 @@
     const renderChangesConsidered = () => answer.parent_changes.length ? `<h${isImpact ? 4 : 3} class="section-heading">${icon("compare")}${isImpact ? "Parent changes considered in this assessment" : "Key parent changes"}</h${isImpact ? 4 : 3}>${answer.parent_changes.map((change) =>
       `<div class="parent-change"><span class="change-code">${esc(change.change_id)}</span>${esc(change.summary)}${citations(change.citations)}</div>`
     ).join("")}` : "";
-    const orderedDocs = isImpact ? [...answer.documents.filter(doc => doc.assessment === "review_required"),
-      ...answer.documents.filter(doc => doc.assessment !== "review_required")] : answer.documents;
-    const renderDocs = () => orderedDocs.map((doc) => {
+    const orderedDocs = isImpact ? [...answer.documents]
+          .sort((a, b) => {
+            const ra = impactLevelFor(a, turn.impact_work?.pairs || []);
+            const rb = impactLevelFor(b, turn.impact_work?.pairs || []);
+            if (ra && rb && ra.rank !== rb.rank) return rb.rank - ra.rank;
+            if (Boolean(ra) !== Boolean(rb)) return ra ? -1 : 1;
+            return Number(b.assessment === "review_required") - Number(a.assessment === "review_required");
+          })
+          : answer.documents;
+        const renderDocs = () => orderedDocs.map((doc) => {
           const docLabel = isImpact ? impactDocumentLabel(doc.document_id) : String(doc.document_id || "").startsWith("UNAVAILABLE:")
             ? String(doc.document_id).slice("UNAVAILABLE:".length).split(":").join(" ") + " (content unavailable)"
             : doc.document_id;
@@ -380,7 +409,7 @@
           const conclusion = isImpact ? (notAssessed
                       ? `<p class="document-overview">Downstream checks for this document have not been completed.</p>`
                       : "") : "";
-          const detail = `<details class="impact-document"${isImpact ? "" : " open"}><summary><span class="doc-symbol">${icon("file")}</span><span class="impact-document-title"><strong>${isImpact ? "" : "Impact on "}${esc(docLabel)}</strong>${!isImpact ? "<small>Supplied downstream revision · evidence-based review</small>" : ""}</span><span class="assessment-tag ${esc(doc.assessment)}">${esc(label)}</span>${icon("chevron", "doc-chevron")}</summary><div class="document-detail"><p class="document-overview">${esc(doc.overview)}${citations(doc.citations)}</p><h4 class="document-section-title"><span class="tiny-square"></span>Relevant areas</h4>${doc.relevant_areas.length ? `<ul class="grounded-list">${doc.relevant_areas.map((area) => `<li>${esc(area.text)}${citations(area.citations)}</li>`).join("")}</ul>` : '<p class="document-overview">No sufficiently relevant clause was established in the selected excerpts.</p>'}<h4 class="document-section-title"><span class="tiny-square amber"></span>Potential impacts</h4>${doc.potential_impacts.length ? doc.potential_impacts.map((impact, index) =>
+          const detail = `<details class="impact-document"${isImpact ? "" : " open"}><summary><span class="doc-symbol">${icon("file")}</span><span class="impact-document-title"><strong>${isImpact ? "" : "Impact on "}${esc(docLabel)}</strong>${!isImpact ? "<small>Supplied downstream revision · evidence-based review</small>" : ""}</span><span class="assessment-tag ${esc(doc.assessment)}">${esc(label)}</span>${isImpact ? impactLevelTag(doc, turn.impact_work?.pairs || []) : ""}${icon("chevron", "doc-chevron")}</summary><div class="document-detail"><p class="document-overview">${esc(doc.overview)}${citations(doc.citations)}</p><h4 class="document-section-title"><span class="tiny-square"></span>Relevant areas</h4>${doc.relevant_areas.length ? `<ul class="grounded-list">${doc.relevant_areas.map((area) => `<li>${esc(area.text)}${citations(area.citations)}</li>`).join("")}</ul>` : '<p class="document-overview">No sufficiently relevant clause was established in the selected excerpts.</p>'}<h4 class="document-section-title"><span class="tiny-square amber"></span>Potential impacts</h4>${doc.potential_impacts.length ? doc.potential_impacts.map((impact, index) =>
             `<section class="potential-impact"><h4>${index + 1}. ${esc(impact.title)} <span class="change-code">${esc(impact.change_id)}</span></h4><p>${esc(impact.reason)}${citations(impact.citations)}</p><p class="action-line"><strong>Recommended action:</strong> ${esc(impact.recommended_action)}</p></section>`
           ).join("") : '<p class="document-overview">No specific impact is asserted from the available evidence. This is not an exhaustive clearance.</p>'}${isImpact ? "" : `<div class="conclusion"><strong>Conclusion</strong>${esc(doc.conclusion)}${citations(doc.citations)}</div>`}</div></details>`;
           return isImpact ? `<section>${detail}${conclusion}</section>` : detail;

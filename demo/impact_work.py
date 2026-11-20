@@ -638,6 +638,10 @@ def _check_schema(child_source: dict, pair_source: dict) -> dict:
     return object_schema({
         "status": {"type": "string", "enum": ["checked", "insufficient_evidence"]},
         "reason": {"type": "string", "minLength": 1, "maxLength": 600},
+        "impact_level": {
+            "type": "string",
+            "enum": ["critical", "high", "medium", "conditional", "low", "none"],
+        },
         "parent_change": object_schema({
             "old_requirement": {"type": "string", "minLength": 1, "maxLength": 400},
             "new_requirement": {"type": "string", "minLength": 1, "maxLength": 400},
@@ -748,7 +752,8 @@ def _neutralize_unsupported_severity(value):
         return [_neutralize_unsupported_severity(item) for item in value]
     if isinstance(value, dict):
         return {
-            key: item if key == "citations" else _neutralize_unsupported_severity(item)
+            key: item if key in {"citations", "impact_level"}
+            else _neutralize_unsupported_severity(item)
             for key, item in value.items()
         }
     return value
@@ -785,17 +790,29 @@ def _validate_pair_check(pair: dict, check: dict) -> str | None:
             return f"missing_required_parent_side:{side}"
 
     status = check.get("status")
-    relationship = check.get("relationship")
-    if (status == "insufficient_evidence") != (relationship == "insufficient_evidence"):
-        return "status_relationship_mismatch"
-    if not child_rule_sources and relationship != "insufficient_evidence":
+    impact_level = check.get("impact_level")
+    if impact_level not in {"critical", "high", "medium", "conditional", "low", "none"}:
+        return "invalid_impact_level"
+    if status == "insufficient_evidence" and impact_level != "none":
+        return "insufficient_evidence_has_no_level"
+    if status == "checked" and impact_level == "none":
+        return "checked_requires_a_level"
+    if not child_rule_sources and status != "insufficient_evidence":
         return "missing_child_rule_requires_insufficient_evidence"
-    if relationship == "conflict":
-        comparability = check.get("comparability")
-        if not isinstance(comparability, dict):
-            return "comparability_not_an_object"
-        if not comparability.get("scope_match"):
-            return "unreconciled_scope_mismatch"
+    relationship = check.get("relationship")
+    if relationship is not None:
+        if relationship not in {
+            "conflict", "potential_dependency", "no_conflict_found", "insufficient_evidence",
+        }:
+            return "invalid_relationship"
+        if (status == "insufficient_evidence") != (relationship == "insufficient_evidence"):
+            return "status_relationship_mismatch"
+        if relationship == "conflict":
+            comparability = check.get("comparability")
+            if not isinstance(comparability, dict):
+                return "comparability_not_an_object"
+            if not comparability.get("scope_match"):
+                return "unreconciled_scope_mismatch"
     return None
 
 
@@ -805,11 +822,10 @@ def bind_checks(answer: dict, context: dict) -> dict:
     if not isinstance(answer, dict):
         raise ChatError("Impact model response must be an object.", 422)
     neutralized = _neutralize_unsupported_severity(deepcopy(answer))
-    if neutralized != answer and not context.get("allow_partial_impact"):
-        raise ChatError("The impact response assigned unsupported Critical/High severity.", 422)
     if neutralized != answer:
         context.setdefault("impact_validation_warnings", []).append(
-            "Unsupported Critical/High labels were replaced with neutral impact language."
+            "Redundant Critical/High wording in prose was normalized; assign severity "
+            "through the structured impact_level field."
         )
     answer = neutralized
     checks = answer.get("pair_checks")
@@ -863,6 +879,14 @@ def bind_checks(answer: dict, context: dict) -> dict:
         reasons = set(rejected.values())
         if "status_relationship_mismatch" in reasons:
             detail = "Pair status and relationship must agree."
+        elif "invalid_impact_level" in reasons:
+            detail = "Pair impact_level must be one of critical/high/medium/conditional/low/none."
+        elif "checked_requires_a_level" in reasons:
+            detail = "A checked pair must assign a real impact_level, not 'none'."
+        elif "insufficient_evidence_has_no_level" in reasons:
+            detail = "An insufficient-evidence pair must use impact_level 'none'."
+        elif "invalid_relationship" in reasons:
+            detail = "Pair relationship must be conflict/potential_dependency/no_conflict_found/insufficient_evidence."
         elif "cross_pair_citation" in reasons or "invalid_child_rule_source" in reasons:
             detail = "Pair citations must use only their own child and own parent sources."
         else:
