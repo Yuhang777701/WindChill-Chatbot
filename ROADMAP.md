@@ -210,3 +210,12 @@ N/AY texts remain only in the opt-in `--historical-fixtures` fallback.
 
 Full offline suite passes **561/561** (test_chat.py now 82/82 after relabeling). `test_documents/` holds the 24
 authentic originals (left uncommitted); `demo/peizhi.json` local provider config left uncommitted.
+
+
+### Decouple parent version literals from chat.py (2026-11-20)
+
+[chat.py](demo/chat.py) no longer hardcodes the ST1126-2 parent revisions AC / AD. The
+`mentioned()` guard now derives `known_revisions` and `rev_old` / `rev_new` from the actual
+`parents["old"]` / `parents["new"]` `id` suffixes, so any case with letter-revision parents is
+handled by the same code and the fallback error message is generic. Full offline suite passes
+**561/561** after the change.

@@ -385,16 +385,19 @@ class EvidenceIndex:
                 ):
                     found.append(child)
             parent_id = self.data["parents"]["old"]["id"].rsplit("_", 1)[0]
+            parents = self.data["parents"]
+            known_revisions = {side["id"].rsplit("_", 1)[1] for side in parents.values()}
+            rev_old = parents["old"]["id"].rsplit("_", 1)[1]
+            rev_new = parents["new"]["id"].rsplit("_", 1)[1]
             parent_revisions = re.findall(
                 r"(?<![A-Z0-9])" + re.escape(parent_id) + r"(?:_|\s+revision\s+)([A-Z]{2})\b",
                 text, re.I,
             )
-            if any(revision.upper() not in {"AC", "AD"} for revision in parent_revisions):
-                raise ChatError("Only parent versions AC and AD are supplied for this case.", 400)
+            if any(revision.upper() not in {rev.upper() for rev in known_revisions} for revision in parent_revisions):
+                raise ChatError("Only the supplied parent versions are available for this case.", 400)
             if re.search(r"(?<![A-Z0-9])" + re.escape(parent_id) + r"(?:_[A-Z]+)?(?![A-Z0-9])", text, re.I):
-                mentions_old = bool(re.search(r"(?:\b|_)AC\b|\bprevious\b|\bold\b", text, re.I))
-                mentions_new = bool(re.search(r"(?:\b|_)AD\b|\bupdated\b|\bnew\b", text, re.I))
-                parents = self.data["parents"]
+                mentions_old = bool(re.search(r"(?:\b|_)" + re.escape(rev_old) + r"\b|\bprevious\b|\bold\b", text, re.I))
+                mentions_new = bool(re.search(r"(?:\b|_)" + re.escape(rev_new) + r"\b|\bupdated\b|\bnew\b", text, re.I))
                 if mentions_old and not mentions_new:
                     found.append(parents["old"])
                 elif mentions_new and not mentions_old:
