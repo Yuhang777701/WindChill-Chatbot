@@ -306,6 +306,32 @@ action, instead of prose-only severity labels that were previously suppressed.
 - Tests updated (synthetic pair checks carry `impact_level`) plus new assertions
   for level/status consistency. Full offline suite passes 589/589.
 
+### Scale-triggered depth gate for large downstream impact sets (2026-11-20)
+
+A live ST1126-2 AC → AD question waited on `azure/gpt-6-luna` for 200+ seconds and
+hit the ~290s browser `/api/chat` timeout. Root cause: impact pairs =
+`changes × children`, and every priority-`0`–`4` pair was model-graded serially
+within one request (default 2 pairs/batch, 30k chars). For large downstream sets
+this exploded past the model's 100s single-call and the request's 290s ceiling.
+
+Fix: a **scale-triggered depth gate** in [impact_work.py](demo/impact_work.py).
+`requested_pair_count = len(changes) × (children + unavailable)`; when it reaches
+`ImpactPolicy.depth_gate_min_pairs` (default 16), changes at or above
+`ImpactPolicy.min_depth_priority` (default 2) are recorded `skipped_for_depth` /
+`shallow_depth_needs_manual_review` and are **not model-graded**. They stay fully
+bookkept in the ledger and are surfaced in the `shallow_review` annex (per-change
+reason plus affected documents from `shallow_documents`), so a shallow pair is
+never claimed as `no_direct_conflict_found` (`reconcile_batch_coverage` includes
+`skipped_for_depth` as incomplete). Below the gate every requested pair is deep
+model-graded. Frontend (`web/app.js`) detects shallow-only sets, shows a
+`shallowNote`, and renders the manual-review annex.
+
+- New test `test_scale_depth_gate_keeps_small_set_deep_and_large_set_shallow`
+  in [test_impact_work.py](demo/test_impact_work.py): default gate inactive for a
+  small set (all ready), and `depth_gate_min_pairs=2` correctly makes the set
+  shallow with a populated annex. Full offline suite passes 590/590. Version
+  comparison code was not modified.
+
 ### Comparison path defers page-furniture priority-5 changes for a direct answer (2026-11-20)
 
 Live reports on the two large unverified PDFs (81440885 H.3?J.3 and 81453343) kept returning

@@ -28,13 +28,25 @@ class ImpactPolicy:
     max_run_characters: int = 150000
     fallback_radius: int = 3
     max_pairs_per_batch: int = 2
+    # Depth gate (scale-triggered): when the requested pair count (changes x
+    # downstream documents) is small, every ready pair gets a deep model-graded
+    # impact level (accuracy first). When that count reaches depth_gate_min_pairs,
+    # the gate activates: changes whose change_priority is >= min_depth_priority
+    # are recorded for manual review (shallow) rather than deep-graded, so a long
+    # downstream list does not require a model call per pair. Shallow pairs are
+    # fully bookkept and surfaced in a manual-review annex; they are never
+    # claimed as no-impact. change_priority: 0=disposition, 1=requirement/
+    # terminology/defect_threshold, 2=section_criteria, 3=general analyzed,
+    # 4=reference, 5=administrative/editorial/noise.
+    min_depth_priority: int = 2
+    depth_gate_min_pairs: int = 16
 
     def __post_init__(self):
         values = asdict(self)
         invalid_integer = any(
             isinstance(value, bool)
             or not isinstance(value, int)
-            or value < (0 if key == "fallback_radius" else 1)
+            or value < (0 if key in {"fallback_radius", "min_depth_priority"} else 1)
             for key, value in values.items()
             if key != "version"
         )
@@ -45,6 +57,7 @@ class ImpactPolicy:
             or self.max_sources_per_pair > 40
             or self.max_characters > self.max_run_characters
             or self.max_characters_per_pair > self.max_run_characters
+            or not 0 <= self.min_depth_priority <= 5
         ):
             raise ChatError("Invalid joint impact policy.", 400)
 
@@ -179,6 +192,12 @@ def context(
         "warnings": ["No original content identity or parsed evidence is available."],
         "target": item,
     } for item in missing_targets]
+
+    # Scale-triggered depth gate: with a small downstream set we deep-grade every
+    # ready pair (accuracy first). Only once the requested pair count reaches
+    # depth_gate_min_pairs do we score low-priority changes shallow (fast).
+    requested_pair_count = len(changes) * (len(children) + len(unavailable))
+    depth_gate_active = requested_pair_count >= policy.depth_gate_min_pairs
 
     for change in changes:
         technical = _technical_query(index.data, change, question, inventory=inventory)
@@ -465,9 +484,19 @@ def context(
                 *parent_groups["old"],
                 *parent_groups["new"],
             ]
+            # Depth gate: with a large downstream set, changes at/above
+            # min_depth_priority are recorded for manual review (shallow) rather
+            # than deep model-graded impact. The pair stays fully bookkept; it
+            # is never claimed as no-impact.
+            depth_priority = change_priority_map.get(change["id"], 3)
+            deep = not depth_gate_active or depth_priority < policy.min_depth_priority
             row.update(
-                status="ready",
-                reason="joint_evidence_selected_not_model_checked",
+                status="ready" if deep else "skipped_for_depth",
+                reason=(
+                    "joint_evidence_selected_not_model_checked"
+                    if deep else "shallow_depth_needs_manual_review"
+                ),
+                depth_priority=depth_priority,
                 retrieval_target="technical_units" if technical is not None else "whole_hunk",
                 source_ids=[source["id"] for source in own],
                 parent_source_ids=[source["id"] for source in parent_sources],
@@ -497,7 +526,8 @@ def context(
             )
             selected_sources.update(combined)
             used_characters += sum(len(source["text"]) for source in additional)
-            ready_count += 1
+            if deep:
+                ready_count += 1
 
         for target in unavailable:
             pairs.append({
@@ -590,6 +620,30 @@ def context(
     } for change in index.data["changes"]
       if change_priority_map.get(change["id"]) == 5]
 
+    # Shallow-depth manual-review annex: changes that had ready candidates but
+    # sit at/above min_depth_priority were recorded (with sources) but NOT given
+    # a deep model impact level. Kept in the ledger/annex so they are never
+    # silently dropped nor claimed as no impact.
+    shallow_change_ids = {
+        pair["change_id"] for pair in pairs
+        if pair["status"] == "skipped_for_depth"
+    }
+    shallow_review = [{
+        "change_id": change["id"],
+        "title": change["title"],
+        "category": change["category"],
+        "kind": _category_kind(change["category"]),
+        "priority": change_priority_map.get(change["id"]),
+        "reason": "shallow_depth_needs_manual_review",
+        "note": ("Identified for downstream documents but not deep-graded because its "
+                 "change priority is below the deep-grading threshold; assign impact "
+                 "manually or raise min_depth_priority to include it."),
+        "old_text": change["old_text"],
+        "new_text": change["new_text"],
+        "blocks_affected": len(change.get("new_blocks", [])) + len(change.get("old_blocks", [])),
+    } for change in index.data["changes"]
+      if change["id"] in shallow_change_ids]
+
     if (trace := CURRENT.get()) is not None:
         trace.policy["impact_joint"] = asdict(policy)
         trace.selection.update(
@@ -597,40 +651,48 @@ def context(
             joint_ready_pairs=ready_count,
             omissions=work["omissions"],
             deferred_noise=len(deferred_noise_desc),
+            shallow_depth_pairs=len(shallow_change_ids),
         )
 
+    work["shallow_review"] = shallow_review
+    work["shallow_documents"] = dict(Counter(
+        pair["document_id"] for pair in pairs
+        if pair["status"] == "skipped_for_depth"
+    ))
+
     return {
-        "mode": "impact_analysis",
-        "deferred_noise": deferred_noise_desc,
-        "case_id": index.data["case_id"],
-        "version_source": index.data["scenario"]["version_source"],
-        "relationship_source": index.data["scenario"]["relationship_source"],
-        "missing_references": index.data["missing_references"],
-        "change_inventory": inventory,
-        "changes": list(descriptors.values()),
-        "sources": list(selected_sources.values()),
-        "documents": [{
-            "id": document["id"],
-            "filename": document["filename"],
-            "sha256": document["sha256"],
-            "warnings": document["warnings"],
-        } for document in [*children, *unavailable]],
-        "required_document_ids": [document["id"] for document in [*children, *unavailable]],
-        "retrieved_documents": [{
-            "id": document["id"],
-            "filename": document["filename"],
-            "role": document["role"],
-        } for document in children],
-        "coverage": coverage,
-        "change_evidence": [{
-            "change_id": pair["change_id"],
-            "document_id": pair["document_id"],
-            "source_ids": pair["source_ids"] if pair["status"] in {"ready", "checked", "insufficient_evidence"} else [],
-        } for pair in pairs],
-        "retrieval_method": index.retrieval_method + " Parent-change x Child joint structural closure.",
-        "impact_policy": asdict(policy),
-        "impact_work": work,
-        "impact_blocked": not ready_count,
+    "mode": "impact_analysis",
+    "deferred_noise": deferred_noise_desc,
+    "shallow_review": shallow_review,
+    "case_id": index.data["case_id"],
+    "version_source": index.data["scenario"]["version_source"],
+    "relationship_source": index.data["scenario"]["relationship_source"],
+    "missing_references": index.data["missing_references"],
+    "change_inventory": inventory,
+    "changes": list(descriptors.values()),
+    "sources": list(selected_sources.values()),
+    "documents": [{
+        "id": document["id"],
+        "filename": document["filename"],
+        "sha256": document["sha256"],
+        "warnings": document["warnings"],
+    } for document in [*children, *unavailable]],
+    "required_document_ids": [document["id"] for document in [*children, *unavailable]],
+    "retrieved_documents": [{
+        "id": document["id"],
+        "filename": document["filename"],
+        "role": document["role"],
+    } for document in children],
+    "coverage": coverage,
+    "change_evidence": [{
+        "change_id": pair["change_id"],
+        "document_id": pair["document_id"],
+        "source_ids": pair["source_ids"] if pair["status"] in {"ready", "checked", "insufficient_evidence"} else [],
+    } for pair in pairs],
+    "retrieval_method": index.retrieval_method + " Parent-change x Child joint structural closure.",
+    "impact_policy": asdict(policy),
+    "impact_work": work,
+    "impact_blocked": not ready_count,
     }
 
 
@@ -1023,6 +1085,7 @@ def reconcile_batch_coverage(answer: dict, context: dict) -> dict:
     result = {key: deepcopy(value) for key, value in answer.items() if key != "pair_checks"}
     pairs = context["impact_work"]["pairs"]
     incomplete = [pair for pair in pairs if pair["status"] == "ready" or
+                  pair["status"] == "skipped_for_depth" or
                   pair.get("model_status") in {"response_invalid", "generation_failed", "not_executed"}]
     if incomplete:
         result["limitations"] = [*result.get("limitations", []),

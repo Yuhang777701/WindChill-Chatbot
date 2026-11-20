@@ -403,8 +403,10 @@
             : doc.document_id;
           const docPairs = isImpact ? (turn.impact_work?.pairs || []).filter(pair => pair.document_id === doc.document_id) : [];
           const notAssessed = docPairs.length > 0 && docPairs.every(pair => ["pending", "ready", "deferred"].includes(pair.status));
+          const shallowOnly = isImpact && docPairs.length > 0 && docPairs.every(pair => pair.status === "skipped_for_depth");
           const label = isImpact && doc.document_id.startsWith("UNAVAILABLE:") ? "Content unavailable"
             : notAssessed ? "Not yet assessed"
+            : shallowOnly ? "Not depth-graded · manual review"
             : isImpact && doc.assessment === "review_required" ? "Finding to verify" : assessments[doc.assessment];
           const conclusion = isImpact ? (notAssessed
                       ? `<p class="document-overview">Downstream checks for this document have not been completed.</p>`
@@ -423,6 +425,13 @@
       return actionItems.length ? `${heading}<ol class="grounded-list">${actionItems.join("")}</ol>`
         : isImpact ? `${heading}<p>No additional checks were recorded in this assessment.</p>` : "";
     };
+    const renderShallowAnnex = () => {
+      if (!isImpact) return "";
+      const items = (turn.impact_work?.shallow_review || []).map(item =>
+        `<li><strong>${esc(item.change_id)}</strong> — ${esc(item.title || "")} <small>(${esc(item.category || "")}${item.priority != null ? ", priority " + esc(String(item.priority)) : ""})</small><p class="document-overview">${esc(item.note || "Not depth-graded; manual review required.")}</p></li>`);
+      return items.length ? `<h3 class="section-heading">${icon("file")}Shallow-depth review (manual)</h3><ul class="grounded-list">${items.join("")}</ul>`
+        : "";
+    };
     const notes = answerNotes(turn);
     const notesList = items => `<ul>${[...new Set(items)].map(note => `<li>${esc(note)}</li>`).join("")}</ul>`;
     const limitations = impact ? `<aside class="limitations"><strong>Important notes</strong>${notesList(impact.notes)}
@@ -432,13 +441,16 @@
     const impactScope = impact?.partial ? `<p class="document-scope"><strong>Partial downstream assessment.</strong> Results below do not cover the full parent revision.</p>` : "";
     const outstanding = impact ? scopeStatus("Not yet assessed downstream", impact.notReviewed)
       + scopeStatus("Further downstream checks needed", impact.partlyReviewed) : "";
+    const shallowNote = isImpact && (turn.impact_work?.pairs || []).some(pair => pair.status === "skipped_for_depth")
+      ? `<p class="document-scope"><strong>Shallow-depth review.</strong> Some changes were recorded for downstream documents but not deep-graded (impact level) because of volume; they are listed for manual review and do not imply no impact.</p>`
+      : "";
     const renderSummary = () => isImpact && turn.impact_work
       ? `${!impact.hasReviewed ? '<p class="answer-summary">No downstream conclusion was established for this assessment.</p>' : ""}${answer.summary ? `<details class="comparison-secondary"><summary>Original assessment summary</summary><p>${esc(answer.summary)}${citations(answer.citations)}</p></details>` : ""}`
       : `<p class="answer-summary">${esc(answer.summary)}${citations(answer.citations)}</p>`;
     const questions = answer.follow_up_questions;
     const followUps = questions.slice(0, 3).map((question) => `<button class="follow-up" data-prompt="${esc(question)}">${esc(question)} ↗</button>`).join("");
     const content = isImpact
-      ? `${renderParentKeyChanges(turn, earlierTurns, citations)}<h3 class="section-heading">${icon("file")}Downstream impact by document</h3>${impactScope}${renderChangesConsidered()}${outstanding}${renderDocs()}${renderSummary()}${limitations}${renderActions()}`
+      ? `${renderParentKeyChanges(turn, earlierTurns, citations)}<h3 class="section-heading">${icon("file")}Downstream impact by document</h3>${impactScope}${shallowNote}${renderChangesConsidered()}${outstanding}${renderDocs()}${renderShallowAnnex()}${renderSummary()}${limitations}${renderActions()}`
       : `${renderSummary()}${renderReadTask(turn)}${renderChangesConsidered()}${renderDocs()}${renderActions()}${limitations}`;
     const sourceSummary = sourceList();
     const body = `<h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}${qaCoverage}${content}${sourceSummary}<div class="answer-tools"><button class="text-button" data-export-turn="${esc(turn.id)}">Export answer</button></div><div class="follow-ups">${followUps}</div>`;

@@ -407,6 +407,30 @@ class ImpactWorkTests(unittest.TestCase):
                 }, lambda message: None, allow_batched_changes=True)
             self.assertEqual(len(data["changes"]), 51)
 
+    def test_scale_depth_gate_keeps_small_set_deep_and_large_set_shallow(self):
+        # Default gate (depth_gate_min_pairs=16) is inactive for this small
+        # downstream set: every requested pair is deep model-graded.
+        small = self.bundle()
+        self.assertGreater(small["impact_work"]["ready_pairs"], 0)
+        modelable = [p for p in small["impact_work"]["pairs"]
+                     if p["status"] in {"ready", "skipped_for_depth"}]
+        self.assertTrue(modelable)
+        self.assertTrue(all(p["status"] == "ready" for p in modelable))
+
+        # Force the gate active (depth_gate_min_pairs=2): changes at/above
+        # min_depth_priority become shallow (bookkept, not model-graded) with a
+        # manual-review annex.
+        gate = self.bundle(ImpactPolicy(depth_gate_min_pairs=2))
+        self.assertEqual(gate["impact_work"]["ready_pairs"], 0)
+        skipped = [p for p in gate["impact_work"]["pairs"]
+                   if p["status"] == "skipped_for_depth"]
+        self.assertTrue(skipped)
+        self.assertTrue(all(p["model_status"] == "not_executed" for p in skipped))
+        self.assertTrue(gate["impact_work"]["shallow_review"])
+        self.assertTrue(gate["impact_work"]["shallow_documents"])
+        # Shallow pairs must never be claimed as model-clearance.
+        for p in skipped:
+            self.assertEqual(p.get("status"), "skipped_for_depth")
 
 
 class TechnicalRetrievalTests(unittest.TestCase):

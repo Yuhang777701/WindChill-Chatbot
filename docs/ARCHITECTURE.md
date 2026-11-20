@@ -120,6 +120,20 @@ changes) are unaffected. This sharply reduces the PDF page-stamp flood (e.g.
 81440885: 121 of 131 raw changes deferred, ~130 → ~9 model-reachable) while
 preserving the audit contract that every raw CHG id is represented.
 
+`ImpactPolicy` adds a **scale-triggered depth gate** for large downstream sets.
+`requested_pair_count = len(changes) × (children + unavailable)`; when it reaches
+`ImpactPolicy.depth_gate_min_pairs` (default 16), changes at or above
+`ImpactPolicy.min_depth_priority` (default 2) are recorded `status="skipped_for_depth"`
+with `reason="shallow_depth_needs_manual_review"` and `model_status="not_executed"`
+instead of being model-graded. They stay fully bookkept in the ledger and are
+surfaced in the `shallow_review` annex (per change: reason plus the affected
+documents from `shallow_documents`), so they are **never claimed as no-impact** —
+`reconcile_batch_coverage` prevents a purely shallow pair from yielding
+`no_direct_conflict_found`. Small downstream sets (below the gate) deep-grade every
+ready pair for accuracy. This keeps single-request impact answers fast for the
+large ST1126-style pair explosion (e.g. hundreds of child files) that previously
+pushed the model request past the ~290s HTTP timeout.
+
 Context closure includes ancestor headings and explicit directly mapped ancestor
 qualifications, not every descendant body of every ancestor. A small leaf section
 is included whole; large or unknown sections use bounded original-order context,
