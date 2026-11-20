@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 import difflib
 import re
 
-from change_inventory import DISPOSITION, change_priority
+from change_inventory import DISPOSITION, build_inventory, change_priority
 from llm import ChatError, ModelClient
 from structure import build_structure, digest, reference, validate_structure
 
@@ -166,6 +166,25 @@ def interpret(context: dict, client, history: list[dict], question: str, *, poli
               previous: dict | None = None) -> tuple[dict, dict, dict]:
     from chat import bind_comparison_sources, validate_comparison
     key = comparison_request_key(context, client, question, policy)
+    full_changes = list(context["changes"])
+    inventory = build_inventory(context["changes"])
+    deferred = {
+        change["id"] for change in context["changes"]
+        if change["kind"] == 'substantive' and change_priority(change, inventory) == 5
+    }
+    deferred_noise = [{
+        "change_id": change["id"], "title": change["title"], "category": change["category"],
+        "kind": change["kind"], "priority": 5, "reason": 'priority_5_noise_manual_review',
+        "note": 'Page furniture / revision-stamp differences retained in the change ledger '
+                'but not sent to the model for interpretation; review manually before '
+                'treating as resolved.',
+        "old_text": change["old_text"], "new_text": change["new_text"],
+        "blocks_affected": len(change.get("new_blocks", [])) + len(change.get("old_blocks", [])),
+    } for change in context["changes"] if change["id"] in deferred]
+    if deferred:
+        # Deferred page-furniture differs share no interpretation scope; run the model,
+        # batching, synthesis and completion logic only over the remaining changes.
+        context = subset(context, [c["id"] for c in context["changes"] if c["id"] not in deferred])
     if type(client) is ModelClient and any(change["kind"] == "substantive" for change in context["changes"]):
         saved = previous if previous and previous.get("request_key") == key else {}
         if saved.get("strategy") == "whole_compact" and saved.get("complete"):
@@ -193,12 +212,13 @@ def interpret(context: dict, client, history: list[dict], question: str, *, poli
                       "coverage_repaired": coverage_repaired,
                       "whole_answer": deepcopy(result), "batches": [], "oversized": [],
                       "synthesis": {"status": "not_required", "attempts": 0}, "complete": True,
-                      "computed_changes": len(context["changes"]),
-                      "computed_change_ids": [change["id"] for change in context["changes"]],
+                      "computed_changes": len(full_changes),
+                      "computed_change_ids": [change["id"] for change in full_changes],
                       "model_interpreted_ids": [change["id"] for change in context["changes"]
                                                 if change["kind"] == "substantive"],
                       "pending_ids": [], "secondary_raw_not_model_interpreted": [change["id"]
                           for change in context["changes"] if change["kind"] != "substantive"],
+                      "deferred_noise": deferred_noise,
                       "can_continue": False, "input_scope": "Original changed spans; full source citations bound locally."}
             return result, report, context
     planned, oversized = batches(context, policy)
@@ -309,18 +329,21 @@ def interpret(context: dict, client, history: list[dict], question: str, *, poli
         }, checked)
     report = {"policy": asdict(policy), "request_key": key, "batches": work, "oversized": oversized,
               "synthesis": synthesis, "complete": complete,
-              "computed_changes": len(context["changes"]), "computed_change_ids": [c["id"] for c in context["changes"]],
+              "computed_changes": len(full_changes), "computed_change_ids": [c["id"] for c in full_changes],
               "model_interpreted_ids": sorted(interpreted_ids), "pending_ids": pending_ids,
               "secondary_raw_not_model_interpreted": secondary,
+              "deferred_noise": deferred_noise,
               "can_continue": next_batch() is not None or (
                   not pending_ids and not complete and synthesis["attempts"] < 2),
               "input_scope": "Unique source characters per batch; synthesis uses validated batch themes, not raw documents.",
               "run_scope": "One batch or one final synthesis per request; never a partial whole-document conclusion.",
               "new_logical_calls": 1 if pending or synthesizing else 0,
               "business_quality": "unlabeled"}
+    deferred_note = f"; {len(deferred_noise)} page-furniture/revision-stamp differences deferred for manual review" \
+        if deferred_noise else ""
     answer = {**answer, "limitations": [*answer["limitations"][:39],
                f"Computed {report['computed_changes']} differences; {len(interpreted_ids)} substantive differences "
-               f"interpreted; {len(pending_ids)} substantive differences pending. Secondary groups are raw categories."]}
+               f"interpreted; {len(pending_ids)} substantive differences pending. Secondary groups are raw categories.{deferred_note}"]}
     if complete and len(work) > 1:
         prefix = (f"Comparison complete: all {len(interpreted_ids)} substantive differences were "
                   "interpreted and synthesized across validated batches. ")

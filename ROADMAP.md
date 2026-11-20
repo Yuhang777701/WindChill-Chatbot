@@ -280,3 +280,29 @@ which case each question was answered under. **Full offline suite passes 589/589
 8 registry, 10 router, 9 library-discovery tests). `test_documents/` authentic originals remain
 uncommitted. Scenario file itself is still present for backward compatibility and will be removed
 when API backfill + cleanup lands (next phase).
+
+
+### Comparison path defers page-furniture priority-5 changes for a direct answer (2026-11-20)
+
+Live reports on the two large unverified PDFs (81440885 H.3?J.3 and 81453343) kept returning
+"18 substantive differences interpreted; 112 not interpreted" / "13 interpreted; 35 not
+interpreted" followed by a "Continue comparison" prompt instead of a whole-document answer. The
+root cause: the comparison/summary path ran the model over **every** `kind == "substantive"` change,
+including the 120+ near-identical per-page print/stamp blocks. The impact path already deferred
+`change_priority == 5` page furniture away from the model; the comparison path did not.
+
+- [comparison_work.py](demo/comparison_work.py): `interpret()` now computes
+  `change_priority(change, inventory) == 5` for substantive changes and **defers** those page
+  furniture / revision-stamp differs into a `deferred_noise` annex (kept in the ledger, never sent
+  to the model for interpretation), mirroring `impact_work`. Genuine priority-0..3 changes still
+  run through batching / whole-compact / synthesis exactly as before. The report gains a
+  `deferred_noise` list and the answer gains a limitation note counting deferred differences, and
+  `computed_changes` still reports the full raw difference count.
+- Net effect: 81440885-type PDFs complete in one pass over only the ~10 real content changes and
+  issue a direct answer instead of an endless continuation; genuine revision-history content
+  (e.g. 81440885 CHG-02) is preserved in the deferred annex for manual review, never dropped.
+- ST1126-2 (verified profile) has no priority-5 reachable changes, so its genuine `uncertain`
+  location differences are unaffected.
+- Added `test_revision_stamp_is_deferred_and_technical_change_is_interpreted_directly` (replaces
+  the old "cover change stays pending" expectation, which encoded the pre-deferral behavior). Full
+  offline suite passes 589/589.

@@ -173,6 +173,16 @@ retries each failed group once, then performs one bounded cross-group synthesis.
 The browser can pause/resume this fallback without duplicating user question
 bubbles. Until complete validation, it shows only progress and the raw diff;
 overlarge or failed work remains explicitly pending, not a completed conclusion.
+
+Comparison shares the impact path's noise handling: substantive changes whose
+`change_priority(change, inventory)` is `5` (page furniture / revision-stamp differs,
+e.g. `Printed on:`, `Page N of M`, `Revision:`) are excluded from the interpretation
+scope and collected into the report's `deferred_noise` annex (retained in the ledger,
+reviewed manually, never silently dropped). `computed_changes` still reports the full
+raw difference count, while `pending_ids` / `model_interpreted_ids` cover only the
+model-reachable changes, so page-stamp-heavy PDFs (e.g. 81440885, where ~121 of 131
+raw changes are stamp noise) finish with a direct, whole-document answer instead of an
+endless "N not interpreted" continuation. Genuine priority-0..3 changes are unaffected.
 The configured model timeout and 280-second HTTP limit still apply per request.
 
 ### S3 structured QA policy

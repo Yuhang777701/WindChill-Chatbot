@@ -203,7 +203,7 @@ class ComparisonWorkTests(unittest.TestCase):
         self.assertFalse(generated["change_groups"], "A partial batch must not be shown as a whole-document conclusion")
         self.assertFalse(report["complete"])
 
-    def test_partial_batch_explains_technical_rule_before_cover_and_labels_partial(self):
+    def test_revision_stamp_is_deferred_and_technical_change_is_interpreted_directly(self):
         data = many_changes(2)
         data["parents"]["old"]["blocks"][0]["text"] = "Revision: A Seagate Internal"
         data["parents"]["new"]["blocks"][0]["text"] = "Revision: B Seagate General Information"
@@ -213,10 +213,15 @@ class ComparisonWorkTests(unittest.TestCase):
         generated, report, _ = interpret(
             self.context(data), self.model(), [], "Compare", policy=ComparisonPolicy(changes_per_batch=1),
         )
+        # CHG-01 is a revision-stamp (page furniture) block: it is classified priority 5
+        # and deferred for manual review, not queued for model interpretation.
         self.assertEqual(report["model_interpreted_ids"], ["CHG-02"])
-        self.assertEqual(report["pending_ids"], ["CHG-01"])
-        self.assertTrue(generated["summary"].startswith("Comparison in progress:"))
-        self.assertEqual(generated["change_groups"], [])
+        self.assertEqual(report["pending_ids"], [])
+        self.assertEqual([entry["change_id"] for entry in report["deferred_noise"]], ["CHG-01"])
+        self.assertEqual(report["deferred_noise"][0]["reason"], "priority_5_noise_manual_review")
+        self.assertTrue(report["complete"])
+        self.assertFalse(generated["summary"].startswith("Comparison in progress:"), generated["summary"])
+        self.assertTrue(generated["change_groups"])
 
     def test_retry_resumes_next_batch_without_changing_previous_reports(self):
         context = self.context(many_changes())
