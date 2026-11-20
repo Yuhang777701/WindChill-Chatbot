@@ -855,7 +855,7 @@ class ChatService:
             previous_mode = session["turns"][-1].get("mode", "") if session["turns"] else ""
             turn = {
                 "id": uuid.uuid4().hex, "question": question.strip(), "created_at": now(),
-                "model": self.client.config.model, "status": "complete",
+                            "model": self.client.config.model, "status": "complete", "case_id": self.data["case_id"],
                 "mode": "retrieval", "retrieval_method": self.index.retrieval_method,
                 "coverage": [], "sources": [],
                 "answer": None, "error": None, "validation_errors": [],

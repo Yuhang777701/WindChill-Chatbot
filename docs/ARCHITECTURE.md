@@ -18,6 +18,9 @@ live Windchill availability.
 | `demo/storage.py` | Injectable document/vector store interfaces and SQLite implementations with source/model/text identities and checksummed JSON/BLOB payloads. |
 | `demo/state_config.py`, `demo/deduplicate_state.py` | Configurable state root, separate non-destructive migration, and read-only hash-based cleanup plans with explicit approved application. |
 | `demo/analysis.py` | Local scenario loading, deterministic paragraph diff, verified-sample classification, generic change candidates and lexical review ledger. |
+| `demo/library_discovery.py` | Scans `test_documents/<case_dir>/` for parent versions + children; derives a runnable scenario (`verified_st1126_ac_ad` / `generic`) and letter-dominant `version_key()` ordering. |
+| `demo/case_registry.py` | Lazy, cached case registry; resolves which discovered case a question references and builds each case's analysis payload on first use. |
+| `demo/case_router.py` | Cross-case conversation router over a flat session store; reroutes each question to the target case's `ChatService` and records the per-turn `case_id`. |
 | `demo/chat.py` | Evidence selection, query context, source/citation/coverage validation, one bounded answer correction and JSON conversation storage. |
 | `demo/retrieval.py` | Binary embedding cache, lexical/semantic reciprocal-rank fusion, query embeddings and per-change child candidates. |
 | `demo/llm.py` | Server-only model configuration, constrained routing/answer schemas, approved configured transport, embeddings and source binding. |
@@ -249,17 +252,22 @@ report. The historical control and baseline are retained, not overwritten.
 
 ### Local-file mode
 
-`python .\demo\app.py` builds the case from `demo/scenario.json` and exact files
-under `test_documents/<case_dir>` and `test_documents/<case_dir>/children`, then
-serves port 8765. The scenario pins ST1126-2 AC/AD and seven children. It does not
-discover live relationships. `--build-only` creates the generated report without
+`python .\demo\app.py` builds the default case from `demo/scenario.json` (which pins
+ST1126-2 AC/AD) and exact files under `test_documents/<case_dir>` and
+`test_documents/<case_dir>/children`, then serves port 8765. When the document
+library is present, the **CaseRouter** additionally discovers every case under
+`test_documents/`, builds a lazy `CaseRegistry` over them, and lets a single
+conversation switch cases: each question is resolved to a case by document number
+and answered by that case's own `ChatService` (built via a shared
+`per_case_service_factory`). `--build-only` creates the generated report without
 serving HTTP.
 
 ```text
-scenario + exact original files
+demo/scenario.json -> default case
   -> documents.extract
   -> analysis.build (diff + lexical candidate ledger)
   -> EvidenceIndex / optional HybridEvidenceIndex
+  -> CaseRegistry (discover test_documents/*) + CaseRouter (per-request routing)
   -> ChatService (route, retrieve, generate, validate)
   -> JSON conversation + browser source citations
 ```

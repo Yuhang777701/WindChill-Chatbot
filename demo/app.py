@@ -5,10 +5,12 @@ import json
 import re
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from analysis import build
+from case_registry import CaseRegistry
+from case_router import CaseRouter
 from chat import ChatService
 from documents import EXTRACTORS
 from storage import SQLiteStore, VectorStore
@@ -60,6 +62,7 @@ def generate(*, state_dir: Path | None = None, historical_fixtures: bool = False
 
 class LocalHandler(SimpleHTTPRequestHandler):
     service: ChatService | None = None
+    router: CaseRouter | None = None
     conversation: WrsConversation | None = None
     oauth: OAuthConnection | None = None
     retrieval_configuration: dict = {}
@@ -216,9 +219,14 @@ class LocalHandler(SimpleHTTPRequestHandler):
             elif path == "/api/case":
                 self.json_response(self.active_service().data)
             elif path == "/api/sessions":
-                self.json_response({"sessions": self.active_service().store.list()})
+                sessions = (self.router.list() if self.router is not None
+                            else self.active_service().store.list())
+                self.json_response({"sessions": sessions})
             elif re.fullmatch(r"/api/sessions/[a-f0-9]{32}", path):
-                self.json_response(self.active_service().store.load(path.rsplit("/", 1)[-1]))
+                loaded = (self.router.store.load(path.rsplit("/", 1)[-1], require_current=False)
+                          if self.router is not None
+                          else self.active_service().store.load(path.rsplit("/", 1)[-1]))
+                self.json_response(loaded)
             elif path in {"/", "/index.html", "/style.css", "/app.js", "/favicon.svg"}:
                 super().do_GET()
             else:
@@ -273,6 +281,20 @@ class LocalHandler(SimpleHTTPRequestHandler):
                     ))
                 return
             service = self.active_service()
+            if self.router is not None:
+                if path == "/api/sessions":
+                    self.json_response(self.router.create(), 201)
+                elif path == "/api/chat":
+                    session_id = payload.get("session_id")
+                    if not isinstance(session_id, str):
+                        raise ChatError("A conversation ID is required.", 400)
+                    self.json_response(self.router.ask(
+                        session_id, payload.get("question", ""),
+                        payload.get("mode", "auto"), payload.get("document_id", ""),
+                    ))
+                else:
+                    raise ChatError("Not found.", 404)
+                return
             if payload.get("case_id") != service.data["case_id"]:
                 raise ChatError("The source snapshot changed. Reload the page before continuing.", 409)
             if path == "/api/sessions":
@@ -309,6 +331,8 @@ class LocalHandler(SimpleHTTPRequestHandler):
             session_id = match.group(1)
             if self.conversation:
                 self.conversation.delete_session(session_id)
+            elif self.router is not None:
+                self.router.delete_session(session_id)
             else:
                 self.active_service().delete_session(session_id)
             self.json_response({"deleted": True})
@@ -327,13 +351,34 @@ def create_service(
     directory = state_dir if state_dir is not None else state_directory()
     config_error = ""
     client = None
-    ranker = None
     retrieval_error = ""
     try:
         client = ModelClient(ModelConfig.load(DEMO / ".env"))
     except ChatError as error:
         config_error = str(error)
         print(f"Model unavailable: {config_error}", flush=True)
+    service = _build_service(
+        data, directory, client, config_error, semantic, vector_store, lazy_retrieval,
+    )
+    return apply_policies(service)
+
+
+def apply_policies(service: ChatService) -> ChatService:
+    from qa_structure import QAPolicy
+    service.qa_policy = QAPolicy()
+    from comparison_work import ComparisonPolicy
+    service.comparison_policy = ComparisonPolicy()
+    from impact_work import ImpactPolicy
+    service.impact_policy = ImpactPolicy()
+    return service
+
+
+def _build_service(
+    data: dict, directory: Path, client: ModelClient | None, config_error: str,
+    semantic: bool = True, vector_store: VectorStore | None = None, lazy_retrieval: bool = False,
+) -> ChatService:
+    ranker = None
+    retrieval_error = ""
     if semantic and client and client.config.embedding_model:
         try:
             store = vector_store if vector_store is not None else SQLiteStore(directory / "content.sqlite3")
@@ -351,16 +396,34 @@ def create_service(
                 f"Hybrid retrieval unavailable; using explicit lexical-only mode: {retrieval_error}",
                 flush=True,
             )
-    service = ChatService(
+    return ChatService(
         data, directory / "sessions", client, config_error, ranker, retrieval_error,
     )
-    from qa_structure import QAPolicy
-    service.qa_policy = QAPolicy()
-    from comparison_work import ComparisonPolicy
-    service.comparison_policy = ComparisonPolicy()
-    from impact_work import ImpactPolicy
-    service.impact_policy = ImpactPolicy()
-    return service
+
+
+def per_case_service_factory(
+    state_dir: Path, *, semantic: bool = True, lazy_retrieval: bool = False,
+) -> Callable[[str, dict], ChatService]:
+    """Build a factory that creates a configured ChatService for any library case.
+
+    The model client is loaded once and shared; each case gets its own
+    retrieval ranker bound to that case's documents, but the vector store and
+    embedding directory are shared per ``state_dir``.
+    """
+    client = None
+    config_error = ""
+    try:
+        client = ModelClient(ModelConfig.load(DEMO / ".env"))
+    except ChatError as error:
+        config_error = str(error)
+        print(f"Model unavailable: {config_error}", flush=True)
+
+    def factory(_case_dir: str, data: dict) -> ChatService:
+        return apply_policies(_build_service(
+            data, state_dir, client, config_error, semantic, lazy_retrieval=lazy_retrieval,
+        ))
+
+    return factory
 
 
 def main() -> None:
@@ -415,6 +478,17 @@ def main() -> None:
         if args.build_only:
             return
         LocalHandler.service = create_service(data, state_dir=directory)
+        try:
+            registry = CaseRegistry(ROOT, DEMO)
+            default_case_dir = data.get("scenario", {}).get("case_dir") or LocalHandler.service.data["case_id"]
+            factory = per_case_service_factory(directory)
+            LocalHandler.router = CaseRouter(
+                directory / "sessions", LocalHandler.service, default_case_dir,
+                registry=registry, service_factory=factory,
+            )
+        except ChatError:
+            # Optional; without discovery the handler keeps single-case behavior.
+            LocalHandler.router = None
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), LocalHandler)
     except OSError:

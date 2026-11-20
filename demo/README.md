@@ -796,14 +796,17 @@ embedding text or reranking was changed.
 - [documents.py](./documents.py): read-only DOCX/DOC extraction.
 - [structure.py](./structure.py), [build_structure.py](./build_structure.py): independent opt-in structure sidecars and authorized offline reporting.
 - [analysis.py](./analysis.py): parent diff and baseline evidence ledger.
+- [library_discovery.py](./library_discovery.py): scans `test_documents/<case_dir>/` for parents/children and derives runnable scenarios.
+- [case_registry.py](./case_registry.py): lazy, cached case registry and document-number routing.
+- [case_router.py](./case_router.py): cross-case conversation router; one conversation can switch between discovered library cases per question.
 - [retrieval.py](./retrieval.py): local binary embedding cache, lexical/semantic rank fusion and per-change candidates.
 - [evaluate_retrieval.py](./evaluate_retrieval.py): data-driven three-mode evaluation and timestamped reports.
 - [evaluation/smoke_cases.json](./evaluation/smoke_cases.json): versioned relevance labels for the five historical smoke queries.
 - [deduplicate_state.py](./deduplicate_state.py): read-only hash-based plans and explicitly approved reference-safe duplicate cleanup.
 - [state_config.py](./state_config.py): configurable state root and separate non-destructive migration.
-- [chat.py](./chat.py): query context, citation validation and local conversation files.
+- [chat.py](./chat.py): query context, citation validation and local conversation files (each turn records which case it ran under).
 - [llm.py](./llm.py): server-only configuration and model requests.
-- [app.py](./app.py): localhost HTTP API and static UI.
+- [app.py](./app.py): localhost HTTP API and static UI (routes questions to the appropriate library case when discovery is enabled).
 - [web/](./web/): English conversation interface, source drawer and in-chat deterministic change comparison.
 
 Next, run the greeting-only connection check yourself, then have a process owner assess an actual impact answer against a known historical change. Only after that should this prototype be expanded to live Windchill relationships or production storage.

@@ -245,3 +245,38 @@ Design note: a blanket "drop all priority-5" would have wrongly discarded 814408
 History change (CHG-02) and a "drop no-technical-unit" rule would have removed ST1126's real location
 additions — both are preserved and flagged instead. Full offline suite passes **562/562** (added
 `test_priority5_furniture_changes_are_deferred_for_manual_review_not_modeled`).
+
+### Library-driven case redesign, Phase A/B: discovery + dynamic routing (2026-11-20)
+
+The preset `scenario.json` mechanism is being replaced with a **document-driven** chatbot: the
+document library (`test_documents/<case_dir>/`) is the full candidate pool and each chat question
+dynamically resolves which case/document is in scope, so a single conversation can freely switch
+cases instead of being bound to one scenario.
+
+**Phase A — library discovery** ([library_discovery.py](demo/library_discovery.py),
+[test_library_discovery.py](demo/test_library_discovery.py)): scans each `test_documents/<case_dir>`
+to discover parent versions + children, derives a scenario via `to_scenario()` (auto-detects the
+`verified_st1126_ac_ad` profile for ST1126 AC/AD and `generic` otherwise, plus `version_source` /
+`relationship_source` metadata), and orders versions with a letter-dominant `version_key()`
+(`A=1..Z=26`; a numeric `.N` suffix is only a minor tie-break and never a dominant factor).
+
+**Phase B — registry + per-request routing** ([case_registry.py](demo/case_registry.py),
+[case_router.py](demo/case_router.py) and their tests):
+- `CaseRegistry` owns every discovered case, lazily builds + caches each case's `analysis.build()`
+  payload on first use, and resolves "which case does this question reference" by matching
+  document numbers across all cases. Unambiguous matches win; a number shared by several cases
+  returns the current/active case to avoid silent misrouting.
+- `CaseRouter` wraps a flat, case-agnostic session store so one conversation can switch cases:
+  each `ask()` resolves the target case, lazily loads/builds that case's `ChatService` via a
+  `per_case_service_factory` (sharing the model client, vector store, and policies per state_dir),
+  and records the per-turn `case_id` into the stored history.
+- [app.py](demo/app.py) now builds the router for the default local-file mode and routes
+  `/api/sessions`, `/api/chat` and `/api/case` through it when discovery is available, relaxing the
+  old hard 409 "source snapshot changed" guard. Without discovery the handler keeps its previous
+  single-case behavior unchanged.
+
+Per-turn `case_id` was added to [chat.py](demo/chat.py) `ChatService.ask` so the history records
+which case each question was answered under. **Full offline suite passes 589/589** (562 prior +
+8 registry, 10 router, 9 library-discovery tests). `test_documents/` authentic originals remain
+uncommitted. Scenario file itself is still present for backward compatibility and will be removed
+when API backfill + cleanup lands (next phase).
