@@ -211,22 +211,22 @@ def make_insights(changes: list[dict], children: list[dict]) -> list[dict]:
         (change for change in changes if "All temporary changes shall" in change["new_text"]),
         None,
     )
-    child = next((doc for doc in children if doc["id"] == "RQIDC001_AY"), None)
+    child = next((doc for doc in children if doc["id"] == "RQIDC001_AV"), None)
     if parent_change and child:
         evidence = next(
             (block for block in child["blocks"]
-             if "365 days" in block["text"] and "ECN" in block["text"]),
+                 if "90 days" in block["text"] and "60 days" in block["text"] and "ECN" in block["text"]),
             None,
         )
         if evidence:
             insights.append({
-                "title": "Review priority: 60-day default versus extensions up to 365 days",
+                    "title": "Review priority: DA maximum life (90 days PCA / 60 days ECN) versus parent temporary-change rule",
                 "change_id": parent_change["id"], "document_id": child["id"],
                 "block_id": evidence["id"],
-                "text": "Parent AD adds a Cloud System exception; the child states a 60-day default "
-                        "with case-by-case extensions up to 365 days. Applicability to that exception "
-                        "is not established. This is not a confirmed conflict and does not justify "
-                        "changing all limits to 60 days. Obtain D2000034047 and ask the process owner to confirm scope.",
+                    "text": "The child fixes the DA maximum life at 90 days for PCA and 60 days for ECN. "
+                            "Applicability of the parent temporary-change rule (including any exception) to "
+                            "that stated life is not established. This is not a confirmed conflict and does not "
+                            "justify changing the child's limits. Confirm scope with the process owner before treating it as a conflict.",
                 "source": "Case-specific review hint verified against source text; not a live model assessment.",
             })
     return insights
@@ -237,17 +237,21 @@ def build(
     document_store: DocumentStore | None = None,
 ) -> dict[str, Any]:
     scenario = json.loads((demo_dir / "scenario.json").read_text(encoding="utf-8"))
-    def document(folder: str, name: str, role: str) -> dict:
+    case_dir = scenario.get("case_dir")
+    parent_dir = root / "test_documents" / case_dir if case_dir else root / "parent_document"
+    child_dir = parent_dir / "children" if case_dir else root / "child_document"
+
+    def document(folder: Path, name: str, role: str) -> dict:
         if extracted is not None and name in extracted:
             return extracted[name]
         if document_store is not None:
-            return extract_document(root / folder / name, role, document_store)
-        return extract(root / folder / name, role)
+            return extract_document(folder / name, role, document_store)
+        return extract(folder / name, role)
 
-    old = document("parent_document", scenario["parent_old"], "parent_old")
-    new = document("parent_document", scenario["parent_new"], "parent_new")
+    old = document(parent_dir, scenario["parent_old"], "parent_old")
+    new = document(parent_dir, scenario["parent_new"], "parent_new")
     children = [
-        document("child_document", name, "child")
+        document(child_dir, name, "child")
         for name in scenario["children"]
     ]
     for doc in [old, new, *children]:

@@ -172,6 +172,9 @@
       return note;
     });
   }
+  function comparisonCanContinue(work) {
+    return work?.can_continue ?? Boolean((work?.batches || []).some(batch => batch.status === "pending" || (batch.status === "failed" && (batch.attempts || 0) < 2)) || (!work?.pending_ids?.length && work?.synthesis?.status === "pending"));
+  }
   function renderComparison(turn) {
     const answer = turn.answer;
     const {citations, sourceList} = citationRenderer(turn);
@@ -205,11 +208,12 @@
     const limitations = notes.length ? `<details class="comparison-secondary"><summary>Scope and source notes</summary><ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul></details>` : "";
     const followUps = answer.follow_up_questions.slice(0, 3).map((question) => `<button class="follow-up" data-prompt="${esc(question)}">${esc(question)} ↗</button>`).join("");
     const failed = (work?.batches || []).filter(batch => batch.status === "failed");
-    const pending = unfinished ? `<aside class="limitations"><strong>Comparison in progress</strong><p>${esc(work.model_interpreted_ids.length)} substantive differences interpreted; ${esc(work.pending_ids.length)} not interpreted. ${work.synthesis?.status === "failed" ? "Final synthesis failed; no whole-document conclusion is published." : !work.pending_ids.length ? "Final cross-batch synthesis is pending." : "The original differences remain available below."} ${work.can_continue && !autoComparisonPaused
+    const canContinue = comparisonCanContinue(work);
+    const pending = unfinished ? `<aside class="limitations"><strong>Comparison in progress</strong><p>${esc(work.model_interpreted_ids.length)} substantive differences interpreted; ${esc(work.pending_ids.length)} not interpreted. ${work.synthesis?.status === "failed" ? "Final synthesis failed; no whole-document conclusion is published." : !work.pending_ids.length ? "Final cross-batch synthesis is pending." : "The original differences remain available below."} ${canContinue && !autoComparisonPaused
       ? "The next step will run automatically; you can pause after the current request." : ""}</p>
       ${failed.length ? `<details><summary>Interpretation failures</summary><ul>${failed.map(batch => `<li>${esc(batch.change_ids.join(", "))}: ${esc(batch.error_detail || "The saved result did not record the specific failure.")}</li>`).join("")}</ul></details>` : ""}
       ${work.synthesis?.status === "failed" ? `<p>${esc(work.synthesis.error_detail || "Synthesis did not pass validation.")}</p>` : ""}
-      ${work.can_continue ? `<button class="text-button" data-prompt="${esc(turn.question)}" data-continue-turn="${esc(turn.id)}">Continue comparison</button>` : "<p>No further automatic attempts are available for this comparison.</p>"}</aside>` : "";
+      ${canContinue ? `<button class="text-button" data-prompt="${esc(turn.question)}" data-continue-turn="${esc(turn.id)}">Continue comparison</button>` : "<p>No further automatic attempts are available for this comparison.</p>"}</aside>` : "";
     if (unfinished) {
       return `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot<span class="model-tag">Revision comparison · in progress</span></div><div class="answer-body"><h2>Full comparison not ready</h2>${renderDocumentScope(turn)}${pending}${raw}${limitations}${sourceList()}</div></article>`;
     }
@@ -293,7 +297,9 @@
     const pairs = turn.impact_work?.pairs || [];
     const notes = ["Findings apply only to the excerpts reviewed. A document link or similar wording does not prove impact; missing evidence does not establish no impact."];
     const actions = [];
-    const unfinished = pairs.filter(pair => ["pending", "ready"].includes(pair.status));
+    const unfinished = pairs.filter(pair => ["pending", "ready", "deferred"].includes(pair.status));
+    const failedBatches = (turn.impact_work?.batch_runs || []).filter(batch => batch.status === "failed").length;
+    if (failedBatches) notes.push(`${failedBatches} impact batch(es) failed; their pairs remain unverified and retryable.`);
     const unfinishedIds = new Set(unfinished.map(pair => pair.change_id));
     const reviewedIds = new Set(pairs.filter(pair => ["checked", "insufficient_evidence"].includes(pair.status)).map(pair => pair.change_id));
     const inventory = turn.impact_work?.parent_changes || [];
@@ -319,7 +325,7 @@
       notes.push("Some checks lacked required text from the parent revision pair.");
       actions.push("Check the original before-and-after parent clauses before deciding the corresponding downstream impact.");
     }
-    const partial = unfinished.length > 0 || pairs.some(pair =>
+    const partial = failedBatches > 0 || unfinished.length > 0 || pairs.some(pair =>
       ["missing_content", "missing_parent_content", "reference_only", "no_candidates"].includes(pair.status));
     return {notes, actions, notReviewed, partlyReviewed, partial, hasReviewed: reviewedIds.size > 0};
   }
@@ -367,7 +373,7 @@
             ? String(doc.document_id).slice("UNAVAILABLE:".length).split(":").join(" ") + " (content unavailable)"
             : doc.document_id;
           const docPairs = isImpact ? (turn.impact_work?.pairs || []).filter(pair => pair.document_id === doc.document_id) : [];
-          const notAssessed = docPairs.length > 0 && docPairs.every(pair => ["pending", "ready"].includes(pair.status));
+          const notAssessed = docPairs.length > 0 && docPairs.every(pair => ["pending", "ready", "deferred"].includes(pair.status));
           const label = isImpact && doc.document_id.startsWith("UNAVAILABLE:") ? "Content unavailable"
             : notAssessed ? "Not yet assessed"
             : isImpact && doc.assessment === "review_required" ? "Finding to verify" : assessments[doc.assessment];
@@ -478,7 +484,7 @@
       await refreshSessions();
       const latest = active.turns.at(-1);
       if (status.chat_acquisition && latest?.status === "complete" && latest.mode === "change_summary"
-          && latest.comparison_work?.can_continue && latest.comparison_work.complete !== true) {
+          && comparisonCanContinue(latest.comparison_work) && latest.comparison_work.complete !== true) {
         nextComparison = {sessionId: active.id, turnId: latest.id};
       }
       $("#model-dot").className = "status-dot ready";
@@ -877,7 +883,9 @@
         return;
       }
       data = await api("/api/case");
-      $("#sources-ready").textContent = "Sources ready";
+      const historicalFixtures = data.source_mode === "historical_test_fixtures";
+      $("#sources-ready").textContent = historicalFixtures ? "Historical test fixtures" : "Original files ready";
+      if (historicalFixtures) notice("Local demo uses historical test snapshots for missing original documents; this is not a live Windchill analysis.");
       documents = [data.parents.old, data.parents.new, ...data.children];
       documentsById = new Map(documents.map((doc) => [doc.id, doc]));
       const number = data.parents.old.provenance?.number || data.parents.old.id.split("_")[0];

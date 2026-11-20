@@ -15,6 +15,7 @@ from fixture_case import build, historical_extract
 
 DEMO = Path(__file__).resolve().parent
 ROOT = DEMO.parent
+ST1126_CHILDREN = ROOT / "test_documents" / "st1126-2" / "children"
 
 
 class ExtractionTests(unittest.TestCase):
@@ -46,7 +47,7 @@ class ExtractionTests(unittest.TestCase):
         )
 
     def test_actual_legacy_doc_contains_main_text(self) -> None:
-        document = extract(ROOT / "child_document" / "FMITW015_D.doc", "child")
+        document = extract(ST1126_CHILDREN / "FMITW015_D.doc", "child")
         text = "\n".join(block["text"] for block in document["blocks"])
         self.assertIn("MAINTENANCE MANAGEMENT", text)
         self.assertIn("ST1126-2 Seascape Change Process", text)
@@ -65,7 +66,7 @@ class CurrentEnvironmentTests(unittest.TestCase):
     def test_current_m_av_files_extract_their_own_content(self) -> None:
         for identity in ("QPR00029_M", "RQIDC001_AV"):
             with self.subTest(identity=identity):
-                document = extract(ROOT / "child_document" / (identity + ".docx"), "child")
+                document = extract(ST1126_CHILDREN / (identity + ".docx"), "child")
                 self.assertEqual(document["id"], identity)
                 self.assertEqual(document["filename"], identity + ".docx")
                 self.assertGreater(document["text_length"], 1000)
@@ -73,7 +74,7 @@ class CurrentEnvironmentTests(unittest.TestCase):
                 self.assertTrue(all(b["text"] and b["location"] for b in document["blocks"]))
 
     def test_av_deviation_request_is_grounded_in_current_file(self) -> None:
-        document = extract(ROOT / "child_document" / "RQIDC001_AV.docx", "child")
+        document = extract(ST1126_CHILDREN / "RQIDC001_AV.docx", "child")
         self.assertTrue(any("The initiator shall create a DA Request" in b["text"] for b in document["blocks"]))
 
     def test_historical_fallback_is_exact_and_test_only(self) -> None:
@@ -157,22 +158,25 @@ class ActualCaseTests(unittest.TestCase):
                 self.assertEqual(blocks[evidence["id"]]["text"], evidence["text"])
                 self.assertGreater(evidence["score"], 0)
 
-    def test_365_day_clause_is_retrieved_for_temporary_change(self) -> None:
+    def test_da_maximum_life_is_retrieved_for_temporary_change(self) -> None:
         change = next(
             item for item in self.data["changes"]
             if "All temporary changes shall" in item["new_text"]
         )
         pair = next(
             item for item in self.data["pairs"]
-            if item["change_id"] == change["id"] and item["document_id"] == "RQIDC001_AY"
+            if item["change_id"] == change["id"] and item["document_id"] == "RQIDC001_AV"
         )
         self.assertTrue(query_for(change))
-        self.assertTrue(any("365 days" in block["text"] for block in pair["evidence"]))
+        self.assertTrue(any(
+            "90 days" in block["text"] and "60 days" in block["text"] and "ECN" in block["text"]
+            for block in pair["evidence"]
+        ))
 
     def test_missing_references_are_not_treated_as_loaded(self) -> None:
         self.assertEqual(self.data["missing_references"], ["D2000034047", "D2000034046"])
         insight = self.data["insights"][0]
-        self.assertEqual(insight["document_id"], "RQIDC001_AY")
+        self.assertEqual(insight["document_id"], "RQIDC001_AV")
         self.assertIn("not a confirmed conflict", insight["text"])
 
     def test_generated_report_matches_inputs(self) -> None:

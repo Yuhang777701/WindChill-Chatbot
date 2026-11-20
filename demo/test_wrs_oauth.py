@@ -374,11 +374,18 @@ class StartupTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 constructor.assert_not_called()
 
-    def test_oauth_main_binds_registered_port_and_never_constructs_browser_bridge(self):
-        with patch("sys.argv", ["app.py", "--wrs-chat"]), patch("app.Config.load"), patch("app.OAuthConnection") as oauth, patch("app.WrsConversation") as conversation, patch("app.ThreadingHTTPServer") as server, patch("app.BrowserBridge") as browser:
+    def test_historical_fixtures_are_rejected_for_live_oauth(self):
+        with patch("sys.argv", ["app.py", "--wrs-chat", "--historical-fixtures"]), \
+                redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error, \
+                patch("app.OAuthConnection") as constructor:
+            main()
+        self.assertEqual(error.exception.code, 2)
+        constructor.assert_not_called()
+
+    def test_oauth_main_binds_registered_port(self):
+        with patch("sys.argv", ["app.py", "--wrs-chat"]), patch("app.Config.load"), patch("app.OAuthConnection") as oauth, patch("app.WrsConversation") as conversation, patch("app.ThreadingHTTPServer") as server:
             main()
         server.assert_called_once_with(("127.0.0.1", 8501), LocalHandler)
-        browser.assert_not_called()
         conversation.assert_called_once()
         oauth.return_value.close.assert_called()
         LocalHandler.oauth = None

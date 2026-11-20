@@ -190,8 +190,11 @@ metadata, not as claims that original DOCX bytes are present.
 
 `tests/fixtures` now holds those extracted documents with provenance and text
 checksums. `demo/fixture_case.py` supplies them only to legacy tests and only for
-the two exact missing originals. No pre-existing assertion, scenario version or
-production extraction behavior is changed. New tests cover M/AV independently.
+the two exact missing originals. The current local application also allows their
+validated snapshots only with an explicit `--historical-fixtures` opt-in; normal
+startup requires actual files and the live WRS path never uses test fixtures.
+No pre-existing assertion, scenario version or production extraction behavior is
+changed. New tests cover M/AV independently.
 The full suite passes 261 tests, unblocking continuation. Evaluation of the
 original five smoke cases must retain this historical evidence identity rather
 than labeling them as current M/AV business evidence.

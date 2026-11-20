@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict, dataclass
@@ -282,6 +283,16 @@ def context(
                         "Retained impact work failed exact source/check validation.",
                         409,
                     )
+                retained_ids = set(saved.get("source_ids", []) + saved.get("parent_source_ids", []))
+                retained_sources = {
+                    source["id"]: source for source in (
+                        *parent_sources,
+                        *(original_source(child, block) for block in child["blocks"])
+                    ) if source["id"] in retained_ids
+                }
+                if not retained_ids.issubset(retained_sources):
+                    raise ChatError("Retained pair sources are missing from the exact document versions.", 409)
+                selected_sources.update(retained_sources)
                 row.update(
                     status=saved["status"],
                     model_status="previous_response_validated",
@@ -579,7 +590,7 @@ def context(
         "change_evidence": [{
             "change_id": pair["change_id"],
             "document_id": pair["document_id"],
-            "source_ids": pair["source_ids"] if pair["status"] == "ready" else [],
+            "source_ids": pair["source_ids"] if pair["status"] in {"ready", "checked", "insufficient_evidence"} else [],
         } for pair in pairs],
         "retrieval_method": index.retrieval_method + " Parent-change x Child joint structural closure.",
         "impact_policy": asdict(policy),
@@ -749,16 +760,7 @@ def _validate_pair_check(pair: dict, check: dict) -> str | None:
         if not isinstance(comparability, dict):
             return "comparability_not_an_object"
         if not comparability.get("scope_match"):
-            explanation = " ".join([
-                str(check.get("reason") or ""),
-                str(comparability.get("note") or ""),
-            ])
-            if not re.search(
-                r"product|process|defect|unit|applicab|scope|condition",
-                explanation,
-                re.I,
-            ):
-                return "unreconciled_scope_mismatch"
+            return "unreconciled_scope_mismatch"
     return None
 
 
@@ -768,6 +770,8 @@ def bind_checks(answer: dict, context: dict) -> dict:
     if not isinstance(answer, dict):
         raise ChatError("Impact model response must be an object.", 422)
     neutralized = _neutralize_unsupported_severity(deepcopy(answer))
+    if neutralized != answer and not context.get("allow_partial_impact"):
+        raise ChatError("The impact response assigned unsupported Critical/High severity.", 422)
     if neutralized != answer:
         context.setdefault("impact_validation_warnings", []).append(
             "Unsupported Critical/High labels were replaced with neutral impact language."
@@ -785,6 +789,8 @@ def bind_checks(answer: dict, context: dict) -> dict:
     try:
         validate_shape(checks, expanded_pair_schema, "pair_checks")
     except (ChatError, KeyError, TypeError, ValueError) as exc:
+        if not context.get("allow_partial_impact"):
+            raise ChatError(str(exc), 422) from exc
         context.setdefault("impact_validation_warnings", []).append(
             f"Complete batch structural validation failed; valid individual pairs were retained: {exc}"
         )
@@ -816,21 +822,36 @@ def bind_checks(answer: dict, context: dict) -> dict:
         else:
             validated[pair_id] = deepcopy(check)
 
+    if rejected and context.get("allow_partial_impact") and not validated:
+        raise ChatError("No pair check cited the exact parent change and child version.", 422)
+    if rejected and not context.get("allow_partial_impact"):
+        reasons = set(rejected.values())
+        if "status_relationship_mismatch" in reasons:
+            detail = "Pair status and relationship must agree."
+        elif "cross_pair_citation" in reasons or "invalid_child_rule_source" in reasons:
+            detail = "Pair citations must use only their own child and own parent sources."
+        else:
+            detail = "Pair check must cite the exact parent change and child version."
+        raise ChatError(f"{detail} Rejected: {rejected}", 422)
     validated_pair_ids = set(validated)
     for document in answer.get("documents", []):
         if not isinstance(document, dict):
             continue
         document_id = document.get("document_id")
         own = [pair for pair in ready_pairs if pair["document_id"] == document_id]
+        all_document_pairs = [pair for pair in context["impact_work"]["pairs"]
+                              if pair["document_id"] == document_id]
         if document.get("assessment") == "no_direct_conflict_found":
-            complete_clearance = bool(own) and all(
-                pair["id"] in validated_pair_ids
+            complete_clearance = bool(all_document_pairs) and all(
+                pair["status"] == "ready" and pair["id"] in validated_pair_ids
                 and pair.get("context_completeness") == "mapped_section"
                 and validated[pair["id"]]["status"] == "checked"
                 and validated[pair["id"]]["relationship"] == "no_conflict_found"
-                for pair in own
+                for pair in all_document_pairs
             )
             if not complete_clearance:
+                if not context.get("allow_partial_impact"):
+                    raise ChatError("Unvalidated parent-change pairs cannot clear a downstream document.", 422)
                 document["assessment"] = "insufficient_evidence"
                 document["conclusion"] = (
                     "The checked evidence does not support clearing the complete downstream "
@@ -839,6 +860,17 @@ def bind_checks(answer: dict, context: dict) -> dict:
                 answer.setdefault("limitations", []).append(
                     f"Document {document_id} was not cleared because complete validated pair coverage was unavailable."
                 )
+        if document.get("assessment") in {"conflict_found", "potential_impact"} and not any(
+            pair["id"] in validated_pair_ids
+            and validated[pair["id"]]["status"] == "checked"
+            and validated[pair["id"]]["relationship"] in {"conflict", "potential_dependency"}
+            for pair in own
+        ):
+            if not context.get("allow_partial_impact"):
+                raise ChatError("A downstream impact lacks a validated parent/child pair check.", 422)
+            document["assessment"] = "insufficient_evidence"
+            document["overview"] = "No validated pair check supports an impact assessment for this document."
+            document["conclusion"] = "This document remains unassessed until its parent-change pairs are verified."
 
         kept = []
         removed = 0
@@ -862,6 +894,8 @@ def bind_checks(answer: dict, context: dict) -> dict:
                 kept.append(impact)
             else:
                 removed += 1
+        if removed and not context.get("allow_partial_impact"):
+            raise ChatError("Potential impacts lacked validated parent/child pair checks.", 422)
         document["potential_impacts"] = kept
         if removed:
             answer.setdefault("limitations", []).append(
@@ -916,6 +950,7 @@ def finish(context: dict) -> dict:
         pair.get("model_status", "unknown") for pair in work["pairs"]
     ))
     work["validation_warnings"] = list(context.get("impact_validation_warnings", []))
+    work["batch_runs"] = deepcopy(context.get("impact_batch_runs", []))
     for change in work.get("parent_changes", []):
         related = [pair for pair in work["pairs"] if pair["change_id"] == change["id"]]
         change["pair_states"] = dict(Counter(pair["status"] for pair in related))
@@ -923,6 +958,35 @@ def finish(context: dict) -> dict:
             pair.get("model_status", "unknown") for pair in related
         ))
     return work
+
+
+def reconcile_batch_coverage(answer: dict, context: dict) -> dict:
+    result = {key: deepcopy(value) for key, value in answer.items() if key != "pair_checks"}
+    pairs = context["impact_work"]["pairs"]
+    incomplete = [pair for pair in pairs if pair["status"] == "ready" or
+                  pair.get("model_status") in {"response_invalid", "generation_failed", "not_executed"}]
+    if incomplete:
+        result["limitations"] = [*result.get("limitations", []),
+                                 f"{len(incomplete)} parent-change/downstream pairs remain unchecked; "
+                                 "this is not complete downstream clearance."]
+    for document in result.get("documents", []):
+        own = [pair for pair in pairs if pair["document_id"] == document["document_id"]]
+        if document["assessment"] != "no_direct_conflict_found":
+            continue
+        cleared = bool(own) and all(
+            pair["status"] == "checked"
+            and pair.get("model_status") in {"response_validated", "previous_response_validated"}
+            and pair.get("context_completeness") == "mapped_section"
+            and pair.get("model_check", {}).get("relationship") == "no_conflict_found"
+            for pair in own
+        )
+        if not cleared:
+            document["assessment"] = "insufficient_evidence"
+            document["conclusion"] = (
+                "Validated pairs do not establish clearance of the full downstream document; "
+                "remaining parent changes or missing rule context still require review."
+            )
+    return result
 
 
 def for_model(context: dict) -> dict:
@@ -1155,8 +1219,21 @@ def _as_list(value):
     return value if isinstance(value, list) else [value]
 
 
+def _unique_items(items: list) -> list:
+    seen = set()
+    result = []
+    for item in items:
+        key = json.dumps(item, ensure_ascii=False, sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            result.append(item)
+    return result
+
+
 def _merge_impact_answers(primary: dict, extra: dict) -> dict:
     merged = deepcopy(primary)
+    if "pair_checks" in merged or "pair_checks" in extra:
+        merged["pair_checks"] = {**merged.get("pair_checks", {}), **extra.get("pair_checks", {})}
     merged.setdefault("parent_changes", [])
     changes_by_id = {
         change["change_id"]: change
@@ -1172,11 +1249,10 @@ def _merge_impact_answers(primary: dict, extra: dict) -> dict:
             changes_by_id[change["change_id"]] = existing
             merged["parent_changes"].append(existing)
         else:
-            for field in ("citations", "affected_areas"):
-                existing[field] = list(dict.fromkeys([
-                    *(existing.get(field) or []),
-                    *(change.get(field) or []),
-                ]))
+            existing["citations"] = _unique_items([
+                *(existing.get("citations") or []),
+                *(change.get("citations") or []),
+            ])
 
     merged.setdefault("documents", [])
     documents_by_id = {
@@ -1185,8 +1261,7 @@ def _merge_impact_answers(primary: dict, extra: dict) -> dict:
         if isinstance(document, dict) and document.get("document_id")
     }
     assessment_rank = {
-        "conflict_found": 4,
-        "potential_impact": 3,
+        "review_required": 3,
         "insufficient_evidence": 2,
         "no_direct_conflict_found": 1,
     }
@@ -1207,6 +1282,9 @@ def _merge_impact_answers(primary: dict, extra: dict) -> dict:
             *(existing.get("relevant_areas") or []),
             *(document.get("relevant_areas") or []),
         ]
+        existing["citations"] = _unique_items([
+            *(existing.get("citations") or []), *(document.get("citations") or []),
+        ])
         if assessment_rank.get(document.get("assessment"), 0) > assessment_rank.get(existing.get("assessment"), 0):
             existing["assessment"] = document.get("assessment")
         if document.get("overview"):
@@ -1229,18 +1307,12 @@ def _merge_impact_answers(primary: dict, extra: dict) -> dict:
                 seen.add(key)
                 unique_impacts.append(impact)
         document["potential_impacts"] = unique_impacts
-        document["relevant_areas"] = list(dict.fromkeys(document.get("relevant_areas") or []))
+        document["relevant_areas"] = _unique_items(document.get("relevant_areas") or [])
 
     for field in ("limitations", "follow_up_questions", "recommended_actions", "citations"):
-        merged[field] = list(dict.fromkeys(
-            str(item)
-            for item in [*_as_list(merged.get(field)), *_as_list(extra.get(field))]
-            if item
-        ))
-    merged.setdefault("batch_summaries", [])
-    for summary in (merged.get("summary"), extra.get("summary")):
-        if summary and summary not in merged["batch_summaries"]:
-            merged["batch_summaries"].append(summary)
+        merged[field] = _unique_items([
+            item for item in [*_as_list(merged.get(field)), *_as_list(extra.get(field))] if item
+        ])
     document_count = len(merged.get("documents") or [])
     impact_count = sum(
         len(document.get("potential_impacts") or [])
@@ -1256,6 +1328,9 @@ def _merge_impact_answers(primary: dict, extra: dict) -> dict:
 
 def insufficient_answer(context: dict) -> dict:
     reused = context["impact_work"].get("reused_pairs", 0)
+    retained_sources = context["sources"] if reused else []
+    parent = next((source["id"] for source in retained_sources
+                   if source["role"] in {"parent_old", "parent_new"}), None)
     return {
         "title": "Retained impact work; no new model check" if reused else "Impact analysis not established",
         "summary": (
@@ -1266,7 +1341,7 @@ def insufficient_answer(context: dict) -> dict:
             "No joint parent/child evidence package is ready. "
             "This does not establish absence of impact."
         ),
-        "citations": [],
+        "citations": [parent] if parent else [],
         "parent_changes": [],
         "documents": [{
             "document_id": document_id,
@@ -1275,7 +1350,8 @@ def insufficient_answer(context: dict) -> dict:
             "relevant_areas": [],
             "potential_impacts": [],
             "conclusion": "Review the pair work ledger and missing evidence.",
-            "citations": [],
+            "citations": [source["id"] for source in retained_sources
+                          if source["document_id"] == document_id][:1],
         } for document_id in context["required_document_ids"]],
         "recommended_actions": [],
         "limitations": ["No model pair checks were performed."],
@@ -1299,6 +1375,7 @@ def run_impact_batches(
 
     for batch_number, pair_ids in enumerate(batches, start=1):
         scoped = scoped_impact_context(context, pair_ids)
+        scoped["allow_partial_impact"] = True
         try:
             raw_answer = generate_batch(
                 model_context=for_model(scoped),

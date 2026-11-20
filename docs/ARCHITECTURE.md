@@ -1,18 +1,9 @@
 # Windchill chatbot architecture
 
-Last updated: 2026-11-16, authorized demo engineering and limited live acceptance complete.
-This document describes the **current
-implementation**, not the proposed system. The migration design is in
-[PHASE0_REVIEW.md](./PHASE0_REVIEW.md). Phase 5 S0-S5 are implemented;
-S6's original gate was evaluated; subsequent user approval explicitly permits
-the existing configured embedding path in normal WRS tasks and local format
-tools. The final suite has **488 passing tests** (120.804 s runner time);
-the historical offline checkpoint had 431. Actual WRS summary, hybrid QA,
-comparison, bounded joint impact and saved-turn reuse were exercised, including
-a real 134-page PDF. Business quality is unlabelled, not an accuracy claim.
-See [execution progress](./PHASE5_PROGRESS.md) and
-[implementation report](./PHASE5_IMPLEMENTATION_REPORT.md) for current gates.
-Historical checkpoint results below describe their original authorization.
+This document describes the current implementation. See the [demo guide](../demo/README.md)
+for setup and the [roadmap](../ROADMAP.md) for current progress. Synthetic tests
+verify source binding and partial results, but do not certify business accuracy or
+live Windchill availability.
 
 ## Entry points and modules
 
@@ -35,7 +26,6 @@ Historical checkpoint results below describe their original authorization.
 | `demo/wrs_tasks.py` | Bounded composable metadata/relation plans, persisted per-target progress, explicit errors and resumable tasks. |
 | `demo/library.py` | SQLite original-file catalog, checksum-verified immutable files, preview extraction, selection and persistent deletion markers. |
 | `demo/wrs_oauth.py`, `demo/oauth_probe.py` | Backend OAuth session, token renewal, validated same-origin read transport and optional standalone diagnostic. |
-| `demo/wrs_bridge.py`, `demo/wrs_bridge.js` | Historical browser bridge and regression coverage; not the normal OAuth chat startup. |
 | `demo/web/` | Chat, comparison/task evidence, library and citation-source UI. |
 | `demo/evaluate_retrieval.py`, `demo/evaluation/` | Data-driven lexical/semantic/hybrid seed-retrieval evaluation, exact source/version checks, timestamped metrics and retained baseline. Live embedding opt-in remains explicit. |
 | `demo/diagnostics.py` | Context-local, metadata-only observation of existing task stages and model requests; diagnostics attach only to new turns. |
@@ -78,7 +68,7 @@ not sent as one oversized model call (which exceeded the 100s model timeout on
 81457273: 18 pairs / 396 sources / ~114,622 chars in a single
 `document_impact` call). `impact_work.impact_batches(context, policy)` partitions
 ready pairs by summed `budget.pair_characters` into batches of at most
-`ImpactPolicy.max_characters` (35k) and two pairs;
+`ImpactPolicy.max_characters` (30k by default) and two pairs;
 `impact_work.scoped_impact_context` deep-copies the context to that batch's
 pairs, changes, change evidence, documents, coverage and sources. Pair checks
 and child cards reject citations from sibling pairs or other child versions. `llm.complete`'s
@@ -87,12 +77,18 @@ Each batch is independently bound and validated, retried once for retryable
 model/validation errors, and recorded with pair IDs/count, character counts,
 attempts, status, failure code and elapsed milliseconds. Validated batch answers
 are saved on the conversation turn even if a later batch fails; identical
-request/evidence/model identities can reuse them after revalidation. The merger
-`impact_work._merge_impact_answers` joins pair checks, changes and child cards;
-`summary` stays a string as required by `ANSWER_SCHEMA`. `bind_checks` still
-validates the merged full answer against the full compact-schema context; absent
-cited child rules cannot yield checked relationships and unsupported severity
-labels are rejected. A 280s HTTP timeout does not clear the still-running worker's
+request/evidence/model identities can reuse them after scoped revalidation. The
+retained pair sources are reconstructed from the same document versions on resume;
+validated child sources remain mapped to their original parent-change pair, including
+when a saved potential impact is revalidated across turns. When no new model check
+is ready, the retained-work notice cites the saved version's original evidence.
+`impact_work.apply_batch_work` records validated pair checks in the full work
+ledger. The merger `impact_work._merge_impact_answers` joins pair checks, changes
+and child cards; `summary` stays a string as required by `ANSWER_SCHEMA`.
+The final answer is checked for source membership and incomplete-pair clearance,
+not rebound to an incompatible whole-context pair schema after scoped validation.
+Absent cited child rules cannot yield checked relationships. An incomplete prior
+parent comparison is disclosed as an impact-scope limitation. A 280s HTTP timeout does not clear the still-running worker's
 busy flag; worker submission failures do clear it. No retrieval code changed.
 
 Context closure includes ancestor headings and explicit directly mapped ancestor
@@ -240,9 +236,10 @@ report. The historical control and baseline are retained, not overwritten.
 ### Local-file mode
 
 `python .\demo\app.py` builds the case from `demo/scenario.json` and exact files
-under `parent_document` and `child_document`, then serves port 8765. The scenario
-pins ST1126-2 AC/AD and seven children. It does not discover live relationships.
-`--build-only` creates the generated report without serving HTTP.
+under `test_documents/<case_dir>` and `test_documents/<case_dir>/children`, then
+serves port 8765. The scenario pins ST1126-2 AC/AD and seven children. It does not
+discover live relationships. `--build-only` creates the generated report without
+serving HTTP.
 
 ```text
 scenario + exact original files
@@ -308,7 +305,7 @@ question + retained selections/tree + bounded recent history
 | Data | Current store |
 |---|---|
 | Original scenario inputs | Private root-level parent/child folders. |
-| Local report and browser case data | Generated, Git-ignored `demo/web/report.json` and `data.js`. |
+| Local report and browser case data | Generated, Git-ignored `demo/web/report.json`; the UI reads the in-memory case through `/api/case`, without a duplicate JavaScript export. Local historical fixture substitution requires the explicit `--historical-fixtures` flag and is labelled in the case data/UI. |
 | Local conversation turns | `sessions/*.json` under the configured state root. |
 | Embeddings | Binary caches and per-document/block SQLite vectors in `content.sqlite3` under that root. |
 | WRS conversations and analysis sessions | `wrs-chat` JSON files under that root. |
@@ -474,356 +471,6 @@ Version ambiguity, missing content, invalid hashes/sizes, unsupported formats,
 authentication/authorization, incomplete pagination and transport failures remain
 visible errors rather than substitute versions or success-shaped answers.
 
-## Validation and phase status
+## Current validation and limits
 
-The full test command is:
-
-```powershell
-& '.\.venv\Scripts\python.exe' -m unittest discover -s .\demo -p 'test*.py'
-```
-
-The VS Code test runner discovered zero tests in this session, so validation uses
-the repository's documented unittest discovery command instead. Several legacy
-suites require every exact scenario original, including QPR00029 N and RQIDC001
-AY. Available QPR00029 M and RQIDC001 AV are not valid replacements.
-
-Phase 0 writes the design and this current-state architecture first. Full-suite
-results and any continuation blocker are recorded in the roadmap and demo guide.
-That Phase 0 authorization did not include Phase 5 retrieval changes; the later
-Phase 5 authorization and current policies are recorded at the top of this file.
-
-Phase 0's initial unmodified full-suite run on 2026-11-12 executed **201 passing tests**
-in 62.265 seconds, with **five class setup errors** (zero assertion failures).
-Those setup errors prevent 57 of the 258 discovered tests from running because
-`QPR00029_N.docx` is missing. `RQIDC001_AY.docx` is also absent from the input
-inventory and is not present at that revision in the saved library. The local
-build fails on the same missing QPR00029 N input. All 13 historical bridge tests
-passed separately without a diagnostic socket timeout override.
-
-### Historical fixture resolution (2026-11-12)
-
-The retained report contains the old N/AY extracted blocks. They do not match
-current M/AV: QPR00029 has three differing groups (147 versus 144 blocks);
-RQIDC001 has 47 (665 versus 659), including substantive procedural wording.
-The tested 365-day clause exists in retained AY but not current AV.
-
-The user authorized freezing N/AY extracted documents as checksummed JSON
-under `tests/fixtures`. `demo/fixture_case.py` is test-only: legacy test builds
-use a snapshot only if the exact original is absent; existing assertions and
-the historical scenario are unchanged. Production `documents.extract`, WRS
-acquisition and local startup never substitute these snapshots. Separate new
-tests cover the actual current M/AV files without asserting AY's 365-day clause.
-
-The resulting full suite passes **261 tests**. Phase 0's test gate is unblocked;
-Phases 1-4 and the baseline may proceed. No retrieval code changed in resolving
-this fixture issue.
-
-## Phase 1 validation and configuration
-
-The full suite passes **269 tests**, including three downstream-content
-acquisitions in one QA request, verified metadata/relation/content continuity
-beyond recent-turn history, conversation/source-free follow-ups, explicit
-configuration errors and unchanged Word paragraph anchors.
-
-`WC_MAX_CONTENT_DOCUMENTS` (default 12), `WC_MAX_IMPACT_CHILDREN` (10),
-`WC_MAX_DOC_BYTES` / `WC_MAX_DOCX_BYTES` (20 MiB),
-`WC_MAX_PACKAGE_ENTRIES` (5,000), `WC_MAX_UNPACKED_BYTES` (64 MiB) and
-`WC_MAX_COMPARISON_CHANGES` (40) are positive-integer startup configuration.
-Read-task limits remain independent. Multi-file summaries/download-and-explain
-requests explicitly use content QA, never the metadata-only task tool.
-No retrieval ranking, tokenization, Word chunking or diff classification changed.
-
-## Phase 2: multi-format evidence (historical checkpoint)
-
-The extractor contract now includes signatures/package members, media types and
-extractor versions. Transport validation, content preparation, library storage,
-original-file downloads and previews use the registry. Misleading filename
-extensions are corrected after byte-based detection; original filename, byte
-count and SHA-256 remain in provenance. No error page is accepted as content.
-
-XLSX blocks retain sheet name/index and physical row, plus column labels
-(including merged/multi-row headers) in every row's text. Title banners are
-skipped for header selection, not removed from evidence. Sparse, hidden and
-formula cells are explicit; formulas and external links never execute. Missing
-cached formula results are labeled, not invented. Excel comparisons align by
-sheet name and physical row and emit separate row-level deterministic changes.
-This is not key-column row alignment or Phase 5 section-aware diffing.
-
-At that checkpoint, PDF blocks retained page and paragraph numbers. Image-only/blank documents failed
-with a no-readable-text-layer/OCR-out-of-scope reason; missing-text pages in
-mixed PDFs and encrypted PDFs are also explicit. Citation exports, model context,
-library previews and UI source labels preserve the format-specific location.
-
-Additional settings: `WC_MAX_XLSX_BYTES`, `WC_MAX_PDF_BYTES` (20 MiB each),
-`WC_XLSX_HEADER_ROWS` (1, with merged-header handling),
-`WC_MAX_SHEET_ROWS` (100,000), `WC_MAX_SHEET_COLUMNS` (1,024) and
-`WC_MAX_PDF_PAGES` (2,000). Complex FMEA layouts still need source-owner review.
-
-Full suite: **280 tests pass**, including Word/PDF parent -> XLSX child and XLSX
-parent -> PDF child impact evidence, row diffs, actual-format detection,
-formula/header cases, library reuse/previews, no-text PDFs and per-format limits.
-Real supplied Word extraction and a real supplied PDF pass. No real XLSX or
-copies of D2000050524 A.5, D2000050811 A.4 and D0000463883 B.9 are available
-locally; their live extraction, generated summaries and business acceptance
-remain unverified. Synthetic coverage is not claimed as that real-data gate.
-
-## Phase 3: persistent ingestion
-
-The shared extractor consults `DocumentStore` using origin, document number,
-exact version, source SHA-256 and extractor/configuration identity. It reuses
-stored blocks across cases, previews and restarts, while keeping the current
-role and acquisition provenance. Changed bytes/version or parser settings do
-not alias prior representations. Original-file hashes and actual format/size
-validation still occur; cached text is never substituted for an invalid original.
-
-`HybridEvidenceIndex` accepts a `VectorStore` without changing ranking. Its
-existing binary cache remains readable and migrates verified float32 vectors
-without re-embedding. New case combinations load individual stored vectors and
-embed only missing blocks. Keys include source identity, endpoint/model,
-dimensions, block ID and text hash. No headers, chunking, thresholds, fusion,
-tie-breaks or query-embedding behavior changed at the Phase 3 checkpoint. WRS
-was then lexical-only; the subsequently authorized lazy WRS hybrid path above
-is explicit, not an incidental effect of adding persistence.
-
-The implementation stores extracted JSON and float32 embedding BLOBs with
-checksums. Corruption fails explicitly rather than triggering silent replacement.
-Library deletion invalidates that version's extracted blocks/vectors before
-removing its entry; other versions and historical snapshots survive. Existing
-download-cache tombstones continue preventing resurrection.
-
-Interfaces are injectable at acquisition/build, library and retrieval boundaries,
-so a future PostgreSQL/pgvector implementation can replace the storage backend
-without changing business callers. SQL remains inside store implementations.
-Full suite: **288 tests pass**, including restart/case-combination reuse,
-zero repeat source downloads/extractions/document embeddings, identity
-invalidation, deletion, corruption and byte-identical/rank-identical migration.
-
-## Phase 4: evaluation baseline
-
-[The harness](../demo/evaluate_retrieval.py) loads schema-versioned JSON cases.
-The [default five cases](../demo/evaluation/smoke_cases.json) preserve every
-original smoke query and its source-checked block labels. Each case identifies
-the target document, supplied retrieval query, expected block IDs and/or
-sheet/row/page/section/location labels. Impact cases require parent number and
-before/after versions, parent change text or change ID, and child number/version;
-an expected impact label may be recorded but is not scored. QA smoke cases may
-omit impact context. The harness verifies supplied source hashes, parent/child
-versions, change IDs and relevance-anchor availability against the corpus.
-
-The default corpus explicitly uses the historical test/developer-evaluation
-loader, with checksummed N/AY blocks only when exact originals are unavailable.
-This does not make production acquisition fall back to historical text.
-`--snapshot` selects an explicit retained case; `--cases` adds labels without
-Python changes. Labels must correspond to that exact snapshot, not current
-M/AV content or similarly named versions.
-
-Lexical and hybrid evaluation call the existing production rankers unchanged.
-Semantic-only evaluation is an adapter over the same block/query vectors,
-dot-product ordering and 0.2 semantic floor. No production retrieval behavior,
-chunking, embedding input, threshold, fusion weight or reranker was changed.
-`--live` authorizes configured embedding requests (not chat generation);
-`--modes lexical` is offline. This describes the frozen Phase 4 harness;
-normal WRS now has the separately documented lazy hybrid path.
-
-For each mode, reports include macro Recall@1/3/5/10, MRR over all eligible
-ranked candidates, top-ten IDs, first relevant rank, label-relative false
-positives at each cutoff, and per-case misses. Reports retain corpus/source and
-case-definition hashes, embedding endpoint/model/dimensions, timing, configuration
-and limitations. They contain no document excerpts or credentials. New runs
-write exclusive timestamped JSON files under `<state-root>/evaluations` by default;
-one selected baseline is retained in version control.
-
-The [2026-11-12 baseline](../demo/evaluation/baselines/20261112T050852.954625Z-6f2405876dc6c9d48505.json)
-used `azure/text-embedding-3-small`, 512 dimensions, on the configured Seagate
-gateway; total runtime was 7.826 seconds including corpus loading and embeddings.
-
-| Mode | Recall@1 | Recall@3 | Recall@5 | Recall@10 | MRR | Label-relative FP@10 |
-|---|---:|---:|---:|---:|---:|---:|
-| Lexical | 0% | 20% | 40% | 40% | 0.1500 | 22 |
-| Semantic | 0% | 40% | 40% | 60% | 0.2579 | 47 |
-| Hybrid | 0% | 60% | 60% | 80% | 0.3063 | 46 |
-
-Hybrid's temporary-deviation case remains missed at ten (first relevant rank
-18); no ranking adjustment was made to hide it. These are five incomplete
-developer relevance labels, not business precision, routing, answer accuracy or
-impact correctness. Process-owner labeling and real Excel/FMEA acceptance
-remain outstanding. Full suite: **303 tests pass** in 103.341 seconds, including
-15 evaluation tests covering metric math, malformed cases, exact source/version
-checks, structured locations, production-ranker parity, persistent reports and
-offline/live CLI boundaries.
-
-## Shared-original correction and cleanup gate
-
-Live inspection exposed a Phase 3 gap: extraction/vector reuse was implemented,
-but the old cached client still copied library originals into every case. First
-downloads also populated a conversation-specific binary cache, and refresh
-retransferred unchanged versions. A two-conversation reproduction had one
-download but four persistent file copies.
-
-Shared-library acquisition now retains one file by content hash while preserving
-distinct origin/number/version/hash catalog records. Exact original paths are
-used by extraction; document snapshots are references to shared immutable
-historical extracted records, which survive active catalog deletion. Transcript
-answer/citation excerpts are not original-file copies and remain intact.
-
-Deduplication is independent of migration. The dry-run plan hashes actual
-library/cache/case originals, maps source provenance and affected conversation
-snapshots, protects unknown/input files and records a stale-plan fingerprint.
-Approved application must validate canonical sources, preserve identities,
-convert historical snapshots and cache manifests, verify restored evidence is
-unchanged, then remove only the reviewed binary duplicates. No real deletion is
-authorized or performed by generating a report.
-
-The read-only 2026-11-12 scan found 331 instances of 12 content hashes: 12
-verified shared originals and 319 duplicate candidates (208 case / 111 cache),
-342.33 MiB, affecting eight conversations and 92 snapshot conversions. All
-source-version aliases remain separate metadata records. The actual state has
-not been migrated or cleaned.
-
-Full suite: **316 tests pass** in 111.102 seconds. Tests prove one transfer,
-extraction and stored original across conversations; historical snapshot/citation
-text after temporary-fixture cleanup and restart; byte-identical but distinct
-version identity retention; stale/corrupt-plan rejection; protected originals;
-and migration separated from source cleanup. Production ranking, chunking and
-embedding text were unchanged at that storage checkpoint; Phase 5 was unstarted.
-
-All 92 actual historical snapshots were additionally converted and exactly
-restored in a temporary shared database with no original-file copies or changes
-to real history. The live directory now contains the three named FMEA versions;
-this storage validation does not certify their generated summaries or business
-acceptance. Live metadata changed during inspection, so the final dry-run plan
-was refreshed; a changed fingerprint still blocks any future application.
-
-## Approved real deduplication and rollback
-
-With the server stopped and explicit user authorization, 319 hash-verified
-binary copies were removed, leaving 12 originals and zero duplicate groups.
-Canonical hashes and all 21 origin/number/version/provenance catalog rows are
-unchanged. No whole directory or project input was deleted.
-
-Before writes, 311 backup files/SQLite images were verified. Backup manifests
-include one canonical original per hash and exact duplicate paths, permitting
-rollback to reconstruct duplicates without storing 319 redundant backup bodies.
-The utility requires a matching, valid backup for application and validates
-missing files, source hashes, snapshot ownership, provenance/citations and
-source environments. After reference conversion it verifies persisted snapshots
-and every deletion candidate before any unlink. Rollback restores the backed-up
-SQLite/JSON and verifies the prior full-state fingerprint.
-
-All 92 snapshots restored exactly; eight conversations/1,350 citation sources
-passed validation. Four old unscoped windchill13 conversations were correctly
-assigned their original environment namespace. Readers for each source origin
-verified 17 historical snapshot reads after reopen, without network/model calls;
-dev history does not absorb old-environment conversations.
-
-State stays at the existing project `demo/state`, pinned by ignored `.env.state`.
-The private backup/audit/rollback files are under
-`C:\Users\777701\wc-backups\dedup-20261112-1537`. Source WRS storage decreased
-from 425,454,318 to 43,349,086 logical bytes (364.40 MiB net); 342.33 MiB of that
-was removed binary copies. Separate backup storage is excluded from these
-source-directory figures. Final full suite: 322 tests pass in 86.125 seconds.
-No storage relocation, RAG changes or server restart was performed.
-
-## Phase 5 S0: non-behavioral observation and task evaluation
-
-The S0-only approval covered [S0 in the Phase 5 design](./PHASE5_DESIGN.md#s0建立可重放输入阶段诊断与任务评估契约),
-not S1-S6 at that checkpoint. The WRS worker and local ChatService establish a ContextVar-scoped
-task/run; nested calls share it, unrelated requests do not. Existing routing,
-source resolution, acquisition/download/parsing, diff, ranking/expansion,
-selection, generation, transport and citation validation report inclusive spans.
-Failures are rethrown unchanged; only exception classes enter diagnostics.
-There is no telemetry service, external dependency, new retry or extra request.
-
-New-turn diagnostics retain exact origin/number/version/hash/object identities,
-existing source IDs, scanned/eligible/seed/expanded/final counts, character/item
-limits and determinable omissions. Actual ranking calls are distinct from the
-configured lexical/hybrid mode; overview/comparison paths report retrieval as
-`not_applicable`. Unexecuted stages remain `not_executed`, not zero-time successes.
-The report includes the existing content policy, chunk unit, selected-document
-filter, lexical eligibility and, when observable, embedding dimensions/floor/fusion.
-Unknown injected-ranker configuration remains `unknown` and cannot break a task.
-
-Only existing provider-supplied token counts are observed. Missing usage is
-`unknown`; partial missing counters are null/unknown. No estimates or tokenizer
-are introduced. Total input-token budget, network/provider latency breakdown,
-parser visual completeness and unannotated business quality remain unmeasured.
-Prompts, raw content, credentials, headers and exception messages are excluded;
-the explicit redacted export also removes source/document/environment identities.
-
-The independent four-task contract records summary coverage/support, QA
-correctness/conditions, comparison alignment/coverage, and impact correctness/
-misses/dual evidence. Unlabeled metrics cannot pass. Read-only replay uses the
-original saved plan, checksum/block-verified references and original origin;
-it never invokes routing, embedding, parsing, diff, generation or validation.
-It refuses inconsistent inputs/live WALs and checks full state inventories.
-Existing Phase 4 cases, retrieval configuration and baseline are untouched.
-
-Immutability guards reuse an equivalent existing snapshot without rewriting its
-timestamp, reject collisions without overwrite, and never attach an in-flight
-diagnostic to an older turn on unexpected errors. These guards do not rewrite
-any historical state or change shared-original/reference identities.
-
-Validation: 18 new S0 regressions; related suite 226/226, full suite 340/340.
-Four synthetic tasks preserve entire source contexts and model-request business
-parameters with observation enabled/disabled, including transport/embedding and
-the existing temperature compatibility retry. Two WRS conversations retain one
-download/original and unchanged historical snapshot/conversation bytes.
-Three authorized retained controls reproduce source IDs/order/text, including
-the unfixed seven-document summary failure (21/28/24 blocks; 526 characters).
-The pre-S0 363-file real-state inventory, all 12 originals and old baseline hash
-are unchanged. No online acceptance, path migration, cleanup or S1 work occurred.
-
-## Phase 5 S1: immutable blocks plus a reconstructable sidecar
-
-Only three new Python files were added: structure implementation, explicit
-offline builder and synthetic regression tests. No existing Python file was
-modified, including S0 hooks, parsers, shared storage, deduplication and answer
-orchestration. The builder reuses S0's origin/checksum/block-verified read-only
-retained-input loader; it does not instantiate a live library or modify its DB.
-Cache/report paths are explicit and must be outside real state and Git.
-
-The sidecar identity contains exact source origin/number/version/SHA/object ID
-and document ID, parser version plus exact blocks/metadata representation digest,
-structure policy version/rules digest, and retained-only versus verified-native
-metadata mode. Unknown historical parser settings are not guessed. Policy,
-version, representation, metadata mode and environment changes have separate
-keys. Derived cache corruption fails rather than silently falling back; rebuilds
-are deterministic and affect only derived JSON.
-
-Each immutable block has its original citation ID, full-block character reference,
-section path, role/confidence/evidence and table mapping/status. Section IDs are
-anchored to heading block IDs, so duplicate titles remain separate; missing
-outline ancestors are marked partial. All references use zero-based Unicode
-code-point offsets with exclusive ends, not byte or UTF-16 offsets. Validators
-check identities, ordered coverage, bounds, contiguous section ranges, hierarchy
-and header references. Mapping all retained blocks is not proof of correct roles
-or complete original-file extraction.
-
-DOCX native supplement reads XML without writing originals, uses the existing
-paragraph-text helper and verifies all retained text/style/location entries.
-It resolves direct/inherited outline levels and explicit repeated table headers
-with grid-column overlap. Exact structural titles establish semantic region
-roles; explicit semantic styles classify individual blocks only. Untyped labels
-remain low-confidence candidates/uncertain boundaries. No positional exclusion,
-lexical-substring region labeling or source selection is introduced.
-
-XLSX preserves physical sheet/row projections and maps retained header captions
-through unique ordered native/merged-cell matches back to original row blocks.
-Ambiguity is unknown, and table identity is not invented where absent or
-ambiguous. DOC/PDF retain low-confidence label candidates only; table/visual
-recovery, OCR and conversion were outside S1 scope (later optional OCR is described
-above). Native images, auxiliary Word
-streams and numbering are not reconstructed.
-
-Validation: 20 new synthetic tests, 107/107 related tests, 360/360 full suite;
-three new files have no Pylance diagnostics. Seven authorized real sidecars
-rebuild with identical cache bytes, without mutating parsed inputs. Three S0
-controls retain IDs/order/text and unchanged model requests are tested on four
-synthetic task contexts. All 363 real-state files, 12 originals, old baseline
-and existing Python sources match the pre-S1 manifest.
-
-Observed retained scope: 1,921 blocks, 324 outline nodes, 17 unconfirmed label
-candidates, 1,429 unknown roles; classification quality remains unlabeled.
-FMITW015 Purpose/Scope/Procedure are candidates at P0045/P0047/P0085, not recovered
-DOC hierarchy or certified body ranges. S2 requires explicit handling of unknown
-regions and business verification. S1 does not change current summaries.
+Python regression tests cover extraction, WRS task execution, source binding, resumable version comparisons and scoped downstream impact. When a comparison is unfinished, its saved batches remain available but no whole-document conclusion is published. Impact batches are independently checked against child/version and both applicable parent sides; only validated pair findings survive a failed batch, and pending/deferred pairs prevent downstream clearance. Live Windchill OAuth HTTP 500 remains an upstream read failure; offline tests do not certify live access.

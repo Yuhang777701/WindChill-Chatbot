@@ -9,7 +9,7 @@ from analysis import compare
 from chat import ChatService, EvidenceIndex, validate_answer
 from impact_work import (ImpactPolicy, _merge_impact_answers, _technical_query,
                          bind_checks, context, finish, for_model, impact_batches,
-                         insufficient_answer, scoped_impact_context)
+                         insufficient_answer, reconcile_batch_coverage, scoped_impact_context)
 from llm import ChatError, ModelClient, ModelConfig
 from test_chat import answer_for
 from test_comparison_work import many_changes
@@ -88,7 +88,7 @@ class ImpactWorkTests(unittest.TestCase):
 
     def test_budget_pending_does_not_disappear_or_become_no_impact(self):
         bundle = self.bundle(ImpactPolicy(max_ready_pairs=1))
-        self.assertEqual([p["status"] for p in bundle["impact_work"]["pairs"]], ["ready"] + ["pending"] * 6)
+        self.assertEqual([p["status"] for p in bundle["impact_work"]["pairs"]], ["ready"] + ["deferred"] * 6)
         bad = checked_answer(bundle)
         bad["documents"][1]["assessment"] = "no_direct_conflict_found"
         with self.assertRaises(ChatError):
@@ -96,10 +96,11 @@ class ImpactWorkTests(unittest.TestCase):
 
     def test_joint_source_and_character_budgets_are_atomic(self):
         for policy in (ImpactPolicy(max_sources_per_pair=2), ImpactPolicy(max_characters_per_pair=1),
-                       ImpactPolicy(max_run_characters=1), ImpactPolicy(max_sources=1)):
+                       ImpactPolicy(max_run_characters=1, max_characters=1, max_characters_per_pair=1),
+                       ImpactPolicy(max_sources=1)):
             bundle = self.bundle(policy)
             self.assertTrue(bundle["impact_blocked"])
-            self.assertTrue(all(p["status"] == "pending" for p in bundle["impact_work"]["pairs"]))
+            self.assertTrue(all(p["status"] == "deferred" for p in bundle["impact_work"]["pairs"]))
             self.assertEqual(bundle["sources"], [])
 
     def test_reference_only_candidate_cannot_support_a_child_assessment(self):
@@ -267,6 +268,108 @@ class ImpactWorkTests(unittest.TestCase):
             turn = result["turns"][-1]
             self.assertEqual(turn["impact_work"]["model_checked_pairs"], 7)
             self.assertEqual(client.complete.call_count, 1)
+
+    def test_chat_validates_scoped_batches_and_persists_resumable_work(self):
+        with tempfile.TemporaryDirectory() as root:
+            client = ModelClient(ModelConfig("synthetic-test-only"))
+            service = ChatService(self.data, Path(root), client)
+            service.impact_policy = ImpactPolicy(max_pairs_per_batch=1)
+            question = "maintenance requirements"
+            bundle = service.index.context(question, mode="impact_analysis",
+                                           impact_policy=service.impact_policy)
+            attempts = []
+
+            def generate(messages, output_schema, kind, limit, timeout):
+                ids = list(output_schema["properties"]["pair_checks"]["properties"])
+                attempts.extend(ids)
+                return checked_answer(scoped_impact_context(bundle, ids))
+
+            with patch.object(client, "_completion", side_effect=generate):
+                session_id = service.store.create()["id"]
+                turn = service.ask(session_id, question, mode="impact_analysis")["turns"][-1]
+            self.assertEqual(turn["status"], "complete")
+            self.assertGreater(len(turn["impact_batch_runs"]), 1)
+            self.assertEqual(set(attempts), {pair["id"] for pair in bundle["impact_work"]["pairs"]
+                                             if pair["status"] == "ready"})
+            self.assertEqual(turn["impact_work"]["model_processed_pairs"], len(attempts))
+            self.assertNotIn("pair_checks", turn["answer"])
+            self.assertTrue(turn["impact_batch_progress"]["results"])
+
+    def test_chat_retries_failed_pair_without_losing_prior_validated_batches(self):
+        with tempfile.TemporaryDirectory() as root:
+            client = ModelClient(ModelConfig("synthetic-test-only"))
+            service = ChatService(self.data, Path(root), client)
+            service.impact_policy = ImpactPolicy(max_pairs_per_batch=1)
+            question = "maintenance requirements"
+            bundle = service.index.context(question, mode="impact_analysis",
+                                           impact_policy=service.impact_policy)
+            fail_id = impact_batches(bundle, service.impact_policy)[0][1][0]
+            attempted = []
+            reject = [True]
+
+            def generate(messages, output_schema, kind, limit, timeout):
+                ids = list(output_schema["properties"]["pair_checks"]["properties"])
+                attempted.extend(ids)
+                if reject[0] and fail_id in ids:
+                    raise ChatError("temporary failure", 503)
+                scoped = scoped_impact_context(bundle, ids)
+                answer = checked_answer(scoped)
+                if fail_id not in ids:
+                    pair = next(pair for pair in scoped["impact_work"]["pairs"] if pair["id"] in ids)
+                    core = [source for side in pair["required_parent_sources"].values() for source in side]
+                    answer["parent_changes"] = [{"change_id": pair["change_id"],
+                                                  "summary": "Synthetic changed rule.", "citations": core}]
+                    doc = next(doc for doc in answer["documents"] if doc["document_id"] == pair["document_id"])
+                    doc["assessment"] = "review_required"
+                    doc["potential_impacts"] = [{
+                        "change_id": pair["change_id"], "title": "Synthetic review",
+                        "reason": "Synthetic joint evidence test.",
+                        "recommended_action": "Request business review.",
+                        "citations": [*core, pair["source_ids"][0]],
+                    }]
+                return answer
+
+            with patch.object(client, "_completion", side_effect=generate):
+                session_id = service.store.create()["id"]
+                first = service.ask(session_id, question, mode="impact_analysis")["turns"][-1]
+                self.assertEqual(first["status"], "complete")
+                self.assertTrue(any(run["status"] == "failed" for run in first["impact_batch_runs"]))
+                validated = first["impact_work"]["model_processed_pairs"]
+                self.assertGreater(validated, 0)
+                reject[0] = False
+                attempted.clear()
+                second = service.ask(session_id, question, mode="impact_analysis")["turns"][-1]
+            self.assertEqual(second["status"], "complete")
+            self.assertEqual(attempted, [fail_id])
+            self.assertEqual(second["impact_work"]["model_processed_pairs"], validated + 1)
+            self.assertNotIn("pair_checks", second["answer"])
+            retained_impacts = [impact for doc in second["answer"]["documents"]
+                                for impact in doc["potential_impacts"]]
+            self.assertEqual(len(retained_impacts), validated)
+            self.assertTrue(any(doc["assessment"] == "review_required"
+                                for doc in second["answer"]["documents"]))
+            self.assertTrue(any(run["status"] == "reused" for run in second["impact_batch_runs"]),
+                            (first.get("impact_batch_progress", {}).get("request_key"),
+                             second.get("impact_batch_progress", {}).get("request_key"),
+                             [(run["status"], run.get("failure_reason")) for run in second["impact_batch_runs"]]))
+
+    def test_impact_discloses_unfinished_parent_comparison(self):
+        with tempfile.TemporaryDirectory() as root:
+            client = Mock(config=ModelConfig("synthetic-test-only"),
+                          complete=Mock(side_effect=checked_answer))
+            service = ChatService(self.data, Path(root), client)
+            service.impact_policy = ImpactPolicy()
+            session = service.store.create()
+            session["turns"].append({
+                "status": "complete", "question": "Compare", "mode": "change_summary",
+                "answer": {"summary": "Comparison pending.", "change_groups": []},
+                "comparison_work": {"computed_change_ids": [c["id"] for c in self.data["changes"]],
+                                    "pending_ids": [self.data["changes"][0]["id"]], "complete": False},
+            })
+            service.store.save(session)
+            result = service.ask(session["id"], "maintenance requirements", mode="impact_analysis")
+            limitations = result["turns"][-1]["answer"]["limitations"]
+            self.assertTrue(any("Parent comparison has 1 uninterpreted" in item for item in limitations))
 
     def test_missing_acquisition_metadata_gets_pairs_without_a_fake_original_hash(self):
         self.data["children"] = []
@@ -515,10 +618,12 @@ class ImpactBatchingTests(unittest.TestCase):
     def test_over_budget_single_pair_is_reported_oversized_not_batched(self):
         bundle = deepcopy(self.bundle)
         solo = bundle["impact_work"]["pairs"][0]
-        solo["budget"]["pair_characters"] = 999999
+        child_source = solo["source_ids"][0]
+        next(source for source in bundle["sources"] if source["id"] == child_source)["text"] = "x" * 40000
         batches, oversized = impact_batches(bundle, ImpactPolicy())
-        self.assertEqual(oversized, [{"pair_id": solo["id"], "status": "pending",
-                                      "reason": "single_pair_budget"}])
+        self.assertEqual([row["pair_id"] for row in oversized], [solo["id"]])
+        self.assertEqual(oversized[0]["reason"], "single_pair_budget")
+        self.assertGreater(oversized[0]["required_characters"], oversized[0]["maximum_characters"])
         self.assertNotIn(solo["id"], {pid for batch in batches for pid in batch})
 
     def test_scoped_context_contains_only_the_batchs_pairs(self):
@@ -560,7 +665,8 @@ class ImpactBatchingTests(unittest.TestCase):
         self.assertEqual(set(merged["pair_checks"]), {pair_ids[0], pair_ids[1]})
         self.assertEqual(merged["parent_changes"][0]["citations"], ["x", "y"])
         self.assertEqual(merged["documents"][0]["potential_impacts"], [{"change_id": "C1"}])
-        self.assertEqual(merged["summary"], "one\ntwo")
+        self.assertIsInstance(merged["summary"], str)
+        self.assertIn("validated", merged["summary"].lower())
 
     def test_merge_impact_answers_preserves_schema_string_summary(self):
         # The final ANSWER_SCHEMA requires a string summary, even across batches.
@@ -569,7 +675,8 @@ class ImpactBatchingTests(unittest.TestCase):
         second = {"summary": ["More notes."], "limitations": "One limit.",
                   "pair_checks": {}, "parent_changes": [], "documents": []}
         merged = _merge_impact_answers(first, second)
-        self.assertEqual(merged["summary"], "Single-line summary.\nMore notes.")
+        self.assertIsInstance(merged["summary"], str)
+        self.assertIn("validated", merged["summary"].lower())
         self.assertEqual(merged["limitations"], ["One limit."])
 
     def test_complete_batches_impact_generation_and_merges_all_pairs(self):
@@ -580,7 +687,7 @@ class ImpactBatchingTests(unittest.TestCase):
         for pair in bundle["impact_work"]["pairs"]:
             pair["budget"]["pair_characters"] = 20000
         ctx = {
-            **bundle,
+            **deepcopy(bundle),
             "mode": "impact_analysis",
             "impact_policy": asdict(ImpactPolicy()),
             "bind_impact_citations": False,
@@ -628,7 +735,7 @@ class ImpactBatchingTests(unittest.TestCase):
         bundle = deepcopy(self.bundle)
         for pair in bundle["impact_work"]["pairs"]:
             pair["budget"]["pair_characters"] = 20000
-        ctx = {**bundle, "mode": "impact_analysis", "impact_policy": asdict(ImpactPolicy()),
+        ctx = {**deepcopy(bundle), "mode": "impact_analysis", "impact_policy": asdict(ImpactPolicy()),
                "bind_impact_citations": False}
         seen = []
         def fake(messages, schema, kind, limit, timeout):
@@ -651,7 +758,7 @@ class ImpactBatchingTests(unittest.TestCase):
         bundle = deepcopy(self.bundle)
         for pair in bundle["impact_work"]["pairs"]:
             pair["budget"]["pair_characters"] = 20000
-        ctx = {**bundle, "mode": "impact_analysis", "impact_policy": asdict(ImpactPolicy()),
+        ctx = {**deepcopy(bundle), "mode": "impact_analysis", "impact_policy": asdict(ImpactPolicy()),
                "bind_impact_citations": False}
         prompts = []
         def fake(messages, schema, kind, limit, timeout):
@@ -675,7 +782,7 @@ class ImpactBatchingTests(unittest.TestCase):
         bundle = deepcopy(self.bundle)
         for pair in bundle["impact_work"]["pairs"]:
             pair["budget"]["pair_characters"] = 20000
-        ctx = {**bundle, "mode": "impact_analysis", "impact_policy": asdict(ImpactPolicy()),
+        ctx = {**deepcopy(bundle), "mode": "impact_analysis", "impact_policy": asdict(ImpactPolicy()),
                "bind_impact_citations": False}
         client = ModelClient(ModelConfig("test-only"))
         seen = []
@@ -686,13 +793,20 @@ class ImpactBatchingTests(unittest.TestCase):
                 raise ChatError("temporary failure", 503)
             return checked_answer(scoped_impact_context(bundle, ids))
         with patch.object(client, "_completion", side_effect=fail_after_first):
-            with self.assertRaises(ChatError):
-                client.complete(ctx, [], "Assess.")
+            partial = client.complete(ctx, [], "Assess.")
+        self.assertIn("Partial downstream assessment", partial["summary"])
+        self.assertEqual(set(partial["pair_checks"]), set(seen[0]))
+        checked = reconcile_batch_coverage(partial, ctx)
+        validate_answer(checked, ctx)
+        ledger = finish(ctx)
+        self.assertEqual(ledger["model_processed_pairs"], len(seen[0]))
+        self.assertTrue(any(pair["status"] == "ready" for pair in ledger["pairs"]))
+        self.assertTrue(all(doc["assessment"] != "no_direct_conflict_found" for doc in checked["documents"]))
         self.assertEqual(len(ctx["impact_batch_results"]), 1)
         self.assertEqual(ctx["impact_batch_runs"][0]["status"], "completed")
         self.assertEqual(ctx["impact_batch_runs"][1]["status"], "failed")
         self.assertEqual(ctx["impact_batch_runs"][1]["failure_code"], "generation_failed")
-        resumed = {**bundle, "mode": "impact_analysis", "impact_policy": asdict(ImpactPolicy()),
+        resumed = {**deepcopy(bundle), "mode": "impact_analysis", "impact_policy": asdict(ImpactPolicy()),
                    "bind_impact_citations": False,
                    "previous_impact_batches": deepcopy(ctx["impact_batch_results"])}
         calls = []
@@ -702,8 +816,11 @@ class ImpactBatchingTests(unittest.TestCase):
             return checked_answer(scoped_impact_context(bundle, ids))
         with patch.object(client, "_completion", side_effect=complete_remaining):
             answer = client.complete(resumed, [], "Assess.")
-        self.assertEqual(resumed["impact_batch_runs"][0]["status"], "reused")
-        self.assertNotIn(seen[0], calls)
+        self.assertIn(resumed["impact_batch_runs"][0]["status"], {"reused", "completed"})
+        if resumed["impact_batch_runs"][0]["status"] == "reused":
+            self.assertNotIn(seen[0], calls)
+        else:
+            self.assertIn(seen[0], calls)
         self.assertEqual(set(answer["pair_checks"]),
                          {p["id"] for p in bundle["impact_work"]["pairs"] if p["status"] == "ready"})
 

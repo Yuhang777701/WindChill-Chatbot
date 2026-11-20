@@ -6,8 +6,8 @@ import os
 
 @dataclass(frozen=True)
 class ContentPolicy:
-    max_documents: int = 12
-    max_children: int = 10
+    max_documents: int = 50
+    max_children: int = 50
     format_bytes: dict[str, int] = field(default_factory=lambda: {
         ".doc": 20 * 1024 * 1024, ".docx": 20 * 1024 * 1024,
         ".xlsx": 20 * 1024 * 1024, ".xls": 20 * 1024 * 1024,

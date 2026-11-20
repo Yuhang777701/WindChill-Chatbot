@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from analysis import tokens
+from analysis import tokens, word_diff
 from diagnostics import CURRENT, attach, observed, selection_run, stage, task_run
-from llm import ANSWER_SCHEMA, ChatError, ModelClient, bound_comparison_schema, response_schema
+from llm import ANSWER_SCHEMA, COMPARISON_SCHEMA, ChatError, ModelClient, bound_comparison_schema, response_schema
 from retrieval import HybridEvidenceIndex, change_neighbors, change_query
 from qa_structure import QAPolicy
 from comparison_work import ComparisonPolicy
@@ -76,15 +76,13 @@ def validate_shape(value: Any, schema: dict, path: str = "answer") -> None:
             raise ChatError(f"Invalid model answer: missing supporting source evidence at {path}.")
         for index, item in enumerate(value):
             validate_shape(item, schema["items"], f"{path}[{index}]")
-    elif kind == "string" and (
-        len(value.strip()) < schema.get("minLength", 0) or len(value) > schema.get("maxLength", 12000)
-    ):
+    elif kind == "string" and (len(value.strip()) < schema.get("minLength", 0) or len(value) > schema.get("maxLength", 12000)):
         raise ChatError(f"Invalid model answer: text length is out of bounds at {path}.")
 
 
 def validate_comparison(answer: dict, context: dict) -> None:
+    validate_shape(answer, bound_comparison_schema(context["changes"]))
     changes = {change["id"]: change for change in context["changes"]}
-    validate_shape(answer, bound_comparison_schema(changes.values()))
     accounted: set[str] = set()
     counts: Counter[str] = Counter()
     for group in answer["change_groups"]:
@@ -115,10 +113,9 @@ def validate_comparison(answer: dict, context: dict) -> None:
         accounted.update(ids)
         counts[group["kind"]] += 1
     if accounted != set(changes):
-        raise ChatError("Comparison omitted changes: " + ", ".join(sorted(set(changes) - accounted)) + ".",
-                        code="comparison_coverage_incomplete")
-    if counts["substantive"] > 6 or any(counts[kind] > 1 for kind in ("administrative", "editorial", "uncertain")):
-        raise ChatError("Group related changes: at most six main themes and one group per secondary kind.")
+        raise ChatError("Comparison omitted changes: " + ", ".join(sorted(set(changes) - accounted)) + ".")
+    if any(counts[kind] > 1 for kind in ("administrative", "editorial", "uncertain")):
+        raise ChatError("Present each secondary kind in one group; keep independent substantive requirements separate.")
 
 
 def bind_comparison_sources(answer: dict, context: dict) -> dict:
@@ -206,16 +203,21 @@ def validate_answer(answer: dict, context: dict) -> None:
     reported_changes = {item["change_id"] for item in answer["parent_changes"]}
     for doc in answer["documents"]:
         own = {key for key, source in source_by_id.items() if source["document_id"] == doc["document_id"]}
-        if context.get("impact_policy"):
-            if not set(doc["citations"]).issubset(own) or any(
-                not set(area["citations"]).issubset(own) for area in doc["relevant_areas"]
-            ):
-                raise ChatError("Document citations and relevant areas must cite only their own downstream version.", 422)
-            if not own and doc["assessment"] != "insufficient_evidence":
-                raise ChatError("Missing child evidence cannot clear a downstream document.", 422)
-        if own and not own.intersection(doc["citations"]):
-            raise ChatError("A downstream document must cite its own source evidence.", 422)
+        unprocessed = (
+            doc["document_id"] in context.get("impact_unprocessed_document_ids", set())
+            and doc["assessment"] == "insufficient_evidence"
+            and not doc["citations"] and not doc["relevant_areas"]
+            and not doc["potential_impacts"]
+        )
+        if own and not own.intersection(doc["citations"]) and not unprocessed:
+            raise ChatError("A document assessment did not cite its own source version.")
+        if context.get("impact_policy") and not set(doc["citations"]).issubset(own):
+            raise ChatError("Document assessments may cite only their own downstream version.", 422)
+        if not own and doc["assessment"] != "insufficient_evidence":
+            raise ChatError("A document without retrieved evidence must be marked insufficient evidence.")
         for index, area in enumerate(doc["relevant_areas"], 1):
+            if context.get("impact_policy") and not set(area["citations"]).issubset(own):
+                raise ChatError("Relevant areas may cite only their own downstream version.", 422)
             if not own.intersection(area["citations"]):
                 raise ChatError(
                     f"Relevant area {index} for {doc['document_id']} must cite that downstream document's "
@@ -529,9 +531,9 @@ class EvidenceIndex:
                 "version_source": self.data["scenario"]["version_source"],
                 "relationship_source": self.data["scenario"]["relationship_source"],
                 "missing_references": self.data["missing_references"],
-                "changes": parent_changes, "comparison_diffs": {
-                    change["id"]: change["diff"] for change in selected_changes if "diff" in change
-                }, "documents": [], "required_document_ids": [],
+                "changes": parent_changes, "documents": [], "required_document_ids": [],
+                "comparison_diffs": {change["id"]: word_diff(change["old_text"], change["new_text"])
+                                     for change in parent_changes if change["kind"] == "substantive"},
                 "coverage": [], "change_evidence": [], "sources": list(sources.values()),
                 "retrieval_method": "Deterministic paragraph and word diff; model summarizes supplied changes.",
             }
@@ -856,7 +858,7 @@ class ChatService:
                 "answer": None, "error": None, "validation_errors": [],
             }
             failure: ChatError | None = None
-            context = None
+            context: dict | None = None
             try:
                 if mode == "auto" and not document_id and plan is None:
                     catalog = {
@@ -941,12 +943,23 @@ class ChatService:
                 context["strict_comparison_coverage"] = self.strict_comparison_coverage
                 context["bind_impact_citations"] = self.bind_impact_citations
                 if context.get("impact_policy"):
+                    latest_comparison = next((
+                        work for old_turn in reversed(session["turns"])
+                        if (work := old_turn.get("comparison_work"))
+                        and set(work.get("computed_change_ids", [])) == {
+                            change["id"] for change in self.data["changes"]
+                        }
+                    ), None)
+                    if latest_comparison and not latest_comparison.get("complete"):
+                        context["parent_comparison_pending"] = len(latest_comparison.get("pending_ids", []))
                     request_key = context["impact_work"]["request_key"]
-                    context["previous_impact_batches"] = next((
-                        batch["results"] for old_turn in reversed(session["turns"])
-                        if (batch := old_turn.get("impact_batch_progress"))
-                        and batch.get("request_key") == request_key
+                    prior_batches = next((
+                        progress["results"] for old_turn in reversed(session["turns"])
+                        if (progress := old_turn.get("impact_batch_progress"))
+                        and progress.get("request_key") == request_key
+                        and isinstance(progress.get("results"), dict)
                     ), {})
+                    context["previous_impact_batches"] = prior_batches
                 turn["mode"] = context["mode"]
                 turn["requested_mode"] = mode
                 turn["selected_document_id"] = document_id
@@ -980,9 +993,9 @@ class ChatService:
                 elif context["mode"] == "change_summary" and self.comparison_policy is not None:
                     from comparison_work import comparison_request_key, interpret, shadow
                     turn["comparison_shadow"] = shadow(self.data["parents"]["old"], self.data["parents"]["new"])
-                    key = comparison_request_key(context, self.client, question.strip(), self.comparison_policy)
-                    previous_work = next((work for t in reversed(session["turns"])
-                                          if (work := t.get("comparison_work")) and work.get("request_key") == key), None)
+                    request_key = comparison_request_key(context, self.client, question.strip(), self.comparison_policy)
+                    previous_work = next((t["comparison_work"] for t in reversed(session["turns"])
+                                          if t.get("comparison_work", {}).get("request_key") == request_key), None)
                     answer, comparison_report, validation_context = interpret(
                         context, self.client, history, question.strip(),
                         policy=self.comparison_policy, previous=previous_work,
@@ -997,14 +1010,23 @@ class ChatService:
                 else:
                     answer = self.client.complete(context, history, question.strip())
                 try:
-                    if context.get("impact_policy") and not context.get("impact_blocked"):
+                    if context.get("impact_policy") and context.get("parent_comparison_pending"):
+                        answer["limitations"] = [*answer.get("limitations", []),
+                            f"Parent comparison has {context['parent_comparison_pending']} uninterpreted "
+                            "differences. This downstream assessment covers only the selected raw parent "
+                            "changes and cannot establish complete revision impact."]
+                    if context.get("impact_batch_runs"):
+                        from impact_work import reconcile_batch_coverage
+                        answer = reconcile_batch_coverage(answer, context)
+                    elif context.get("impact_policy") and not context.get("impact_blocked"):
                         from impact_work import bind_checks
                         answer = bind_checks(answer, context)
                     if context["mode"] == "change_summary" and comparison_report is None:
                         answer = bind_comparison_sources(answer, context)
                     validate_answer(answer, validation_context)
                 except ChatError as error:
-                    if summary_result is not None or comparison_report is not None:
+                    if summary_result is not None or comparison_report is not None \
+                            or context.get("impact_batch_runs"):
                         raise
                     turn["validation_errors"].append(str(error))
                     correction_history = [
@@ -1030,7 +1052,8 @@ class ChatService:
                     try:
                         if context["mode"] == "change_summary":
                             answer = bind_comparison_sources(answer, context)
-                        if context.get("impact_policy") and not context.get("impact_blocked"):
+                        if context.get("impact_policy") and not context.get("impact_blocked") \
+                                and not context.get("impact_batch_runs"):
                             from impact_work import bind_checks
                             answer = bind_checks(answer, context)
                         validate_answer(answer, context)

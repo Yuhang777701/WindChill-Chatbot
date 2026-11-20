@@ -356,7 +356,7 @@ Accept: application/json
 
 ## 11. 需要同事或管理员确认的信息
 
-1. **认证**：Python/后端应用应采用什么批准的认证方式？怎样体现最终用户身份和权限？具体问题见[后端认证问题文档](./WINDCHILL-WRS-SERVER-AUTH-QUESTIONS.zh-CN.md)。
+1. **认证**：Python/后端应用应采用什么批准的认证方式？怎样体现最终用户身份和权限？具体认证方式需向 Windchill 管理员确认。
 2. **域版本**：开发应固定哪个 DocMgmt 版本？Product Management、Change Management 后续分别使用哪个版本？
 3. **关系**：已知父子文档在界面中的关系名称是什么？是否对应标准结构或 `SeaDocumentReferenceLink`？RoleA/RoleB 和导航方向如何定义？
 4. **版本**：本次查到 AC.3 为 `Released (Prod Rel)`、AD.8 为 `Released (Inactive)`；业务上应选用哪些 iteration、如何解释 AD 的非活动状态？关系指向什么身份？“最新已发布”的权威解析规则是什么？

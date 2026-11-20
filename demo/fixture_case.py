@@ -15,7 +15,14 @@ HISTORICAL = {"QPR00029_N.docx", "RQIDC001_AY.docx"}
 
 
 def historical_extract(path: Path, role: str, root: Path) -> dict:
-    if path.exists() or path.parent != root / "child_document" or path.name not in HISTORICAL:
+    legacy = root / "child_document"
+    test_doc = root / "test_documents"
+    if path.exists() or path.name not in HISTORICAL:
+        return extract(path, role)
+    child_dir = path.parent
+    in_legacy_children = child_dir == legacy
+    in_test_children = test_doc in child_dir.parents and child_dir.name == "children"
+    if not (in_legacy_children or in_test_children):
         return extract(path, role)
     snapshot = json.loads((FIXTURES / (path.stem + ".json")).read_text(encoding="utf-8"))
     document = snapshot["document"]

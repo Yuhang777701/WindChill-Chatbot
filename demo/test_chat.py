@@ -242,10 +242,11 @@ class GroundingTests(unittest.TestCase):
         self.assertIn("D2000034047", context["missing_references"])
         validate_answer(answer_for(context), context)
 
-    def test_focused_scope_and_actual_365_day_evidence(self) -> None:
-        context = self.index.context("Does the Cloud System exception affect RQIDC001_AY and its 365 days extension?")
-        self.assertEqual(context["required_document_ids"], ["RQIDC001_AY"])
-        self.assertTrue(any("365 days" in source["text"] for source in context["sources"] if source["document_id"] == "RQIDC001_AY"))
+    def test_focused_scope_and_actual_da_maximum_life_evidence(self) -> None:
+        context = self.index.context("Does the Cloud System exception affect RQIDC001_AV and its DA maximum life?")
+        self.assertEqual(context["required_document_ids"], ["RQIDC001_AV"])
+        self.assertTrue(any("90 days" in source["text"] and "60 days" in source["text"]
+                            for source in context["sources"] if source["document_id"] == "RQIDC001_AV"))
         for source in context["sources"]:
             document = self.index.documents[source["document_id"]]
             block = next(block for block in document["blocks"] if block["id"] == source["anchor"])
@@ -260,12 +261,13 @@ class GroundingTests(unittest.TestCase):
         self.assertEqual(context["documents"], [])
 
     def test_document_qa_retrieves_sources_without_impact_cards(self) -> None:
-        context = self.index.context("What does RQIDC001_AY say about extensions up to 365 days?")
+        context = self.index.context("What does RQIDC001_AV say about DA maximum life?")
         self.assertEqual(context["mode"], "document_qa")
         self.assertEqual(context["required_document_ids"], [])
         self.assertEqual(context["documents"], [])
         self.assertTrue(context["sources"])
-        self.assertTrue(any("365 days" in source["text"] for source in context["sources"]))
+        self.assertTrue(any("90 days" in source["text"] and "60 days" in source["text"]
+                            for source in context["sources"]))
 
     def test_exact_parent_version_is_not_mixed_with_other_revision(self) -> None:
         for document_id in ("ST1126-2_AC", "ST1126-2_AD"):
@@ -277,12 +279,12 @@ class GroundingTests(unittest.TestCase):
 
     def test_explicit_mode_and_scope_override_auto_detection(self) -> None:
         context = self.index.context(
-            "Explain the impact section.", mode="document_qa", document_id="RQIDC001_AY",
+            "Explain the impact section.", mode="document_qa", document_id="RQIDC001_AV",
         )
         self.assertEqual(context["mode"], "document_qa")
         self.assertEqual(context["changes"], [])
         self.assertEqual(context["documents"], [])
-        self.assertEqual([doc["id"] for doc in context["retrieved_documents"]], ["RQIDC001_AY"])
+        self.assertEqual([doc["id"] for doc in context["retrieved_documents"]], ["RQIDC001_AV"])
 
     def test_specific_parent_change_and_unique_coverage(self) -> None:
         context = self.index.context("Analyze CHG-11 impact on all seven documents.")
@@ -300,7 +302,7 @@ class GroundingTests(unittest.TestCase):
             with self.subTest(question=question), self.assertRaises(ChatError):
                 self.index.context(question)
         with self.assertRaisesRegex(ChatError, "different file"):
-            self.index.context("Explain RQIDC001_AY duration", document_id="ST1126-2_AD")
+            self.index.context("Explain RQIDC001_AV duration", document_id="ST1126-2_AD")
         with self.assertRaises(ChatError):
             self.index.context("Analyze CHG-99 impact")
 
@@ -341,9 +343,9 @@ class GroundingTests(unittest.TestCase):
                     validate_answer(answer, context)
 
     def test_followup_keeps_the_explicit_document_scope(self) -> None:
-        context = self.index.context("What should change in this document?", "Review RQIDC001_AY")
-        self.assertEqual(context["required_document_ids"], ["RQIDC001_AY"])
-        context = self.index.context("Now assess all seven downstream documents.", "Review RQIDC001_AY")
+        context = self.index.context("What should change in this document?", "Review RQIDC001_AV")
+        self.assertEqual(context["required_document_ids"], ["RQIDC001_AV"])
+        context = self.index.context("Now assess all seven downstream documents.", "Review RQIDC001_AV")
         self.assertEqual(len(context["required_document_ids"]), 7)
 
     def test_unknown_citation_rejected(self) -> None:
@@ -457,7 +459,7 @@ class ComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ChatError, "preserve"):
             validate_answer(answer, self.context)
 
-    def test_too_many_main_groups_and_repeated_secondary_kinds_are_rejected(self) -> None:
+    def test_independent_main_groups_allowed_but_secondary_kinds_stay_grouped(self) -> None:
         for kind in ("substantive", "editorial"):
             context = {**self.context, "changes": [
                 change for change in self.context["changes"] if change["kind"] == kind
@@ -468,7 +470,10 @@ class ComparisonTests(unittest.TestCase):
                 "after": "Updated wording.", "change_ids": [change["id"]],
                 "citations": change["old_sources"] + change["new_sources"],
             } for change in context["changes"]]
-            with self.subTest(kind=kind), self.assertRaises(ChatError):
+            if kind == "editorial":
+                with self.assertRaises(ChatError):
+                    validate_answer(answer, context)
+            else:
                 validate_answer(answer, context)
 
     def test_insertions_and_deletions_only_require_the_existing_side(self) -> None:
@@ -522,7 +527,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(schema["name"], "revision_comparison")
         self.assertNotIn("documents", schema["schema"]["properties"])
         self.assertNotIn("citations", schema["schema"]["properties"]["change_groups"]["items"]["properties"])
-        self.assertIn("at most SIX", payload["messages"][0]["content"])
+        self.assertIn("without a fixed group count", payload["messages"][0]["content"])
         evidence = json.loads(payload["messages"][1]["content"].split("\n", 1)[1])
         self.assertTrue(all("old_text" not in change and "action" not in change for change in evidence["changes"]))
         self.assertEqual(len(evidence["changes"]), 14)
@@ -725,8 +730,8 @@ class SessionTests(unittest.TestCase):
             {"change_ids": ["CHG-999"]}, {"query": " "}, {"clarification": None},
             {"mode": "clarification"}, {"mode": "conversation", "change_ids": ["CHG-01"]},
             {"mode": "impact_analysis", "document_ids": ["ST1126-2_AD"]},
-            {"mode": "change_summary", "document_ids": ["RQIDC001_AY"]},
-            {"document_ids": ["RQIDC001_AY", "RQIDC001_AY"]},
+            {"mode": "change_summary", "document_ids": ["RQIDC001_AV"]},
+            {"document_ids": ["RQIDC001_AV", "RQIDC001_AV"]},
         ):
             with self.subTest(update=update):
                 client = mock_model_client()
@@ -778,8 +783,8 @@ class SessionTests(unittest.TestCase):
         client.plan.side_effect = [
             {"mode": "change_summary", "document_ids": ["ST1126-2_AC", "ST1126-2_AD"], "change_ids": ["CHG-11"],
              "query": "Summarize CHG-11.", "clarification": ""},
-            {"mode": "impact_analysis", "document_ids": ["RQIDC001_AY"], "change_ids": ["CHG-11"],
-             "query": "How does CHG-11 affect RQIDC001_AY?", "clarification": ""},
+            {"mode": "impact_analysis", "document_ids": ["RQIDC001_AV"], "change_ids": ["CHG-11"],
+             "query": "How does CHG-11 affect RQIDC001_AV?", "clarification": ""},
         ]
         client.complete.side_effect = lambda context, history, question: answer_for(context, model_response=True)
         with tempfile.TemporaryDirectory() as directory:
@@ -795,7 +800,7 @@ class SessionTests(unittest.TestCase):
             turn = result["turns"][-1]
             self.assertEqual(turn["mode"], "impact_analysis")
             self.assertEqual({pair["change_id"] for pair in turn["change_evidence"]}, {"CHG-11"})
-            self.assertEqual({pair["document_id"] for pair in turn["change_evidence"]}, {"RQIDC001_AY"})
+            self.assertEqual({pair["document_id"] for pair in turn["change_evidence"]}, {"RQIDC001_AV"})
             self.assertEqual(turn["revision_changes"], [])
 
     def test_router_transport_failure_is_saved_without_answer_call(self) -> None:
@@ -1295,6 +1300,17 @@ class HttpTests(unittest.TestCase):
                 urlopen(self.url + path)
             self.assertEqual(raised.exception.code, 404)
 
+    def test_retired_browser_bridge_routes_are_unavailable(self) -> None:
+        with self.assertRaises(HTTPError) as raised:
+            urlopen(self.url + "/api/browser/script")
+        self.assertEqual(raised.exception.code, 404)
+        request = Request(self.url + "/api/browser/connect", data=b"{}",
+                          headers={"Content-Type": "application/json"})
+        with self.assertRaises(HTTPError) as raised:
+            urlopen(request)
+        self.assertEqual(raised.exception.code, 404)
+        self.assertNotIn("Access-Control-Allow-Origin", raised.exception.headers)
+
     def test_cross_origin_and_old_source_snapshot_are_rejected(self) -> None:
         body = json.dumps({"case_id": self.service.data["case_id"]}).encode()
         request = Request(self.url + "/api/sessions", data=body, headers={
@@ -1337,7 +1353,7 @@ def serve_browser_fixture(port: int = 8766) -> None:
             }
         if "maximum duration" in question.lower():
             return {
-                "mode": "document_qa", "document_ids": ["RQIDC001_AY"], "change_ids": [],
+                "mode": "document_qa", "document_ids": ["RQIDC001_AV"], "change_ids": [],
                 "query": question, "clarification": "",
             }
         return original_route(question, catalog, history)

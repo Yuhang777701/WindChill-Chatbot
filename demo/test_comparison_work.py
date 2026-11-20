@@ -6,10 +6,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 from analysis import compare
-from chat import ChatService, EvidenceIndex
+from chat import ChatService, EvidenceIndex, bind_comparison_sources, validate_comparison
 from comparison_work import ComparisonPolicy, batches, interpret, shadow
 from documents import extract
-from llm import ChatError, ModelClient, ModelConfig
+from llm import ChatError, ModelClient, ModelConfig, comparison_coverage_schema, response_schema
 from test_diagnostics import case_data
 from test_structure import package, paragraph
 
@@ -80,6 +80,35 @@ class ComparisonWorkTests(unittest.TestCase):
     def model(self):
         return Mock(config=ModelConfig("synthetic-test-only"), complete=Mock(side_effect=answer),
                     synthesize_comparison=Mock(side_effect=synthetic_synthesis))
+
+    def test_large_comparison_preserves_every_raw_id_through_batches_and_synthesis(self):
+        context = self.context(many_changes(130))
+        report = None
+        for _ in range(12):
+            final, report, validated_scope = interpret(
+                context, self.model(), [], "Compare", policy=ComparisonPolicy(), previous=report)
+            if report["complete"]:
+                break
+        self.assertTrue(report["complete"])
+        self.assertEqual(len(report["computed_change_ids"]), 130)
+        self.assertEqual(len(report["model_interpreted_ids"]), 130)
+        self.assertFalse(report["pending_ids"])
+        self.assertGreater(len(report["batches"]), 1)
+        validate_comparison(final, validated_scope)
+
+    def test_independent_requirements_are_not_forced_into_six_themes(self):
+        context = self.context(many_changes(8))
+        changes = [change for change in context["changes"] if change["kind"] == "substantive"]
+        groups = [{"title": change["id"], "before": "Original distinct rule.",
+                   "after": "Updated distinct rule.", "change_ids": [change["id"]]}
+                  for change in changes]
+        raw = {"title": "Distinct requirements", "summary": "Each changed rule is separately mapped.",
+               "change_groups": groups, "limitations": [], "follow_up_questions": []}
+        self.assertEqual(response_schema(context)["properties"]["change_groups"]["maxItems"], 8)
+        self.assertEqual(len(comparison_coverage_schema(context)["properties"]["coverage"]["properties"]), 8)
+        bound = bind_comparison_sources(raw, context)
+        validate_comparison(bound, context)
+        self.assertEqual(len(bound["change_groups"]), 8)
 
     def test_new_numeric_disposition_precedes_unchanged_threshold_and_caption_edit(self):
         changes = [

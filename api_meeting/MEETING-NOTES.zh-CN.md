@@ -155,7 +155,7 @@ Windchill 按登录用户的权限返回数据
 
 - [OAuth 配置记录](./OauthDetails.txt)（含敏感配置；不要复制 Secret 到本文或 Git）
 - [项目 WRS API 调研](../WINDCHILL-WRS-API.md)
-- [项目 Demo 说明](../WINDCHILL-CHATBOT-DEMO.md)
+- [当前 Demo 使用说明](../demo/README.md)
 
 ## 7. 2026-11-06 验证启动与环境阻塞
 

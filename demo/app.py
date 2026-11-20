@@ -11,14 +11,12 @@ from urllib.parse import parse_qs, urlsplit
 from analysis import build
 from chat import ChatService
 from documents import EXTRACTORS
-from fixture_case import HISTORICAL, historical_extract
 from storage import SQLiteStore, VectorStore
 from state_config import state_directory
 from llm import ChatError, ModelClient, ModelConfig
 from oauth_probe import BASE, MAX_CALLBACK_BYTES, Config, ProbeError, parse_callback
 from retrieval import HybridEvidenceIndex, LazyHybridEvidenceIndex
 from wrs_chat import WrsConversation, empty_case
-from wrs_bridge import MAX_BRIDGE_BYTES, BrowserBridge, bridge_script
 from wrs_oauth import OAuthConnection
 
 DEMO = Path(__file__).resolve().parent
@@ -26,31 +24,32 @@ ROOT = DEMO.parent
 
 
 def _historical_children() -> dict[str, dict]:
-    """Offline demo: resolve historical scenario revisions (e.g. RQIDC001_AY) from test
-    snapshots when the exact revision is not on disk. This is build-time only and keeps
-    analysis.build production-pure; it honours the same contract fixture_case uses."""
+    from fixture_case import HISTORICAL, historical_extract
+
     resolved: dict[str, dict] = {}
     scenario = json.loads((DEMO / "scenario.json").read_text(encoding="utf-8"))
+    child_dir = ROOT / "test_documents" / scenario["case_dir"] / "children" \
+        if scenario.get("case_dir") else ROOT / "child_document"
     for name in scenario["children"]:
-        if name in HISTORICAL and not (ROOT / "child_document" / name).exists():
-            resolved[name] = historical_extract(ROOT / "child_document" / name, "child", ROOT)
+        if name in HISTORICAL and not (child_dir / name).exists():
+            resolved[name] = historical_extract(child_dir / name, "child", ROOT)
     return resolved
 
 
-def generate(*, state_dir: Path | None = None) -> dict:
+def generate(*, state_dir: Path | None = None, historical_fixtures: bool = False) -> dict:
     directory = state_dir if state_dir is not None else state_directory()
+    historical = _historical_children() if historical_fixtures else {}
+    print(f"Local case source: {len(historical)} historical test snapshots; "
+          "other documents from original files", flush=True)
     data = build(
         ROOT, DEMO, document_store=SQLiteStore(directory / "content.sqlite3"),
-        extracted=_historical_children(),
+        extracted=historical or None,
     )
+    data["source_mode"] = "historical_test_fixtures" if historical else "original_files"
     web = DEMO / "web"
     web.mkdir(exist_ok=True)
     payload = json.dumps(data, ensure_ascii=False, indent=2)
     (web / "report.json").write_text(payload, encoding="utf-8")
-    (web / "data.js").write_text(
-        "window.IMPACT_DATA = " + payload.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + ";\n",
-        encoding="utf-8",
-    )
     print(
         f"Built {len(data['changes'])} change hunks, "
         f"{len(data['children'])} children, {len(data['pairs'])} review pairs.",
@@ -62,7 +61,6 @@ def generate(*, state_dir: Path | None = None) -> dict:
 class LocalHandler(SimpleHTTPRequestHandler):
     service: ChatService | None = None
     conversation: WrsConversation | None = None
-    bridge: BrowserBridge | None = None
     oauth: OAuthConnection | None = None
     retrieval_configuration: dict = {}
 
@@ -76,13 +74,9 @@ class LocalHandler(SimpleHTTPRequestHandler):
         return self.service
 
     def __init__(self, *args, **kwargs):
-        self.browser_cors = False
         super().__init__(*args, directory=str(DEMO / "web"), **kwargs)
 
     def end_headers(self) -> None:
-        if self.browser_cors and self.bridge:
-            self.send_header("Access-Control-Allow-Origin", self.bridge.origin)
-            self.send_header("Vary", "Origin")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -149,40 +143,9 @@ class LocalHandler(SimpleHTTPRequestHandler):
             self.oauth.report_error(error)
         self.redirect("/")
 
-    def check_browser_origin(self) -> BrowserBridge:
-        if self.bridge is None:
-            raise ChatError("The existing-browser bridge is not enabled.", 404)
-        allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
-        if self.headers.get("Host") not in allowed or self.headers.get("Origin") != self.bridge.origin:
-            raise ChatError("Only the configured Windchill page can use the browser bridge.", 403)
-        self.browser_cors = True
-        return self.bridge
-
-    def do_OPTIONS(self) -> None:
-        try:
-            if urlsplit(self.path).path not in {"/api/browser/connect", "/api/browser/poll", "/api/browser/result"}:
-                raise ChatError("Not found.", 404)
-            self.check_browser_origin()
-            self.send_response(204)
-            self.send_header("Access-Control-Allow-Methods", "POST")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-        except ChatError as error:
-            self.json_response({"error": str(error)}, error.status)
-
     def do_GET(self) -> None:
         try:
             path = urlsplit(self.path).path
-            if path == "/api/browser/script" and self.bridge:
-                self.check_browser_origin()
-                script = bridge_script(self.bridge.base, self.server.server_port).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/javascript; charset=utf-8")
-                self.send_header("Content-Length", str(len(script)))
-                self.end_headers()
-                self.wfile.write(script)
-                return
             if (
                 self.oauth and path in {"/", "/index.html"}
                 and self.headers.get("Sec-Fetch-Mode") == "navigate"
@@ -198,9 +161,6 @@ class LocalHandler(SimpleHTTPRequestHandler):
             if self.conversation:
                 if path == "/api/status":
                     acquisition = self.conversation.status()
-                    if self.bridge:
-                        acquisition.update(self.bridge.status())
-                        acquisition["connection_mode"] = "existing_browser"
                     if self.oauth:
                         acquisition.update(self.oauth.status())
                     self.json_response({
@@ -275,18 +235,13 @@ class LocalHandler(SimpleHTTPRequestHandler):
             if path == "/callback":
                 self.oauth_callback()
                 return
-            browser_action = path in {"/api/browser/connect", "/api/browser/poll", "/api/browser/result"}
-            bridge = None
-            if browser_action:
-                bridge = self.check_browser_origin()
-                if path != "/api/browser/connect":
-                    bridge.authorize(self.headers.get("Authorization", "").removeprefix("Bearer "))
-            else:
-                self.check_origin()
+            self.check_origin()
+            if path not in {"/api/sessions", "/api/chat", "/api/oauth/logout"}:
+                raise ChatError("Not found.", 404)
             if self.headers.get_content_type() != "application/json":
                 raise ChatError("Content-Type must be application/json.", 415)
             length = self.headers.get("Content-Length", "")
-            limit = MAX_BRIDGE_BYTES if path == "/api/browser/result" else 32000
+            limit = 32000
             if not length.isdigit() or not 0 < int(length) <= limit or self.headers.get("Transfer-Encoding"):
                 raise ChatError(f"The request body is missing or exceeds {limit} bytes.", 413)
             self.connection.settimeout(30)
@@ -296,17 +251,6 @@ class LocalHandler(SimpleHTTPRequestHandler):
                 raise ChatError("The request body is not valid JSON.", 400) from None
             if not isinstance(payload, dict):
                 raise ChatError("The JSON request must be an object.", 400)
-            if bridge is not None:
-                if path == "/api/browser/connect":
-                    self.json_response(bridge.connect(), 201)
-                elif path == "/api/browser/poll":
-                    self.json_response(bridge.poll(
-                        wait=True, token=self.headers.get("Authorization", "").removeprefix("Bearer "),
-                    ))
-                else:
-                    bridge.submit(payload)
-                    self.json_response({"accepted": True})
-                return
             if path == "/api/oauth/logout" and self.oauth:
                 self.check_auth_idle()
                 self.oauth.close()
@@ -422,6 +366,8 @@ def create_service(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Document impact chatbot; localhost only")
     parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--historical-fixtures", action="store_true",
+                        help="Local demo only: substitute validated test snapshots for missing historical originals")
     parser.add_argument("--port", type=int, help="Local-file mode defaults to 8765; OAuth WRS chat requires 8501.")
     parser.add_argument("--wrs-chat", action="store_true", help="Chat-driven document metadata, API relations, comparison and impact")
     parser.add_argument("--windchill-url", default="https://windchilldev.seagate.com/Windchill")
@@ -435,10 +381,11 @@ def main() -> None:
         parser.exit(1, f"State configuration failed: {error}\n")
     if args.wrs_chat and args.build_only:
         parser.error("--build-only is for the existing local-file scenario, not interactive WRS mode")
+    if args.wrs_chat and args.historical_fixtures:
+        parser.error("--historical-fixtures cannot be used with live WRS chat")
     port = args.port if args.port is not None else 8501 if args.wrs_chat else 8765
     if args.wrs_chat and (port != 8501 or args.windchill_url.rstrip("/") != BASE):
         parser.error("OAuth WRS chat requires port 8501 and the approved windchilldev server.")
-    LocalHandler.bridge = None
     LocalHandler.oauth = None
     LocalHandler.conversation = None
     if args.wrs_chat:
@@ -460,7 +407,11 @@ def main() -> None:
             bounded_analysis=True,
         )
     else:
-        data = generate(state_dir=directory)
+        try:
+            data = generate(state_dir=directory, historical_fixtures=args.historical_fixtures)
+        except FileNotFoundError as error:
+            parser.exit(1, f"Missing local original: {error.filename}. Supply the exact scenario version "
+                           "or use --historical-fixtures for a labelled test-only demonstration.\n")
         if args.build_only:
             return
         LocalHandler.service = create_service(data, state_dir=directory)
@@ -482,8 +433,6 @@ def main() -> None:
             print("\nStopped.")
         finally:
             if LocalHandler.conversation:
-                if LocalHandler.bridge:
-                    LocalHandler.bridge.close()
                 LocalHandler.conversation.close()
             if LocalHandler.oauth:
                 LocalHandler.oauth.close()

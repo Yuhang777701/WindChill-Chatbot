@@ -4,265 +4,11 @@ A local, English-language Windchill document chatbot. WRS chat queries any visib
 
 For a Chinese explanation of the architecture, Python modules, revision comparison and downstream impact analysis, see [当前架构与实现说明](./ARCHITECTURE.zh-CN.md).
 
-## Roadmap execution status (2026-11-16)
+## Current status
 
-Phase 0's code-based [extensibility review](../docs/PHASE0_REVIEW.md) and
-[current architecture](../docs/ARCHITECTURE.md) are written. The design covers
-unified acquisition, pluggable extraction, verified turn evidence, SQLite storage
-interfaces and evaluation, without changing production code or retrieval.
+This is a local demonstrator, not a business approval tool. Version comparison may require multiple requests; its whole-document conclusion is unavailable until all batches and final synthesis pass validation. Downstream impact checks require exact parent and child evidence; failed or deferred checks are incomplete, never proof of no impact. Legacy saved comparisons without a continuation flag can still be resumed.
 
-The initial test gate failed because the original QPR00029 N / RQIDC001 AY files
-are absent. Comparing retained extracted text established that the current M/AV
-files are **not identical**: QPR00029 has 147 versus 144 blocks (three differing
-groups); RQIDC001 has 665 versus 659 (47 groups). In particular, AY's tested
-365-day extension clause is not in AV. They were not silently relabeled.
-
-At the user's request, historical N/AY blocks are now frozen under
-[`tests/fixtures`](../tests/fixtures). The test-only [fixture loader](./fixture_case.py)
-uses those checksum-validated snapshots only when the exact original is missing.
-Every pre-existing assertion and the historical scenario remain unchanged.
-Separate current-environment tests verify M/AV extraction and AV's actual DA
-Request wording, without asserting a 365-day clause. **All 261 tests passed**
-after this change. Production extraction never uses historical test fallbacks;
-the original local-file startup still needs its exact scenario files.
-
-Phases 1-4 are implemented. After the shared-original storage correction, the
-full suite passed **322 tests**; Phase 5 S0 passed **340 tests**, and S1
-independent structural sidecars passed **360 tests**. S2 independent summaries
-passed **382 tests**, including 22 new summary regressions. S3 structured QA
-passed **396 tests**, including 14 new closure/follow-up regressions. S4 shadow
-comparison passed **409 tests**, including 13 new comparison regressions. S5
-paired impact evidence passed **429 tests**, including 20 new regressions.
-Final transport hardening adds two summary regressions: **431/431 tests pass
-in 96.964 seconds**; all 71 new S2-S5 tests pass. Synthetic browser smoke covers
-the four task panels and summary/comparison retries without page errors.
-The paired impact transport and its local validation now share one compact
-schema (single `#/$defs/source_id` enum + `#/$defs/pair_check`); `bind_checks`
-expands the refs for the local structural validator and still enforces exact
-parent-change/child binding semantically. This resolved a live 81457273
-`unsupported value at pair_checks...child_rule.source_ids[0]` rejection on the
-generic pair-policy path (ST1126's SN-sampled profile was unaffected). Full
-suite: **540 Python tests pass**. Phase 2's real
-Excel/FMEA business acceptance remains pending as described below. Phase 4's
-three-mode baseline is saved in [Evaluation](#evaluation). Phase 5 S0-S5 are
-implemented offline at that checkpoint; S6's original gate and its then-missing
-evidence/authorization are recorded under
-[the execution instructions](../PHASE5_EXECUTION.md).
-See [current progress](../docs/PHASE5_PROGRESS.md); online/business acceptance
-is separate from unit-test completion. The
-[implementation report](../docs/PHASE5_IMPLEMENTATION_REPORT.md) records limits,
-retained-input results, precise changed files and live acceptance still required.
-Historical acceptance results below are not claims of current business accuracy.
-
-### Authorized demo hardening
-
-**Current offline gate: 563/563 Python tests pass.** Earlier real localhost WRS
-acceptance covers summary, hybrid QA, comparison and a joint-evidence impact
-review. This supersedes the historical offline-only status above, not its facts.
-
-Impact generation uses **character-budgeted batching** so that large documents do
-not exceed the model timeout: ready pairs are partitioned by summed
-`budget.pair_characters` into batches of at most `ImpactPolicy.max_characters`
-(35k) and two pairs. Each batch exposes only its selected changes, pair evidence,
-child documents, coverage and sources to the model; citations to other pairs or
-child versions are rejected. Each batch is generated as a scoped `_completion`
-call, and the per-batch answers are merged (`impact_work._merge_impact_answers`), keeping the schema's
-`summary` a string. Disposition/threshold pairs run first (priority is not severity).
-Each batch records IDs, count, evidence/pair characters, attempts, elapsed time and
-status. Retryable generation/validation failures get one retry on that batch only;
-validated batch responses are retained in the conversation turn on failure and
-reused for the same request/evidence/model identity after revalidation. The merged
-answer still passes `bind_checks` and final answer validation; missing cited child
-rules must be insufficient_evidence, and unsupported Critical/High claims are
-rejected. An HTTP 504 can still leave the worker running; wait for its status to
-clear rather than resubmitting. See [impact_work.py](./impact_work.py) and the
-ROADMAP progress log. RAG/retrieval logic is unchanged.
-
-Known live limitation: on 81457273 the full downstream impact turn (retrieval +
-multiple batched model calls + binding) can exceed the 280s `/api/chat` cap in
-`wrs_chat.ask` (`future.result(timeout=280)`, surfacing as HTTP 504 "WRS is still
-processing"), and a Windchill OAuth read returned HTTP 500 mid-retrieval. The
-batching fix is validated by unit/regression tests; the end-to-end live impact for
-this specific document is not yet confirmed. Restarting the server also drops the
-in-memory MSAL token (requires sign-in again), and stale server processes can
-hold port 8501; `busy=True` after an HTTP timeout may indicate the worker is still running.
-
-The user's subsequent implementation approval includes the existing company
-embedding service and necessary local parsing/OCR tools. Normal WRS QA and
-Parent-change/Child candidate retrieval now use **lazy keyword + embedding hybrid
-retrieval**, not the previous forced lexical-only factory. Routing, metadata,
-whole-document summary and deterministic comparison do not trigger document
-embedding. Startup/status distinguish configured retrieval from actual task use.
-Embedding failure is explicit; it does not silently become a lexical-only answer.
-
-Long original blocks are embedded through 1,600-character windows (200-character
-overlap), mapped back to the unchanged original block/citation before evidence
-selection. Vectors are shared by exact source/model/text/policy identity and reused
-across conversations/restarts; no conversation original copies are introduced.
-A 200-page PDF is parsed page-by-page, indexed through bounded windows, and queried
-through selected evidence rather than sent whole to the model. Whole-document
-summary instead processes ordered windows with explicit call/time/output bounds;
-unfinished windows remain partial/pending and can be retried. These mechanisms do
-not certify complete extraction, OCR accuracy or semantic summary completeness.
-
-Impact context no longer copies every ancestor section body. It preserves mapped
-headings, whole small leaf sections, detected qualifications and headers; large/
-unknown windows remain provisional. Complete candidate groups must fit both
-parent sides and child context together. Budgets have not been increased.
-The impact panel's continuation button repeats the **same question/scope**,
-reuses exact validated earlier checks and admits unfinished pairs. Items whose
-mandatory evidence cannot fit remain pending, not "no impact"; narrow explicit
-child/change scope when needed. Old answers and citations remain historical.
-Continuation is an explicit saved-turn API/UI action; it verifies the identical
-question and current exact scope and skips model routing. A fresh natural-language
-repeat may route differently.
-
-| Demonstration already executed through the normal application | Result |
-|---|---|
-| FMITW015 D.6 whole-document summary | 51.981 s; two generated windows, 6,115 retained characters processed, 16 validated claims including body; semantic completeness unlabelled |
-| 81440885 J.3 targeted QA | 23.312 s; real 134-page PDF, actual hybrid retrieval, 32 original sources; bounded/provisional context |
-| ST1126-2 AC.4 -> AD.9 comparison | 69.286 s; 24 deterministic changes, 18 model-interpreted, six secondary changes not interpreted |
-| Only CHG-20 x RPSGL001 AC.6 | 52.369 s; both parent sides and child body; `review_required`, not an automatically certified business conclusion |
-| Continue the saved impact task | 0.547 s; one reused check, zero new generation/embedding calls |
-
-Suggested narrow demo prompts (enter directly in the browser):
-
-- `Summarize document FMITW015 D.6, including purpose, scope, procedure, conditions and exceptions.`
-- `What is the stated purpose in document 81440885 J.3? Answer only this question using the document.`
-- `Compare ST1126-2 AC.4 and AD.9.`
-- `Analyze only CHG-20 from ST1126-2 AC.4 to AD.9 against child RPSGL001 AC.6.`
-
-For the last task, use the continuation button to retain exact scope. The prompt
-examples are guidance, not a guarantee of a particular stochastic router answer.
-Original successful Chinese requests/results remain in private retained sessions.
-
-Data readiness: ST1126-2 parents/seven children and 81440885 parents/three children
-all parse. For 81453343, AP.5 and ten children parse, but AN.3 and
-D0000399409 C.6 still return upstream Dev HTTP 500. The full eleven-child group
-needs explicit bounded batches. Do not present either failed read or unprocessed
-budget work as "no impact". Details:
-[live validation](../docs/PHASE5_VALIDATION_REPORT.md).
-
-### Unified content acquisition and continuity
-
-New whole-document summary routing uses explicit `document_summary`, not the
-metadata-only runner or old overview sampling. Targeted download-and-explain
-questions retain content QA; old saved QA plans remain replayable.
-QA and comparison/impact preparation share [content.py](./content.py) and the
-DOC/DOCX extractor registry; existing Word text and citation anchors are unchanged.
-Extraction errors identify the selected document and actual failure.
-
-Summaries keep unknown content in original-mapped windows. Each target has a
-processing status and unfinished-window reasons; body, history and administrative
-claims are displayed separately. Retry reuses unchanged successful units. The
-export includes the ledger. Processing `complete` is **not** a certificate of
-semantic completeness; topic retention remains unlabeled. Limits and timeout
-semantics are documented in [architecture](../docs/ARCHITECTURE.md#s2-summary-execution).
-Summary input budgets measure actual adapter JSON-body bytes, not tokens;
-summary calls use provider-default temperature without a hidden retry. Successful
-unit reuse also checks provider/model, endpoint hash and prompt policy.
-The new [offline evaluator](./evaluate_summaries.py) checks batch/single planned
-coverage only and writes private reports outside Git. It makes no model calls.
-
-Application QA now uses the [versioned structural policy](./qa_structure.py):
-hybrid candidates plus section/ancestor/header context, or bounded
-unknown windows. Every selected document has visible status. Necessary context
-that exceeds budget produces explicit insufficiency instead of a definitive
-model answer. Fresh body/section follow-ups reselect evidence; explanation-only
-follow-ups may reuse the old answer. Structure completeness and answer business
-correctness remain distinct; no reranker or model switch is introduced.
-
-Comparison keeps every original deterministic change. New shadow alignment is
-diagnostic only; duplicate/moved/unmatched sections are not silently assumed
-equivalent. The browser shows computed versus model-interpreted scope, pending
-work and prior batch explanations. One bounded batch is interpreted per run;
-retry advances to the next without rewriting old turns. Oversized hunks remain
-pending. XLSX still uses physical rows, not an inferred business key.
-
-Paired impact generation sends a compact shared response schema; exact
-document/version and pair-specific citations are validated by the server.
-In comparison reports, changed numeric slider-disposition limits are
-prioritized for interpretation. Before/after citations and the complete raw
-diff remain available on demand, separate from the key findings.
-
-Impact analysis now records each Parent-change × Child pair: evidence ready,
-explicitly model-checked, missing content, no candidates, reference only or
-budget pending. Both parent versions/conditions and exact child clauses are
-bound before a conclusion is accepted. The visible work ledger is separate from
-the unchanged assessment values. Missing/unprocessed evidence is not no impact;
-valid source IDs are not a certificate of business judgment accuracy.
-
-Verified metadata, relations and cited content persist independently of recent
-answer summaries and are supplied to conversation and follow-up routes too.
-These records retain their historical identity/time: they do not prove a new
-download, current permission or latest live version. The model evidence budget
-reports omissions rather than treating omitted facts as unverified/absent.
-
-Optional positive-integer process environment settings, loaded at startup:
-`WC_MAX_CONTENT_DOCUMENTS` (12), `WC_MAX_IMPACT_CHILDREN` (10),
-`WC_MAX_DOC_BYTES` / `WC_MAX_DOCX_BYTES` (20 MiB),
-`WC_MAX_PACKAGE_ENTRIES` (5,000), `WC_MAX_UNPACKED_BYTES` (64 MiB),
-and `WC_MAX_COMPARISON_CHANGES` (40). Read-only metadata task budgets are
-independent. Malformed configuration fails explicitly. Restart after changes.
-The 40-change setting still guards legacy direct preparation. Application-created
-bounded analysis retains all changes and uses the separate 20-change
-interpretation batch, leaving oversized or unprocessed work visibly pending.
-
-Final retained-input checks leave the three historical source controls exact
-and all 363 actual state files, 12 shared originals and frozen evaluation assets
-unchanged. Seven-summary planning now includes all 1,921 retained blocks /
-95,644 characters in 28 windows, with batch/single selection parity. No real
-summary was generated in this implementation round. On the retained impact
-control, only one of 168 pairs is evidence-ready; five have no lexical candidates
-and 162 exceed the joint-context budget. None is model-checked or cleared.
-One of the two retained QA requests is blocked for known missing required
-context. These limitations need explicit validation, not an accuracy claim.
-
-### Word, Excel and PDF evidence
-
-Actual content bytes select the extractor, not an assumed Word extension.
-DOC/DOCX retain their existing paragraph text/anchors. XLSX produces sheet/row
-blocks with column names, including merged-header context for FMEA-style tables.
-Sparse and hidden rows remain inspectable; formulas/external links never execute
-and missing cached formula results are labeled. PDF evidence cites actual
-page/paragraph locations. Legacy binary XLS is detected by its OLE workbook
-stream and parsed read-only with sheet/physical-row anchors. Neither XLS nor XLSX
-executes macros, formulas or external links; cached values do not prove freshness.
-Encrypted/unsupported files fail explicitly.
-
-Optional **local** PDF OCR uses Tesseract plus pypdfium2/Pillow; document images
-are not uploaded to an OCR service. Set `WC_PDF_OCR=1` and, when needed,
-`WC_TESSERACT_CMD` to the local executable. Missing tools/languages, timeouts,
-unreadable pages and exhausted bounds are explicit, not invented text.
-Defaults: English, 150 DPI (maximum 300), 50 OCR pages, 16 million pixels/page,
-80 million total, 30 seconds/page and four million OCR text characters.
-OCR evidence is a separate parser-policy representation; historical native
-blocks/citations remain unchanged. OCR accuracy and visual completeness need
-verification against the original.
-Policy `pdf-ocr-2` prefers native text with at least 200 non-whitespace characters
-(`WC_PDF_OCR_MIN_NATIVE_CHARS`), prioritizes image-only pages and retains native
-blocks with explicit visual-gap warnings if optional OCR cannot fit. Native
-`pdf-1` is unchanged. The 50-page OCR bound means a 200-page all-scan PDF is not
-silently treated as fully processed.
-
-Revision comparison and impact preparation accept all registered formats,
-including Word/PDF parents with Excel children. Excel changes are deterministic
-per sheet/physical row, not inferred by the model. Library previews and original
-downloads use the registered format list and retain their real source locations.
-
-Additional startup settings: `WC_MAX_XLSX_BYTES` / `WC_MAX_PDF_BYTES` (20 MiB),
-`WC_XLSX_HEADER_ROWS` (1; merged headers are also recognized),
-`WC_MAX_SHEET_ROWS` (100,000), `WC_MAX_SHEET_COLUMNS` (1,024),
-`WC_MAX_PDF_PAGES` (2,000). Verify complex header detection against the original.
-
-Real Word and PDF inputs were extracted in tests, and synthetic cross-format
-cases pass. At the Phase 2 checkpoint, no real Excel sample or authorized local
-copy of D2000050524 A.5, D2000050811 A.4 or D0000463883 B.9 was available. The
-later live storage scan now includes all three exact FMEA versions. Their
-generated summaries and business acceptance have **not been revalidated** in
-this storage correction; file availability alone is not acceptance.
-
-The original documents stay unchanged. Local Python code extracts evidence and compares revisions. When a question is sent, selected excerpts and recent conversation context are sent to the configured model. This is **not an offline model**.
+Offline regression status: **565/565 Python tests passed**. This does not verify live 81440885 comparison or 81457273 impact against the Windchill/model service; OAuth HTTP 500 remains an upstream failure when it occurs.
 
 ## Quick start
 
@@ -294,7 +40,7 @@ Original local-file mode (not the normal WRS demo):
 
 Python 3.10+ is required. From the project root:
 
-The repository does not include original business documents, conversation history or real credentials. The explicitly frozen historical N/AY test fixtures are the exception for retained extracted source text. Obtain the original inputs through an authorized channel and place them in the root-level `parent_document` and `child_document` folders using the filenames in [`scenario.json`](./scenario.json). Production local startup requires every exact scenario original; legacy tests and developer evaluation alone may use the historical fallback described above.
+The repository does not include original business documents, conversation history or real credentials. The explicitly frozen historical N/AY test fixtures are the exception for retained extracted source text. Obtain the original inputs through an authorized channel and place them under `test_documents/<case_dir>` (parents) and `test_documents/<case_dir>/children` (children) using the filenames in [`scenario.json`](./scenario.json), whose `case_dir` key names the subfolder. Local startup now requires every exact scenario original by default. For an explicitly synthetic demonstration only, pass `--historical-fixtures` to substitute validated historical text snapshots for the missing legacy N/AY original texts. The startup log, generated report and local UI identify this mode; it cannot be combined with `--wrs-chat`. The scenario names the current re-uploaded M/AV files; the frozen N/AY fixtures are only used as the opt-in historical fallback, never as a silent replacement.
 
 ```powershell
 python -m pip install -r .\demo\requirements.txt --index-url https://pypi.tuna.tsinghua.edu.cn/simple
@@ -330,7 +76,7 @@ The main program loads the existing Git-ignored OAuth configuration described
 below; model credentials still come from the separate model configuration.
 OAuth WRS chat requires the approved `windchilldev` server and port 8501.
 The original local-file mode remains on port 8765 and does not require OAuth.
-The former `--wrs-chat --port 8767` bridge startup is no longer the normal path.
+The former browser-bridge startup and endpoints have been retired.
 
 Tokens, account cache and pending login state remain in backend memory. MSAL
 silently renews an expiring access token when possible; interaction-required
@@ -475,7 +221,7 @@ Default comparisons select the latest two distinct **letter revisions**, then th
 
 A direct request such as `list the recent 2 versions of 81457273` uses the named document as the only root and refreshes its Windchill version metadata without asking the model to select a document. This uses the same latest-two-major-revisions rule; it does not download the files. Other phrasings and multi-document requests still use the normal routing and validation.
 
-Revision comparison now tries **one whole-document interpretation first**. It sends all substantive change IDs, titles and exact changed spans with nearby text in a bounded 45,000-character evidence packet; unmodified source blocks remain local. The whole-document response schema now requires a `coverage` assignment for **each** substantive change ID; the server converts those assignments to groups, binds citations from the original old/new snapshot, and rejects missing/duplicate IDs, mixed categories, or incorrect source membership. If coverage is incomplete, it requests at most one full replacement with the validator feedback; a second omission remains an explicit error, never a partial conclusion. Changed spans are never clipped to fit the packet; if all changes do not fit (or there are more than 40), it falls back to category-grouped bounded batches and a final synthesis. The 60-word-per-side validator that rejected an otherwise schema-bounded final synthesis was removed; the existing 1,000-character schema limit still applies. If a batch is needed, continuation updates the **same comparison turn** rather than adding another copy of the question; the browser offers pause/resume. Until all batches and synthesis pass validation, only progress and the original deterministic diff are shown. Failed or oversized changes are never reported as interpreted. Compact changed-span context is not the full clause or table: verify material scope/exception claims against the expandable original diff and cited source before relying on them. This redesign has only been validated offline; the live `81457273 AA.5 → AB.3` answer has not been re-run.
+Revision comparison now tries **one whole-document interpretation first**. It sends all substantive change IDs, titles and exact changed spans with nearby text in a bounded 45,000-character evidence packet; unmodified source blocks remain local. The whole-document response schema now requires a `coverage` assignment for **each** substantive change ID; the server converts those assignments to groups, binds citations from the original old/new snapshot, and rejects missing/duplicate IDs, mixed categories, or incorrect source membership. If coverage is incomplete, it requests at most one full replacement with the validator feedback; a second omission remains an explicit error, never a partial conclusion. Changed spans are never clipped to fit the packet; if all changes do not fit (or there are more than 40), it falls back to category-grouped bounded batches and a final synthesis. The 60-word-per-side validator that rejected an otherwise schema-bounded final synthesis was removed; the existing 1,000-character schema limit still applies. If a batch is needed, continuation updates the **same comparison turn** rather than adding another copy of the question; the browser offers pause/resume. Until all batches and synthesis pass validation, only progress and the original deterministic diff are shown. Failed or oversized changes are never reported as interpreted. Related differences may be grouped when the evidence supports it, but independent rules are no longer forced into six themes; every raw change ID remains separately accounted for. Impact batches are validated with their own source scope, merged without incompatible full-schema rebinding, and saved for exact-source continuation after a partial failure; restored potential impacts keep their original pair-to-child citation mapping. Compact changed-span context is not the full clause or table: verify material scope/exception claims against the expandable original diff and cited source before relying on them. The live `81457273 AA.5 → AB.3` retry completed with 23/23 computed changes interpreted, 0 pending, and a full browser-rendered comparison. This confirms the structural validation path, not the business accuracy of each model interpretation.
 
 Relation queries no longer click or scrape Document Tree. `WrsClient.tree()` requests Structure XML using the verified `VersionID`, validates direct paths/root/link IDs and access-rights flags, then queries the returned exact OR IDs through WRS to obtain number, version and state. UI **downstream** means where-used (`ancestors`); **upstream** means used documents (`descendants`). These labels describe the structural query, not universal business impact. The response records both UI and API directions, root version, source, time and coverage.
 
@@ -489,9 +235,8 @@ python .\demo\app.py --wrs-chat
 
 Open <http://localhost:8501/>. Use the sign-in button on the chat page. The
 [OAuth transport](./wrs_oauth.py) handles read-only requests and token renewal;
-it does not export passwords or cookies. The old [in-page connector](./wrs_bridge.js)
-and bridge tests are retained for historical regression coverage, but normal
-startup does not enable its routes or instantiate a browser bridge.
+it does not export passwords or cookies. The browser bridge, its cross-origin
+routes and connector script have been removed; OAuth is the supported WRS path.
 
 Examples:
 
@@ -544,11 +289,11 @@ The router can now choose `tool_task`, rather than forcing multiple documents in
 
 This is a finite, model-authored read plan with result-dependent execution, not an unrestricted autonomous agent. Existing revision comparison, first-layer impact analysis, file acquisition, citation checking and their limits are unchanged. Browsing another relationship layer does **not** perform another layer of impact analysis. No framework migration, embeddings or OAuth work is included.
 
-Run the API/bridge/library and browser-UI regression tests without the historical business-document fixture set:
+Run the API/OAuth/library regression tests without the historical business-document fixture set:
 
 ```powershell
 Set-Location .\demo
-python -m unittest test_oauth_probe test_wrs_oauth test_wrs test_wrs_chat test_wrs_bridge test_library test_wrs_tasks test_chat.RoutingTransportTests
+python -m unittest test_oauth_probe test_wrs_oauth test_wrs test_wrs_chat test_library test_wrs_tasks test_chat.RoutingTransportTests
 ```
 
 The older `test_chat.SessionTests` and `ComparisonTests` require every exact input named in `scenario.json`, including `QPR00029_N.docx`; a differently versioned file is not a valid substitute.
@@ -560,7 +305,7 @@ Read-only development-server acceptance checks on 2026-11-09:
 - CC0302 AE.4 primary content was acquired through DocMgmt v5, extracted for cited Q&A and persisted in the Document Library. The saved original was 1,811,685 bytes and passed SHA-256 verification.
 - Phase-one acceptance repeated the CC0302 refresh in Chinese: the answer acknowledged the current metadata check and new download. An English follow-up explicitly reused the library copy and reported that no live refresh occurred.
 - A fresh ST1126-2 AC.4-to-AD.9 comparison generated source-backed groups with exact old/new citations. The subsequent first-layer impact run produced seven downstream assessments, using the two parent versions and seven downstream originals; all nine saved files passed checksum verification. These are potential-impact assessments, not approved business changes.
-- The phase-one focused suite (`test_wrs`, `test_wrs_chat`, `test_wrs_bridge`, `test_library` and `test_chat.RoutingTransportTests`) passed all 86 tests, including browser-backed checks.
+- The phase-one focused suite historically included the retired browser-bridge tests; current regression coverage targets OAuth, WRS, library and chat routes.
 - Composable-task live acceptance queried all seven supplied versions in one request: RPSGL001 AC.6 → 10, RQIDC001 AV.4 → 39, FMITW015 D.6 → 0, QPR00029 M.8 → 3, D0000153955 AH.3 → 11, CC0302 AE.4 → 0, and 10404100 V.4 → 0 direct downstream documents. The task recorded 7/7 successful operations and 22 source API requests, with no original-content downloads.
 - A Chinese follow-up composed counting all seven with listing only the four nonempty roots: 11/11 operations across two steps, with 63 per-root list entries available in the evidence card. These entries are not a deduplicated recursive total. Server restart and page reload retained the tasks, progress and lists; the same composed query also succeeded after restart.
 - The expanded focused suite passed all 106 tests, including 20 read-task tests covering complete scope, result-dependent steps, exact versions, item failures, authentication stops, budgets, resume/restart, bounded model context, original metadata timestamps and the browser evidence tables.
@@ -618,7 +363,7 @@ This verifies acquisition, classification, coverage and source navigation, **not
 
 The earlier `--browser-files`, `--wrs-bundle` and standalone `--wrs` experiments have been retired. The supported WRS path documented here is the conversational `--wrs-chat` mode above; the separate legacy modes are no longer available.
 
-For server-side authentication questions and verification limits, see the [WRS API reference](../WINDCHILL-WRS-API.md) and the [administrator authentication questions](../WINDCHILL-WRS-SERVER-AUTH-QUESTIONS.zh-CN.md).
+For server-side authentication questions and verification limits, see the [WRS API reference](../WINDCHILL-WRS-API.md); confirm the approved authentication mechanism with the Windchill administrator.
 
 ## Seagate GenAI configuration
 
@@ -654,7 +399,7 @@ Document questions and change-impact analyses use separate retrieval paths. Docu
 
 The customer-facing impact report shows **Parent document key changes**, **Downstream impact by document**, and **Recommended checks and next steps**, in that order. The first section reuses all key changes from the preceding saved comparison of the exact same parent versions, with the original citations. Without a matching comparison it labels available diff topics as such, not as interpreted changes. Each downstream document shows its judgement tag and keeps detailed evidence expandable; the verbose conclusion paragraph is not repeated per document. Partial assessments name the changes still awaiting checks and do not imply no impact. Internal ledgers and the JSON export are unchanged. Frontend regression checks can run with `node --test .\demo\test_impact_report.cjs` from the repository root.
 
-Revision comparisons now have a separate prompt, schema and renderer. The model receives only substantive old/new evidence, groups it into at most six themes, keeps reference/terminology/requirement categories separate, and contrasts Before / After in at most 60 words per side. Added or removed named document references must be identified by their exact document number and title from the cited text, not just counted. The server binds exact sources from the selected change IDs, adds deterministic administrative/editorial/uncertain groups, and verifies that every scoped raw change appears exactly once. Replacements must retain both old and new sources; additions/deletions retain the side that exists. The UI shows only the **key changes** count, followed by **Inspect all N text differences**, without a coverage fraction. There is no separate Other changes panel: administrative/editorial differences remain in the full diff and exported data. Uncertain text retains its verification notice. Source binding establishes structural traceability, not semantic correctness. Older saved answers remain readable.
+Revision comparisons now have a separate prompt, schema and renderer. The model receives only substantive old/new evidence, groups supported related differences without a fixed theme count, keeps reference/terminology/requirement categories separate, and contrasts Before / After within the schema's 1,000-character limit per side. Added or removed named document references must be identified by their exact document number and title from the cited text, not just counted. The server binds exact sources from the selected change IDs, adds deterministic administrative/editorial/uncertain groups, and verifies that every scoped raw change appears exactly once. Replacements must retain both old and new sources; additions/deletions retain the side that exists. The UI shows only the **key changes** count, followed by **Inspect all N text differences**, without a coverage fraction. There is no separate Other changes panel: administrative/editorial differences remain in the full diff and exported data. Uncertain text retains its verification notice. Source binding establishes structural traceability, not semantic correctness. Older saved answers remain readable.
 
 The response schema restricts citations to the current evidence bundle and each downstream document's relevant areas to that document's own excerpts. Document recommendations require nonempty citations. If an answer fails local validation, the same model can receive **one** correction request containing the validation feedback and unchanged evidence. The replacement must pass all checks; otherwise the turn remains an explicit error. Authentication, quota and connection failures are not automatically retried. Correction diagnostics are saved in `validation_errors` and successful corrections are labeled in the UI. An automatic turn uses one routing call (30-second timeout), then at most two answer calls; a clarification needs only the routing call. The browser allows 290 seconds for routing, retrieval and completion. Embedding requests have a 30-second timeout. Multi-document overviews use a larger output budget and prioritize at most three supported impacts per document; this is not exhaustive clearance.
 
@@ -716,7 +461,7 @@ they identify a project input or generated browser file:
 |---|---|
 | Original Word files | Parent and child document folders outside the demo |
 | Scope and explicit file versions | [scenario.json](./scenario.json) |
-| Extracted paragraphs, hashes, diffs and retrieval coverage | Generated `web/report.json` and `web/data.js` |
+| Extracted paragraphs, hashes, diffs and retrieval coverage | Generated `web/report.json` (the UI uses `/api/case` rather than a second JavaScript payload) |
 | Embedding vectors | Private local binary cache at `embeddings/`; manifest invalidates when the case or model changes |
 | Reusable local extracted documents and per-block vectors | `content.sqlite3`; exact source/version, parser and endpoint/model/text identities |
 | Reusable WRS extracted blocks and historical document references | Tables in `wrs-chat/library/library.sqlite3`, shared by acquisition, preview and retained snapshots |
@@ -935,19 +680,9 @@ python -m unittest discover -s .\demo -p 'test*.py' -v
 
 Focused tests cover real document extraction, parent diffs, citation integrity, complete requested coverage, provider-specific configuration, DeepSeek JSON mode, conversation persistence, explicit error handling, and local API restrictions. They do not measure business accuracy of a live model.
 
-The Phase 4 full suite passed **303 tests** in 103.341 seconds. Fifteen new
-evaluation tests cover metric arithmetic, invalid cases, source/version checks,
-structured evidence locations, unchanged production ranking, persistent reports
-and the offline/live command boundary. See [Evaluation](#evaluation) for the
-separate embedding-only baseline.
+The offline suite checks source/version identity, exact pair citations, partial-result safety, saved comparison continuation, WRS task execution, storage and API errors. The current 561 tests include parameterized cases across 26 Python test modules: comparison/change grouping, impact/evidence, WRS/OAuth/tasks, storage/deduplication, extraction/formats, QA/summaries and retrieval evaluation. These remain regression-relevant; removing them wholesale would weaken exact-version and citation safeguards. Outdated assumptions in comparison/impact tests were updated (deferred vs pending, measured evidence budgets, schema-bounded comparison sides and partial batch outcomes), without deleting test coverage.
 
-Provider tests cover the Seagate gateway's request URL, model, token-limit parameter, schema mode, and explicit failures without endpoint fallback. They do not use the real `.env` token. The welcome screen now retains only the downstream-impact and revision-comparison cards; the 60-day example and document-question cards are removed, without removing those conversational capabilities.
-
-The citation fix passed **36 targeted grounding, provider, session and HTTP tests**. Regressions cover evidence-free greeting schemas, source-ID constraints, document-specific citations, one validated correction, rejection after a second invalid answer, and no retry on transport errors. The authorized live checks described above are separate from fixture-based tests.
-
-At the earlier citation checkpoint, the suite passed **95 tests**, including cache checksums/invalidation, exact-version routing, per-change impact citations, grouped comparison coverage, independent theme categories, exact word limits, deterministic source binding, one bounded correction and legacy-history compatibility. Historical real calls verified scoped Q&A, targeted and seven-document impact, and revision summaries; these are connectivity/source-linkage checks, not business-accuracy guarantees. The current comparison implementation also has a separately authorized live browser check using the user's original parent-version question.
-
-The final live acceptance call was blocked by gateway HTTP 429 (rate/quota), so it is not reported as a final model-quality pass. An isolated, explicitly labeled UI fixture verified the final comparison renderer, full change accounting, source navigation, history restoration, QA/impact rendering, error display and narrow-screen layout without live model requests.
+Gaps: browser continuation is not exercised by a JavaScript runner in this environment, the unused alternative `run_impact_batches` helper has no direct tests, and synthetic model/transport tests cannot prove live business accuracy or successful OAuth reads. Run the full offline suite before reporting a release result; validate live 81440885 and 81457273 separately when authenticated access is available.
 
 VS Code command palette → **Tasks: Run Task**:
 
@@ -1053,149 +788,6 @@ impact correctness. Five incomplete developer labels do not establish precision
 or general accuracy; expand them with process-owner judgments and real FMEA
 examples before making quality claims. No chunking, ranking, thresholds, fusion,
 embedding text or reranking was changed.
-
-## Phase 5 S0: diagnostics and offline task replay
-
-[Diagnostics](./diagnostics.py) adds a context-local observer to existing calls.
-New turns contain `diagnostics` with independent task/run IDs, exact environment,
-number, version, original hash and object identity; stage timings/statuses;
-ranking, expansion and final-source counts; character budgets and measurable
-omissions; and actual/configured retrieval policy. No prompt, question, source
-text, credential, authorization header or raw exception message is added to this
-diagnostic object. Document identities are still sensitive metadata: redact
-before sharing. Existing business turn/source content is not a diagnostic export.
-
-- Stages distinguish `success`, `failed`, `not_executed` and `not_applicable`.
-  Overview summaries, comparisons and metadata-only answers explicitly mark
-  retrieval `not_applicable`; configured embeddings do not prove a retrieval call.
-- Timings are inclusive and nested, not additive. Retries retain their attempt
-  count and failed-attempt count; they do not create new retry policies.
-- Provider token counts are `reported` only when supplied; absent usage is
-  `unknown`, and missing individual counters are null/unknown. No token estimates
-  are made. The total input-token budget remains `unknown`, not a guessed limit.
-- Lexical/hybrid eligibility, Top-K, seed/neighbor expansion and character/item
-  caps remain unchanged. No extra model, embedding or Windchill calls are made.
-
-[Task evaluation](./evaluate_tasks.py) is separate from the Phase 4 retrieval
-harness. [Synthetic format examples](./task_evaluation/cases.example.json) cover
-summary, QA, comparison and impact with task-specific quality fields. Unannotated
-fields remain `unlabeled`; even supplied judgments remain `not_evaluated` until an
-appropriate scorer or business review is provided. Retrieval Recall is not a
-summary/impact quality score. The examples describe contracts, not live cases or
-a new corpus runner.
-
-To replay one authorized saved turn from the project root, substitute its exact
-IDs and choose a new output file outside retained state and Git:
-
-```powershell
-& '.\.venv\Scripts\python.exe' '.\demo\evaluate_tasks.py' `
-  --directory '.\demo\state\wrs-chat' `
-  --session '<32-hex-existing-session-id>' `
-  --turn '<32-hex-existing-turn-id>' `
-  --report "$env:TEMP\wc-s0-redacted-report.json" --redact
-```
-
-This only rehydrates verified historical references and recomputes selection
-from the saved plan. It does not reroute, download, parse, recompute diff, generate
-an answer or rerun citation validation. It opens SQLite read-only/immutable,
-refuses a live WAL or inconsistent identity, and refuses hybrid-vector rebuilding.
-Before/after inventories must match. Reports are exclusive-create; a parity
-mismatch is recorded with exit code 2, not presented as a quality pass.
-The existing state path/pin is unchanged; this command does not migrate state.
-
-Validation: **18 new S0 tests**, **226 related tests passed in 37.294 seconds**,
-then **340 full-suite tests passed in 89.697 seconds** with external network
-connections denied and test state isolated. The authorized seven-document
-summary failure and two historical QA turns reproduced the saved source
-IDs/order/text. The summary still has 21 seeds, 28 expanded blocks, 24 final
-sources and 526 text characters; it is deliberately not fixed in S0.
-All 363 retained-state files, 12 shared originals and the old retrieval baseline
-remain byte-identical to the pre-S0 inventory. Private inputs/reports are not
-added to Git.
-
-The new immutability regression also exposed repeated writes of an existing
-snapshot's `generated_at`. Equivalent snapshots now reuse the existing bytes;
-an identity collision stops explicitly without overwriting history. Unexpected
-errors cannot attach a new diagnostic to a previous turn. No deduplication
-identity, source ID, environment partition or selection algorithm is changed.
-
-## Phase 5 S1: independent derived structure, not a new answering strategy
-
-[Structure views](./structure.py) map existing immutable blocks to outline
-sections/paths, content roles and table/sheet/row/header associations. They are
-**not imported or consumed by routing, selection, ranking, embedding, diff,
-impact, prompts or final sources**. The only entry point is the explicit
-[offline builder](./build_structure.py); there is no automatic production write
-or path migration.
-
-- DOCX uses retained styles/locations first. An optional checksum-verified
-  original supplies style inheritance, outline levels, repeated table-header
-  flags and grid overlap. Its complete paragraph text/style/location sequence
-  must exactly match retained blocks before metadata can be used.
-- Roles are `body`, `revision_history`, `approval_cover`, `table_of_contents`,
-  `references` or `unknown`. Each inference records its evidence. Only exact
-  standalone labels on structural headings establish semantic section roles;
-  explicit semantic styles apply to individual blocks. There is no first-N
-  exclusion or substring-based revision-history region. Ambiguous unstyled
-  labels remain candidates, not invented sections or reliable boundaries.
-- XLSX keeps physical rows, including banners. Header associations verify the
-  existing embedded header projection against unique ordered native/merged cell
-  values and point back to retained row blocks. Repeated/ambiguous labels remain
-  unknown. They do not prove a business table boundary or data-row role.
-- DOC/PDF standalone Purpose/Scope/Procedure labels are low-confidence candidates
-  only. Hierarchy and semantic regions remain unknown; no DOC table recovery,
-  OCR, conversion, parser replacement or visual completeness claim is made.
-
-Cache keys include exact source origin/number/version/hash/object/document ID,
-parser version, an exact representation digest, structure policy version/rules
-and whether verified original metadata was available. Task roles do not redefine
-source identity. Historical parser options that were not saved remain unknown.
-Different environments/versions/policies cannot share a cache entry. Corrupt
-entries fail explicitly; `StructureCache.get_or_build(..., rebuild=True)` is an
-explicit derived-only rebuild, not an original-file rewrite.
-
-All ranges reference existing block IDs. Character offsets use **zero-based
-Python Unicode code points, start inclusive/end exclusive**, relative to the
-unchanged block text, not bytes or UTF-16 units. This version maps whole blocks;
-Unicode bounds, section ranges, ancestry, ordering and header references are
-validated. Unknown structure never removes a block.
-
-To build authorized retained views, substitute exact IDs and keep private
-outputs outside both retained state and the Git workspace:
-
-```powershell
-& '.\.venv\Scripts\python.exe' '.\demo\build_structure.py' `
-  --directory '.\demo\state\wrs-chat' `
-  --session '<32-hex-existing-session-id>' `
-  --turn '<32-hex-existing-turn-id>' `
-  --cache "$env:TEMP\wc-s1-structure-cache" `
-  --report "$env:TEMP\wc-s1-structure-report.json"
-```
-
-Sidecars can contain private heading text; do not commit them. The aggregate
-report omits raw body text and uses `classification_quality: unlabeled`.
-`confirmed_sections` counts mapped outline/style nodes, **not business-verified
-chapter accuracy**; `unknown_role_blocks` counts unclassified blocks.
-`unknown_table_header_blocks` counts mapped tables without reliable headers;
-`unrecoverable_table_structure_blocks` separately records DOC/PDF blocks whose
-table structure itself is unknown. A zero in the first field does not prove
-there are no tables.
-
-Validation: **20 new tests**, **107 related tests passed in 19.311 seconds**,
-then **360 full-suite tests passed in 108.924 seconds**, with external network
-blocked and test state isolated. Seven actual views rebuild byte-identically.
-The three S0 controls retain identical source IDs/order/text: summary 24/526
-sources/characters, QA 3/348 and QA 24/2250. All existing Python code, 363
-real-state files, 12 originals and old evaluation assets retain their pre-S1
-hashes. No private originals/conversations/sidecars are added to Git.
-
-All 1,921 retained blocks map back, but 1,429 roles remain unknown. In particular,
-FMITW015 P0045/P0047/P0085 match Purpose/Scope/Procedure as textual candidates;
-its 121-block DOC representation does not establish heading levels, ranges or
-complete Word content. At the S1 checkpoint S2-S6 had not started. The subsequent
-authorized S2-S5 implementation is recorded at the top of this guide; unknown
-regions remain in scope and business review/labels are still needed.
-**No real-summary quality improvement is claimed by the offline tests.**
 
 ## Main implementation files
 
