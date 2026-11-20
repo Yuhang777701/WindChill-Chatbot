@@ -238,8 +238,13 @@ def make_insights(changes: list[dict], children: list[dict]) -> list[dict]:
 def build(
     root: Path, demo_dir: Path, *, extracted: dict[str, dict] | None = None,
     document_store: DocumentStore | None = None,
+    scenario: dict | None = None,
 ) -> dict[str, Any]:
-    scenario = json.loads((demo_dir / "scenario.json").read_text(encoding="utf-8"))
+    # ``scenario`` may be supplied directly (e.g. library-discovered via
+    # library_discovery.to_scenario). When omitted we fall back to the on-disk
+    # scenario.json for backward compatibility with existing callers/tests.
+    scenario = scenario if scenario is not None else json.loads(
+        (demo_dir / "scenario.json").read_text(encoding="utf-8"))
     case_dir = scenario.get("case_dir")
     parent_dir = root / "test_documents" / case_dir if case_dir else root / "parent_document"
     child_dir = parent_dir / "children" if case_dir else root / "child_document"
