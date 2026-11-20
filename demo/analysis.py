@@ -58,9 +58,12 @@ def _approval_revision_change(old: str, new: str) -> bool:
     """
     text = f"{old}\n{new}"
     role = re.compile(
-        r"\b(?:Sr\.?\s+)?(?:Engineering|Process|PDG|Quality|QA)\s+\w+\b|"
-        r"\b(?:Director|Manager|Supervisor|Officer|Chief\s+Engineer|Team\s+Lead|"
-        r"(?:Sr\.?\s+)?Engineer)\b", re.I)
+        r"\bAppro(?:val|er|ved)?\s+by\b[^\n]*\b(?:Engineer|Director|Manager|Supervisor|"
+        r"Officer|Owner|Analyst|Specialist|Lead|Coordinator|Reviewer|Approver|Signatory)\b|"
+        r"\b(?:Engineering|Process|PDG|Quality|QA)\s+(?:Engineer|Director|Manager|"
+        r"Supervisor|Owner|Analyst|Specialist|Lead|Coordinator|Reviewer|Approver)\b|"
+        r"\b(?:Sr\.?\s+)?(?:Engineering\s+)?(?:Director|Manager|Supervisor|Officer|"
+        r"Chief\s+Engineer|Team\s+Lead|Engineer)\b", re.I)
     approval_heading = re.compile(
         r"\bAppro(?:val|er|ved)?\s+by\b|"
         r"\b(?:Sign-?off|Revision\s+[Hh]istory|Document\s+[Cc]ontrol|Approval\s+[Ss]heet|"

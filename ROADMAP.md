@@ -219,3 +219,29 @@ authentic originals (left uncommitted); `demo/peizhi.json` local provider config
 `parents["old"]` / `parents["new"]` `id` suffixes, so any case with letter-revision parents is
 handled by the same code and the fallback error message is generic. Full offline suite passes
 **561/561** after the change.
+
+### Reduce PDF page-stamp flood in impact analysis; defer noise for manual review (2026-11-20)
+
+Two changes focused on the four test documents (st1126-2, 81440885, 81453343, 81457273):
+
+- **Fixed approval over-classification root cause** in `analysis._approval_revision_change()`:
+  the greedy role regex `\b(?:Engineering|Process|PDG|Quality|QA)\s+\w+\b` matched `Process No:` /
+  `Process Title:` on every PDF page header, driving ~126 false `approval` changes on 81440885.
+  It now requires an actual role word after the department.
+- **`impact_work` defers page-furniture / revision-stamp changes away from the model** instead of
+  dropping them: any change with `change_priority(change, inventory) == 5` (text matches
+  `NOISE_TOKEN_HINTS` or a revision-history pattern) gets its pairs marked
+  `status="deferred"` / `reason="priority_5_noise_manual_review"` (`model_status="not_executed"`)
+  and is surfaced for human review in a new `deferred_noise` annex. Every raw CHG id stays in the
+  ledger and `requested_pairs`; nothing is silently deleted. Genuine changes (priority `0`–`3`)
+  still reach the model.
+
+Demonstrated effect on the real PDFs (generic comparison profile): 81440885 130 → ~10 model-reachable
+(120 deferred), 81453343 48 → ~18, 81457273 23 → ~14. ST1126-2 (verified profile) has **no**
+priority-5 reachable changes, so its genuine `uncertain` location differences still reach the model
+unchanged.
+
+Design note: a blanket "drop all priority-5" would have wrongly discarded 81440885's genuine Revision
+History change (CHG-02) and a "drop no-technical-unit" rule would have removed ST1126's real location
+additions — both are preserved and flagged instead. Full offline suite passes **562/562** (added
+`test_priority5_furniture_changes_are_deferred_for_manual_review_not_modeled`).

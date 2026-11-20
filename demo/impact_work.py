@@ -135,11 +135,17 @@ def context(
     }
     inventory = build_inventory(changes)
     changes = sorted(changes, key=lambda change: change_priority(change, inventory))
+    # Priority ordering: changes are processed in ascending priority. Priority-5
+    # (page furniture / revision stamps) changes stay in the ledger and get pair
+    # bookkeeping, but their pairs are flagged so they are not sent to the model.
     missing_targets = (
         missing_targets
         if missing_targets is not None
         else index.data.get("missing_children", [])
     )
+    change_priority_map = {
+        change["id"]: change_priority(change, inventory) for change in changes
+    }
     request_key = digest([
         asdict(policy),
         {
@@ -264,6 +270,17 @@ def context(
                 "business_quality": "unlabeled",
             }
             pairs.append(row)
+
+            if change_priority_map.get(change["id"]) == 5:
+                # Page furniture / revision-stamp blocks remain in the ledger and
+                # get pair bookkeeping, but are flagged for manual review and are
+                # never sent to the model for normal impact processing.
+                row.update(
+                    status="deferred",
+                    reason="priority_5_noise_manual_review",
+                    model_status="not_executed",
+                )
+                continue
 
             saved = prior.get(row["id"])
             if saved:
@@ -557,16 +574,34 @@ def context(
         "text_review": "Child acquisition failed; no content identity or no-impact conclusion was inferred.",
     } for document in unavailable)
 
+    deferred_noise_desc = [{
+        "change_id": change["id"],
+        "title": change["title"],
+        "category": change["category"],
+        "kind": _category_kind(change["category"]),
+        "priority": change_priority_map.get(change["id"]),
+        "reason": "priority_5_noise_manual_review",
+        "note": "Retained in the change ledger but not sent to the model; "
+                "page furniture/revision stamps may be bundled with content. "
+                "Review manually before treating as resolved.",
+        "old_text": change["old_text"],
+        "new_text": change["new_text"],
+        "blocks_affected": len(change.get("new_blocks", [])) + len(change.get("old_blocks", [])),
+    } for change in index.data["changes"]
+      if change_priority_map.get(change["id"]) == 5]
+
     if (trace := CURRENT.get()) is not None:
         trace.policy["impact_joint"] = asdict(policy)
         trace.selection.update(
             requested_pairs=len(pairs),
             joint_ready_pairs=ready_count,
             omissions=work["omissions"],
+            deferred_noise=len(deferred_noise_desc),
         )
 
     return {
         "mode": "impact_analysis",
+        "deferred_noise": deferred_noise_desc,
         "case_id": index.data["case_id"],
         "version_source": index.data["scenario"]["version_source"],
         "relationship_source": index.data["scenario"]["relationship_source"],

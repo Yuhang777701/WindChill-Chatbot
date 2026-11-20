@@ -91,6 +91,20 @@ Absent cited child rules cannot yield checked relationships. An incomplete prior
 parent comparison is disclosed as an impact-scope limitation. A 280s HTTP timeout does not clear the still-running worker's
 busy flag; worker submission failures do clear it. No retrieval code changed.
 
+Page-furniture / revision-stamp hunks inside a parent change are kept in the
+change ledger and inventory but are **not sent to the model**: `impact_work`
+flags any change whose `change_priority(change, inventory)` is `5` (its text
+matches `NOISE_TOKEN_HINTS` or a revision-history pattern) at the pair level,
+so its pairs carry `status="deferred"` / `reason="priority_5_noise_manual_review"`
+and `model_status="not_executed"`. They remain counted in `requested_pairs` and
+the ledger, and are surfaced for human review in the `deferred_noise` annex
+(change id, title, category, old/new text) — never silently dropped. Genuine
+changes (disposition/threshold/requirement/terminology, priority `0`–`3`) still
+reach the model, and verified-ST1126 profiles (which have no priority-`5` reachable
+changes) are unaffected. This sharply reduces the PDF page-stamp flood (e.g.
+81440885: 121 of 131 raw changes deferred, ~130 → ~9 model-reachable) while
+preserving the audit contract that every raw CHG id is represented.
+
 Context closure includes ancestor headings and explicit directly mapped ancestor
 qualifications, not every descendant body of every ancestor. A small leaf section
 is included whole; large or unknown sections use bounded original-order context,

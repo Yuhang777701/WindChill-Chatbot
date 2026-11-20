@@ -462,6 +462,59 @@ class TechnicalRetrievalTests(unittest.TestCase):
         self.assertEqual([p["change_id"] for p in ready], ["CHG-02"])
         self.assertEqual(bundle["impact_work"]["requested_pairs"], 2)
 
+    def test_priority5_furniture_changes_are_deferred_for_manual_review_not_modeled(self):
+        from change_inventory import build_inventory, change_priority
+        data = case_data()
+        for side, revision in (("old", "A"), ("new", "B")):
+            blocks = data["parents"][side]["blocks"]
+            # cover-page printout furniture (matches NOISE_TOKEN_HINTS -> priority 5)
+            blocks[0]["text"] = (
+                "No Describing Parts Printed on: 01 Jan 2020 at 00:00 GMT+08:00; "
+                "Released (Prod Rel); " + revision + ".1; SEAGATE INTERNAL (Low Risk)"
+            )
+            # genuine rule change (no noise hint -> priority 3)
+            blocks[7]["text"] = (
+                "Defect mode >= 15 Sliders -> Rework" if side == "old"
+                else "Defect mode >= 5 Sliders -> Rework"
+            )
+        data["changes"] = compare(*data["parents"].values(), generic=True)
+        data["change_inventory"] = build_inventory(data["changes"])
+        child = data["children"][0]
+        child["blocks"][7]["text"] = "Defect mode >= 5 Sliders -> Rework"
+        index = EvidenceIndex(data)
+        index.task_rank = Mock(return_value=[{**child["blocks"][7], "score": 1.0}])
+        bundle = context(index, data["changes"], [child], "downstream impact")
+
+        by_change = {}
+        for row in bundle["impact_work"]["pairs"]:
+            by_change.setdefault(row["change_id"], []).append(row)
+        for change in data["changes"]:
+            prio = change_priority(change, data["change_inventory"])
+            rows = by_change.get(change["id"], [])
+            if prio == 5:
+                self.assertTrue(rows, f"{change['id']} should still be bookkept")
+                for row in rows:
+                    self.assertEqual(row["status"], "deferred")
+                    self.assertEqual(row["reason"], "priority_5_noise_manual_review")
+                    self.assertEqual(row["model_status"], "not_executed")
+            else:
+                self.assertNotIn(
+                    "priority_5_noise_manual_review",
+                    {row.get("reason") for row in rows},
+                    f"{change['id']} is priority {prio} and must not be furniture-deferred",
+                )
+        # priority-5 changes surface in the manual-review annex
+        annex = {item["change_id"] for item in bundle["deferred_noise"]}
+        furniture = next(c for c in data["changes"]
+                         if "Printed on:" in c.get("new_text", "") or "Printed on:" in c.get("old_text", ""))
+        self.assertEqual(change_priority(furniture, data["change_inventory"]), 5)
+        self.assertIn(furniture["id"], annex)
+        # a genuine defect-rule change (defect_threshold, priority 0) is not
+        # treated as furniture noise and is not deferred for manual review
+        rule = next(c for c in data["changes"] if "Defect mode" in c.get("new_text", ""))
+        self.assertEqual(change_priority(rule, data["change_inventory"]), 0)
+        self.assertNotIn(rule["id"], annex)
+
     def test_body_rule_outranks_history_even_when_hybrid_seed_ranks_it_lower(self):
         data = case_data()
         child = data["children"][0]
