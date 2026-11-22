@@ -2,6 +2,8 @@ from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -431,6 +433,57 @@ class ImpactWorkTests(unittest.TestCase):
         # Shallow pairs must never be claimed as model-clearance.
         for p in skipped:
             self.assertEqual(p.get("status"), "skipped_for_depth")
+
+    def test_parallel_batches_stay_concurrent_deterministic_and_complete(self):
+        with tempfile.TemporaryDirectory() as root:
+            client = ModelClient(ModelConfig("synthetic-test-only"))
+            # parallel_batches default (3) drives several batches concurrently.
+            service = ChatService(self.data, Path(root), client)
+            # One pair per batch forces several batches so the parallel driver runs.
+            service.impact_policy = ImpactPolicy(max_pairs_per_batch=1)
+            question = "maintenance requirements"
+            bundle = service.index.context(question, mode="impact_analysis",
+                                           impact_policy=service.impact_policy)
+            ready = [p["id"] for p in bundle["impact_work"]["pairs"] if p["status"] == "ready"]
+            self.assertGreater(len(ready), 1)
+            lock = threading.Lock()
+            in_flight = 0
+            peak = 0
+            done_ids = []
+            sleep = 0.05
+
+            def generate(messages, output_schema, kind, limit, timeout):
+                nonlocal in_flight, peak
+                ids = list(output_schema["properties"]["pair_checks"]["properties"])
+                with lock:
+                    in_flight += 1
+                    peak = max(peak, in_flight)
+                try:
+                    time.sleep(sleep)
+                    scoped = scoped_impact_context(bundle, ids)
+                    answer = checked_answer(scoped)
+                    with lock:
+                        done_ids.extend(ids)
+                    return answer
+                finally:
+                    with lock:
+                        in_flight -= 1
+
+            with patch.object(client, "_completion", side_effect=generate):
+                session_id = service.store.create()["id"]
+                turn = service.ask(session_id, question, mode="impact_analysis")["turns"][-1]
+            self.assertEqual(turn["status"], "complete")
+            # Overlapping model calls prove the batches ran concurrently.
+            self.assertGreater(peak, 1)
+            # Every ready pair was model-graded exactly once, regardless of order.
+            self.assertEqual(len(done_ids), len(ready))
+            self.assertEqual(set(done_ids), set(ready))
+            # Batch runs are recorded in submission order and all completed.
+            runs = turn["impact_batch_runs"]
+            self.assertEqual([r["batch"] for r in runs], list(range(1, len(ready) + 1)))
+            self.assertTrue(all(r["status"] == "completed" for r in runs))
+            # The persisted answer is the deterministic merge of every batch.
+            self.assertEqual(turn["impact_work"]["model_processed_pairs"], len(ready))
 
 
 class TechnicalRetrievalTests(unittest.TestCase):
