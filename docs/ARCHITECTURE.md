@@ -91,8 +91,13 @@ and child cards; `summary` stays a string as required by `ANSWER_SCHEMA`.
 The final answer is checked for source membership and incomplete-pair clearance,
 not rebound to an incompatible whole-context pair schema after scoped validation.
 Absent cited child rules cannot yield checked relationships. An incomplete prior
-parent comparison is disclosed as an impact-scope limitation. A 280s HTTP timeout does not clear the still-running worker's
-busy flag; worker submission failures do clear it. No retrieval code changed.
+parent comparison is disclosed as an impact-scope limitation. The batches are run
+**concurrently** with deterministic in-order result application: `llm.py` submits
+every batch to a `ThreadPoolExecutor` bounded by `ModelConfig.parallel_batches`
+(env `IMPACT_PARALLEL_BATCHES`, default 3) and applies validated results in
+submission order, so overlapping model calls compress wall-clock time while
+bookkeeping, order and per-batch fault isolation stay identical to the serial run.
+No retrieval code changed.
 
 Business impact output grades every downstream file with a single structured
 `impact_level` enum (critical / high / medium / conditional / low / none), so
@@ -209,7 +214,13 @@ raw difference count, while `pending_ids` / `model_interpreted_ids` cover only t
 model-reachable changes, so page-stamp-heavy PDFs (e.g. 81440885, where ~121 of 131
 raw changes are stamp noise) finish with a direct, whole-document answer instead of an
 endless "N not interpreted" continuation. Genuine priority-0..3 changes are unaffected.
-The configured model timeout and 280-second HTTP limit still apply per request.
+The configured model timeout still applies per model call. In WRS/OAuth mode the
+conversation no longer blocks on the HTTP request: `WrsConversation.ask_async`
+submits the worker and returns `{accepted, job_id}` immediately; the browser
+polls `GET /api/impact/jobs/<job_id>` (status `running`/`done`/`error`) until the
+worker's saved session is ready. The single-worker busy guard still rejects
+duplicate submissions, and finished job results are retained for
+`JOB_RETENTION_SECONDS` (600s) before being pruned.
 
 ### S3 structured QA policy
 
@@ -338,6 +349,9 @@ question + retained selections/tree + bounded recent history
 - Downstream means where-used / Structure `ancestors`; upstream means used
   documents / `descendants`. Each query reads one direct layer.
 - Exact identities and versions are resolved in the configured origin.
+- `POST /api/chat` in this mode is asynchronous: it returns `{accepted, job_id}`
+  and the result is fetched via `GET /api/impact/jobs/<job_id>`, so a large
+  downstream analysis no longer ties up the browser on a 280s synchronous wait.
   Default comparisons select the latest two distinct letter revisions and the
   latest visible numeric iteration in each, not two numeric iterations of one
   letter revision. Explicit ordered pairs are supported.

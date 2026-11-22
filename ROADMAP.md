@@ -356,3 +356,45 @@ including the 120+ near-identical per-page print/stamp blocks. The impact path a
 - Added `test_revision_stamp_is_deferred_and_technical_change_is_interpreted_directly` (replaces
   the old "cover change stays pending" expectation, which encoded the pre-deferral behavior). Full
   offline suite passes 589/589.
+
+### Stage 1: concurrent impact batches (2026-11-20)
+
+The multi-batch downstream-analysis model loop that actually runs (the one inside
+ModelClient in [llm.py](demo/llm.py), reached via the conversation path) executed every
+scoped batch serially, so total analysis time was batches x per-batch latency, routinely
+pushing single impact requests toward the browser/server timeouts. It now submits all
+batches to a ThreadPoolExecutor bounded by `ModelConfig.parallel_batches` (env
+`IMPACT_PARALLEL_BATCHES`, default 3) and applies validated results deterministically in
+submission order; per-batch retry, the citation-correction pass, `finish()`/`apply_batch_work`
+and partial-answer fault isolation are preserved. `impact_work.run_impact_batches` is a
+separate, currently-unused driver and was not changed. Version-comparison code
+([comparison_work.py](demo/comparison_work.py)) is untouched. Added a concurrency test in
+[test_impact_work.py](demo/test_impact_work.py) asserting overlapping calls (peak > 1),
+every ready pair graded exactly once, and submission-order batch records. Committed as
+d842250. Full offline suite passes 591/591.
+
+### Stage 2: async downstream-analysis jobs (2026-11-20)
+
+For the conversational WRS/OAuth mode (the port-8501 path used in production), the real
+remaining wait was the synchronous `WrsConversation.ask` `future.result(timeout=280)`
+server gate hit before the browser timeout. Stage 2 decouples that wait:
+
+- [wrs_chat.py](demo/wrs_chat.py): refactored `ask` into a shared `_submit` helper; the
+  synchronous `ask` (used by tests and non-conversational callers) keeps returning the
+  session, while new `WrsConversation.ask_async` returns `{accepted, job_id}` **immediately**
+  and `WrsConversation.job(job_id)` returns `running` / `done`(with the saved session) /
+  `error`. The single-worker busy guard still rejects duplicate submissions; finished job
+  results are retained for `JOB_RETENTION_SECONDS` (600s) then pruned.
+- [app.py](demo/app.py): routes `GET /api/impact/jobs/<id>` to `conversation.job`, and the
+  WRS `POST /api/chat` now calls `ask_async` (returns `{accepted, job_id}`).
+- [web/app.js](demo/web/app.js): when `/api/chat` returns an accepted job, the frontend
+  polls `GET /api/impact/jobs/<id>` every 2.5s (showing the live worker message in the
+  thinking line) until `done`, then renders the returned session; a job `error` flows into
+  the existing error-turn handling. No timeout relaxation was needed because the request
+  returns immediately and polling uses a short timeout.
+- Version-comparison code is unchanged. Tests in [test_wrs_chat.py](demo/test_wrs_chat.py)
+  cover: submit-failure clears busy, invalid continue_turn rejected pre-submit, unknown
+  job is 404, accepted-then-completed returns the full session (and clears busy), duplicate
+  submit rejected while running, and a failed job reports `error` without crashing. The
+  Playwright browser UI test (three turns + API sources) exercises the real polling path.
+  Full offline suite passes 596/596.

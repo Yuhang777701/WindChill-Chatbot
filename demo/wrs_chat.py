@@ -26,6 +26,7 @@ from wrs_tasks import ReadBudget, ReadTaskStop, create_task, relation_groups, ru
 
 CASE_ID = "wrs-conversation-v1"
 NUMBER = "ST1126-2"
+JOB_RETENTION_SECONDS = 600
 
 
 def localized(question: str, english: str, chinese: str) -> str:
@@ -250,6 +251,7 @@ class WrsConversation:
         self.stage = "Question understanding"
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wrs-chat")
         self.lock = threading.Lock()
+        self.jobs: dict[str, dict] = {}
         self.state = {
             "busy": False, "connected": False,
             "message": "Sign in to Windchill, then ask directly; no file import is needed.",
@@ -300,22 +302,77 @@ class WrsConversation:
         if not isinstance(continue_turn_id, str) or continue_turn_id and not re.fullmatch(r"[a-f0-9]{32}", continue_turn_id):
             raise ChatError("A valid saved turn ID is required for continuation.", 400)
         self.store.load(session_id)
+        future = self._submit(session_id, question.strip(), continue_turn_id=continue_turn_id)
+        return future.result()
+
+    def _submit(self, session_id: str, question: str, *, continue_turn_id: str = ""):
         with self.lock:
             if self.state["busy"]:
-                raise ChatError("A WRS answer is still running (possibly after a 280-second HTTP timeout). Check status before retrying; do not submit a duplicate.", 409)
+                raise ChatError("A WRS answer is still running. Check status before retrying; do not submit a duplicate.", 409)
             self.state.update(busy=True, message="Understanding the question and conversation context…")
         try:
-            future = self.executor.submit(self._ask, session_id, question.strip(), continue_turn_id=continue_turn_id)
+            future = self.executor.submit(self._ask, session_id, question, continue_turn_id=continue_turn_id)
         except RuntimeError:
             with self.lock:
                 self.state.update(busy=False, message="The worker could not start; retry after restarting the service.")
             raise ChatError("The WRS worker could not start. Restart the service and sign in again.", 503) from None
-        try:
-            return future.result(timeout=280)
-        except TimeoutError:
-            with self.lock:
-                self.state["message"] = "HTTP timed out after 280 seconds; the worker may still be running. Check status before retrying."
-            raise ChatError("WRS is still processing. Reopen this conversation after completion; do not submit a duplicate.", 504) from None
+        return future
+
+    def ask_async(self, session_id: str, question: str, *, continue_turn_id: str = "") -> dict:
+        if not isinstance(question, str) or not 0 < len(question.strip()) <= 6000:
+            raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
+        if not isinstance(continue_turn_id, str) or continue_turn_id and not re.fullmatch(r"[a-f0-9]{32}", continue_turn_id):
+            raise ChatError("A valid saved turn ID is required for continuation.", 400)
+        self.store.load(session_id)
+        future = self._submit(session_id, question.strip(), continue_turn_id=continue_turn_id)
+        job_id = uuid.uuid4().hex
+        with self.lock:
+            self.jobs[job_id] = {
+                "future": future, "started": now(),
+                "finished_monotonic": None, "session": None, "message": "",
+            }
+            self._prune_jobs()
+        return {"accepted": True, "job_id": job_id}
+
+    def _prune_jobs(self) -> None:
+        # Release finished Futures after a retention window so completed results stay
+        # pollable long enough to be consumed while not accumulating indefinitely.
+        cutoff = time.monotonic() - JOB_RETENTION_SECONDS
+        stale = [
+            job_id for job_id, job in self.jobs.items()
+            if job["finished_monotonic"] is not None and job["finished_monotonic"] < cutoff
+        ]
+        for job_id in stale:
+            self.jobs.pop(job_id, None)
+
+    def job(self, job_id: str) -> dict:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise ChatError("No known background analysis job with that identity.", 404)
+            future = job["future"]
+            message = self.state["message"]
+            if job["finished_monotonic"] is None and future.done():
+                job["finished_monotonic"] = time.monotonic()
+            if job["finished_monotonic"] is not None:
+                if future.exception() is not None:
+                    return {"job_id": job_id, "status": "error", "error": self._job_error(future)}
+                if job["session"] is None:
+                    job["session"] = future.result()
+                result = {"job_id": job_id, "status": "done", "session": job["session"]}
+                if message:
+                    result["message"] = message
+                return result
+            return {"job_id": job_id, "status": "running", "message": message}
+
+    @staticmethod
+    def _job_error(future) -> str:
+        error = future.exception()
+        if isinstance(error, ChatError):
+            return str(error)
+        if isinstance(error, Exception):
+            return f"Background analysis failed: {error}"
+        return "Background analysis failed without a specific error."
 
     def _connect(self) -> WrsClient:
         if self.connection is None:

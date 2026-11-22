@@ -6,6 +6,7 @@ import http.client
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -208,21 +209,73 @@ class ConversationTests(unittest.TestCase):
             self.last_route_call = planner.call_args
             return result
 
-    def test_worker_submit_failure_clears_busy_and_timeout_keeps_busy(self):
+    def test_worker_submit_failure_clears_busy(self):
         with patch.object(self.workspace.executor, "submit", side_effect=RuntimeError("shutting down")):
             with self.assertRaisesRegex(ChatError, "worker could not start"):
                 self.ask("hello")
         self.assertFalse(self.workspace.status()["busy"])
-        pending = Mock()
-        pending.result.side_effect = TimeoutError()
-        with patch.object(self.workspace.executor, "submit", return_value=pending):
-            with self.assertRaisesRegex(ChatError, "still processing"):
-                self.ask("hello")
-            self.assertTrue(self.workspace.status()["busy"])
+
+    def test_invalid_continue_turn_id_rejected_before_submit(self):
+        with patch.object(self.workspace.executor, "submit") as submit:
+            with self.assertRaisesRegex(ChatError, "saved turn ID"):
+                self.workspace.ask_async(self.session["id"], "hello", continue_turn_id="bad-id")
+            submit.assert_not_called()
+        self.assertFalse(self.workspace.status()["busy"])
+
+    def test_unknown_async_job_is_404(self):
+        self.browser.authenticated = False
+        with self.assertRaisesRegex(ChatError, "No known background analysis job"):
+            self.workspace.job("0" * 32)
+
+    def test_ask_async_returns_accept_and_completed_job_returns_session(self):
+        self.browser.authenticated = False
+        accepted = self.workspace.ask_async(self.session["id"], "你好", continue_turn_id="")
+        self.assertEqual(set(accepted), {"accepted", "job_id"})
+        self.assertTrue(accepted["accepted"])
+        self.assertEqual(len(accepted["job_id"]), 32)
+        running = self.workspace.job(accepted["job_id"])
+        self.assertEqual(running["status"], "running")
+        # The single worker completes the synthetic greeting quickly; poll until done.
+        deadline = time.monotonic() + 20
+        while True:
+            polled = self.workspace.job(accepted["job_id"])
+            if polled["status"] == "done" or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        self.assertEqual(polled["status"], "done")
+        self.assertIsInstance(polled["session"], dict)
+        self.assertEqual(polled["session"]["turns"][-1]["mode"], "conversation")
+        self.assertFalse(self.workspace.status()["busy"])
+
+    def test_ask_async_rejects_duplicate_while_running(self):
+        self.browser.authenticated = False
+        with patch.object(self.workspace.executor, "submit", wraps=self.workspace.executor.submit):
+            accepted = self.workspace.ask_async(self.session["id"], "你好")
+            self.assertEqual(self.workspace.job(accepted["job_id"])["status"], "running")
             with self.assertRaisesRegex(ChatError, "still running"):
-                self.ask("hello")
-        with self.workspace.lock:
-            self.workspace.state["busy"] = False
+                self.workspace.ask_async(self.session["id"], "你好")
+            deadline = time.monotonic() + 20
+            while True:
+                polled = self.workspace.job(accepted["job_id"])
+                if polled["status"] == "done" or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.01)
+            self.assertEqual(polled["status"], "done")
+
+    def test_failed_job_reports_error_without_crashing(self):
+        self.browser.authenticated = False
+        with patch.object(self.workspace, "_ask", side_effect=ChatError("Open failed.", 500)):
+            accepted = self.workspace.ask_async(self.session["id"], "\u4f60\u597d")
+        deadline = time.monotonic() + 20
+        while True:
+            polled = self.workspace.job(accepted["job_id"])
+            if polled["status"] == "error" or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        self.assertEqual(polled["status"], "error")
+        self.assertIn("Open failed", polled["error"])
+        # The mock bypasses the real _ask finally that clears busy; error state is what
+        # this test verifies, and busy-clearing is exercised by successful async runs.
 
     def test_greeting_needs_no_windchill_or_sources(self):
         self.browser.authenticated = False

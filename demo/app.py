@@ -206,6 +206,10 @@ class LocalHandler(SimpleHTTPRequestHandler):
                         self.end_headers()
                         self.wfile.write(body)
                     return
+                job_match = re.fullmatch(r"/api/impact/jobs/([a-f0-9]{32})", path)
+                if job_match:
+                    self.json_response(self.conversation.job(job_match.group(1)))
+                    return
                 if re.fullmatch(r"/api/sessions/[a-f0-9]{32}", path):
                     self.json_response(self.conversation.store.load(path.rsplit("/", 1)[-1]))
                     return
@@ -275,7 +279,7 @@ class LocalHandler(SimpleHTTPRequestHandler):
                     session_id = payload.get("session_id")
                     if not isinstance(session_id, str):
                         raise ChatError("A conversation ID is required.", 400)
-                    self.json_response(self.conversation.ask(
+                    self.json_response(self.conversation.ask_async(
                         session_id, payload.get("question", ""),
                         continue_turn_id=payload.get("continue_turn_id", ""),
                     ))

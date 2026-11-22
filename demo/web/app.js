@@ -516,10 +516,22 @@
         active = await api("/api/sessions", {case_id: data.case_id});
         saveActiveId(active.id);
       }
-      active = await api("/api/chat", {
+      let submitted = await api("/api/chat", {
         case_id: data.case_id, session_id: active.id, question,
         ...(status.chat_acquisition && continueTurnId ? {continue_turn_id: continueTurnId} : {})
       });
+      if (status.chat_acquisition && submitted?.accepted) {
+        const jobId = submitted.job_id;
+        for (;;) {
+          const job = await api(`/api/impact/jobs/${jobId}`);
+          if ($("#thinking-time")) $("#thinking-time").textContent = `${Math.round((Date.now() - submittedAt) / 1000)}s ? ${job.message || "The model is still processing."}`;
+          if (job.status === "done") { active = job.session; break; }
+          if (job.status === "error") throw new Error(job.error || "Background analysis failed.");
+          await new Promise(resolve => setTimeout(resolve, 2500));
+        }
+      } else {
+        active = submitted;
+      }
       if (status.chat_acquisition) await refreshChatSources();
       pending = null;
       await refreshSessions();
