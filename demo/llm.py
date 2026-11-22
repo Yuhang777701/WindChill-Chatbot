@@ -474,7 +474,7 @@ class ModelConfig:
     embedding_model: str = ""
     embedding_dimensions: int = 512
     max_generation_requests: int = 64
-    parallel_batches: int = 3
+    parallel_batches: int = 8
 
     def __post_init__(self):
         if (isinstance(self.max_generation_requests, bool)
@@ -529,7 +529,7 @@ class ModelConfig:
         except ValueError:
             raise ChatError("MODEL_MAX_GENERATION_REQUESTS must be a positive integer.", 503) from None
         try:
-            parallel_batches = int(value("IMPACT_PARALLEL_BATCHES", "3"))
+            parallel_batches = int(value("IMPACT_PARALLEL_BATCHES", "8"))
         except ValueError:
             raise ChatError("IMPACT_PARALLEL_BATCHES must be an integer between 1 and 64.", 503) from None
         return cls(
@@ -1087,10 +1087,12 @@ The retrieval query is English. Conversation/clarification must have empty docum
 
             def run_batch(batch_index, pair_ids):
                 start = time.monotonic()
-                run = {"batch": batch_index, "pair_ids": list(pair_ids), "pair_count": len(pair_ids),
+                pair_ids = list(pair_ids)
+                run = {"batch": batch_index, "pair_ids": pair_ids, "pair_count": len(pair_ids),
                        "pair_characters": 0, "evidence_characters": 0, "attempts": 0, "status": "pending"}
                 batch_key = hashlib.sha256(json.dumps(pair_ids).encode()).hexdigest()
-                try:
+
+                def analyze(pair_ids):
                     scoped = scoped_impact_context(context, pair_ids)
                     scoped["allow_partial_impact"] = True
                     scoped_schema = pair_schema(schema, scoped, compact=True)
@@ -1102,64 +1104,116 @@ The retrieval query is English. Conversation/clarification must have empty docum
                         *history[-6:],
                         {"role": "user", "content": question},
                     ]
-                    run["pair_characters"] = sum(int(p.get("budget", {}).get("pair_characters", 0) or 0)
-                                                 for p in scoped["impact_work"]["pairs"])
-                    run["evidence_characters"] = len(scoped_messages[1]["content"])
-                    saved = prior_batches.get(batch_key, {})
-                    if saved.get("pair_ids") != pair_ids:
-                        saved = next((value for value in prior_batches.values()
-                                      if isinstance(value, dict) and value.get("pair_ids") == pair_ids), {})
-                    batch_answer = saved.get("answer") if saved.get("pair_ids") == pair_ids else None
-                    if batch_answer is not None:
+                    run["pair_characters"] += sum(int(p.get("budget", {}).get("pair_characters", 0) or 0)
+                                                  for p in scoped["impact_work"]["pairs"])
+                    run["evidence_characters"] = max(run["evidence_characters"],
+                                                     len(scoped_messages[1]["content"]))
+                    batch_answer = None
+                    for attempt in range(3):
+                        run["attempts"] += 1
                         try:
-                            checked = bind_impact_sources(batch_answer, scoped) if bind_impacts else batch_answer
+                            candidate = self._completion(scoped_messages, scoped_schema, "document_impact", limit,
+                                             self.config.timeout)
+                            checked = bind_impact_sources(candidate, scoped) if bind_impacts else candidate
                             checked = bind_checks(checked, scoped)
                             validate_answer(checked, scoped)
-                        except (ChatError, TypeError, KeyError, ValueError):
-                            batch_answer = None
+                            if attempt == 0 and scoped.get("impact_rejected_pairs_pending"):
+                                raise ChatError("Pair check did not cite the exact parent change and child version.", 422)
+                            batch_answer = candidate
+                            break
+                        except ChatError as error:
+                            run["failure_code"] = error.code
+                            if attempt or error.status not in {422, 429, 502, 503, 504}:
+                                raise
+                            if error.status == 422 and "exact parent change and child version" in str(error):
+                                requirements = [{"pair_id": pair["id"],
+                                     "child_source_ids": pair["source_ids"],
+                                     "parent_source_ids": pair["parent_source_ids"],
+                                     "required_parent_sides": pair["required_parent_sources"]}
+                                     for pair in scoped["impact_work"]["pairs"]
+                                     if pair["status"] == "ready"]
+                                scoped_messages = [*scoped_messages, {"role": "user", "content":
+                                   "The previous answer was rejected because a pair check did not cite its own "
+                                   "parent change and child version. Replace the entire answer. For EACH pair "
+                                   "below, citations must include at least one child_source_id and one "
+                                   "parent_source_id, and at least one ID from EACH nonempty "
+                                   "required_parent_sides list. child_rule.source_ids must use only that "
+                                   "pair's child_source_ids. Do not substitute a sibling pair's citations. "
+                                   "If the cited child has no rule, set both status and relationship to "
+                                   "insufficient_evidence. Pair citation requirements: " +
+                                   json.dumps(requirements, ensure_ascii=False)}]
+                            else:
+                                scoped_messages = [*scoped_messages, {"role": "user", "content":
+                                   "The previous answer was rejected by the evidence validator: " +
+                                   str(error) +
+                                   ". Replace the entire answer using ONLY sources that appear in the "
+                                   "supplied evidence bundle. Cite each document with exactly its own "
+                                   "downstream sources and version. Do not invent or reuse a different "
+                                   "document's source IDs. If the evidence does not support a specific "
+                                   "claim or a current child rule, use insufficient_evidence and impact "
+                                   "level 'none' rather than asserting an impact."}]
                     if batch_answer is None:
-                        for attempt in range(2):
-                            run["attempts"] = attempt + 1
+                        raise ChatError("Document impact batch could not produce a valid answer.", 422)
+                    return scoped, finish(scoped), batch_answer
+
+                try:
+                    # Try the batch as a whole first.
+                    try:
+                        scoped, batch_work, batch_answer = analyze(pair_ids)
+                        run["status"] = "completed"
+                        return run, batch_work, batch_answer, batch_key, None
+                    except (ChatError, TypeError, KeyError, ValueError):
+                        # A multi-pair batch that still fails after its retries may have one
+                        # hallucinating pair pulling down several valid siblings. Salvage it
+                        # by re-analysing each pair on its own so surviving pairs keep their
+                        # validated results and only the genuinely rejected pair is dropped.
+                        if len(pair_ids) <= 1:
+                            raise
+                        run["status"] = "failed"
+                        run["failure_reason"] = "batch rejected; retrying each pair individually."
+                        # Collect each successfully validated singleton's pair-state work;
+                        # the main thread applies them (already-safe sequential apply_batch_work),
+                        # so the worker must NOT mutate the shared parent context here.
+                        merged_pairs = []
+                        merged_answer = None
+                        salvaged = 0
+                        last_error = None
+                        for single in pair_ids:
                             try:
-                                candidate = self._completion(scoped_messages, scoped_schema, "document_impact", limit,
-                                                             self.config.timeout)
-                                checked = bind_impact_sources(candidate, scoped) if bind_impacts else candidate
-                                checked = bind_checks(checked, scoped)
-                                validate_answer(checked, scoped)
-                                if attempt == 0 and scoped.get("impact_rejected_pairs_pending"):
-                                    raise ChatError("Pair check did not cite the exact parent change and child version.", 422)
-                                batch_answer = candidate
-                                break
-                            except ChatError as error:
-                                run["failure_code"] = error.code
-                                if attempt or error.status not in {422, 429, 502, 503, 504}:
-                                    raise
-                                if error.status == 422 and "exact parent change and child version" in str(error):
-                                    requirements = [{"pair_id": pair["id"],
-                                                     "child_source_ids": pair["source_ids"],
-                                                     "parent_source_ids": pair["parent_source_ids"],
-                                                     "required_parent_sides": pair["required_parent_sources"]}
-                                                    for pair in scoped["impact_work"]["pairs"]
-                                                    if pair["status"] == "ready"]
-                                    scoped_messages = [*scoped_messages, {"role": "user", "content":
-                                        "The previous answer was rejected because a pair check did not cite its own "
-                                        "parent change and child version. Replace the entire answer. For EACH pair "
-                                        "below, citations must include at least one child_source_id and one "
-                                        "parent_source_id, and at least one ID from EACH nonempty "
-                                        "required_parent_sides list. child_rule.source_ids must use only that "
-                                        "pair's child_source_ids. Do not substitute a sibling pair's citations. "
-                                        "If the cited child has no rule, set both status and relationship to "
-                                        "insufficient_evidence. Pair citation requirements: " +
-                                        json.dumps(requirements, ensure_ascii=False)}]
-                    batch_work = finish(scoped)
-                    run["status"] = "reused" if run["attempts"] == 0 else "completed"
-                    return run, batch_work, batch_answer, batch_key, None
+                                single_scoped, single_work, single_answer = analyze([single])
+                            except (ChatError, TypeError, KeyError, ValueError) as error:
+                                last_error = error
+                                continue
+                            merged_pairs.extend(single_work.get("pairs", []))
+                            merged_answer = single_answer if merged_answer is None else _merge_impact_answers(merged_answer, single_answer)
+                            salvaged += 1
+                        run["pair_ids"] = pair_ids
+                        run["pair_count"] = len(pair_ids)
+                        run["salvaged_pairs"] = salvaged
+                        if salvaged:
+                            run["status"] = "completed"
+                            run["salvaged_batch"] = True
+                            merged_work = {
+                                "pairs": merged_pairs,
+                                "parent_changes": deepcopy(context["impact_work"].get("parent_changes", [])),
+                                "model_checked_pairs": sum(p.get("status") == "checked" for p in merged_pairs),
+                                "newly_processed_pairs": sum(p.get("model_status") == "response_validated" for p in merged_pairs),
+                                "model_processed_pairs": sum(p.get("model_status") in {"response_validated", "previous_response_validated"} for p in merged_pairs),
+                                "invalid_model_pairs": sum(p.get("model_status") == "response_invalid" for p in merged_pairs),
+                                "model_statuses": {},
+                                "validation_warnings": [],
+                                "batch_runs": [],
+                                "requested_pairs": context["impact_work"]["requested_pairs"],
+                            }
+                            return run, merged_work, merged_answer, batch_key, None
+                        raise last_error or ChatError("No single pair produced a valid impact answer.", 422)
                 except (ChatError, TypeError, KeyError, ValueError) as error:
                     run["status"] = "failed"
                     run["failure_reason"] = str(error)[:300]
                     return run, None, None, batch_key, error
                 finally:
                     run["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+
 
             ordered_results = []
             with ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="impact-batches") as batch_pool:

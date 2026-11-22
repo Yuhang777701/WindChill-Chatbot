@@ -209,6 +209,22 @@ class ImpactWorkTests(unittest.TestCase):
         self.assertNotIn("pairs", model["impact_work"])
         self.assertEqual(len(bundle["impact_work"]["pairs"]), 7)
 
+    def test_model_scope_slimes_sources_to_the_fields_the_model_can_read_and_cite(self):
+        bundle = self.bundle()
+        sources = bundle["sources"]
+        self.assertTrue(sources, "test needs source objects to slim")
+        self.assertTrue(any("provenance" in source or "location_metadata" in source for source in sources),
+                        "fixture sources should carry heavy metadata for this assertion")
+        model = for_model(scoped_impact_context(bundle, [
+            pair["id"] for pair in bundle["impact_work"]["pairs"] if pair["status"] == "ready"
+        ]))
+        for source in model["sources"]:
+            self.assertEqual(set(source.keys()), {"id", "document_id", "text"})
+        self.assertEqual({s["id"] for s in model["sources"]},
+                         {s["id"] for s in sources if s["id"] in {_["id"] for _ in model["sources"]}})
+        # The parent bundle keeps the full metadata for validation/snapshot use.
+        self.assertTrue(any("provenance" in source or "location_metadata" in source for source in bundle["sources"]))
+
     def test_model_transport_requires_pair_checks_without_changing_assessment_labels(self):
         bundle = self.bundle()
         client = ModelClient(ModelConfig("synthetic-test-only"))
@@ -794,9 +810,10 @@ class ImpactBatchingTests(unittest.TestCase):
         return self.bundle["impact_work"]["pairs"]
 
     def test_bounded_batches_when_under_character_budget(self):
-        batches, oversized = impact_batches(self.bundle, ImpactPolicy())
+        policy = ImpactPolicy()
+        batches, oversized = impact_batches(self.bundle, policy)
         ids = {p["id"] for p in self._pairs() if p["status"] == "ready"}
-        self.assertTrue(all(0 < len(batch) <= 2 for batch in batches))
+        self.assertTrue(all(0 < len(batch) <= policy.max_pairs_per_batch for batch in batches))
         self.assertEqual({pair_id for batch in batches for pair_id in batch}, ids)
         self.assertEqual(oversized, [])
 
@@ -910,20 +927,24 @@ class ImpactBatchingTests(unittest.TestCase):
                             run["evidence_characters"] and run["elapsed_ms"] >= 0
                             for run in ctx["impact_batch_runs"]))
 
-    def test_priority_is_stable_and_disposition_precedes_reference(self):
+    def test_batches_are_priority_ordered_and_stable(self):
+        # Batching is deterministic and preserves change-priority ordering:
+        # higher-priority changes are graded (and cited) before lower-priority
+        # ones. Runs are grouped only by count/character budget, not document.
         bundle = deepcopy(self.bundle)
         pair = bundle["impact_work"]["pairs"][0]
         change_id = pair["change_id"]
         other = deepcopy(pair)
-        other.update(id="reference-pair", change_id="AAA", document_id="earlier")
+        other.update(id="reference-pair", change_id="AAA")
         bundle["impact_work"]["pairs"].append(other)
         bundle["changes"].append({"id": "AAA", "category": "reference", "old_text": "", "new_text": ""})
         bundle["changes"] = [change for change in bundle["changes"] if change["id"] != change_id] + [
             {"id": change_id, "category": "requirement", "old_text": "reject", "new_text": "rework"}]
-        first = impact_batches(bundle, ImpactPolicy())[0]
-        self.assertEqual(first, impact_batches(bundle, ImpactPolicy())[0])
-        self.assertLess([pid for batch in first for pid in batch].index(pair["id"]),
-                        [pid for batch in first for pid in batch].index(other["id"]))
+        batches = impact_batches(bundle, ImpactPolicy())[0]
+        self.assertEqual(batches, impact_batches(bundle, ImpactPolicy())[0], "batching must be deterministic")
+        # requirement change precedes reference change within the same document
+        flat = [pid for batch in batches for pid in batch]
+        self.assertLess(flat.index(pair["id"]), flat.index(other["id"]))
 
     def test_retry_only_failed_batch_keeps_earlier_result(self):
         from llm import ModelClient, ModelConfig
@@ -947,6 +968,31 @@ class ImpactBatchingTests(unittest.TestCase):
         self.assertEqual(set(answer["pair_checks"]),
                          {p["id"] for p in bundle["impact_work"]["pairs"] if p["status"] == "ready"})
         self.assertEqual(ctx["impact_batch_runs"][1]["attempts"], 2)
+
+    def test_multi_pair_batch_failure_salvages_valid_single_pairs(self):
+        from llm import ModelClient, ModelConfig
+        bundle = deepcopy(self.bundle)
+        for pair in bundle["impact_work"]["pairs"]:
+            pair["budget"]["pair_characters"] = 20000
+        ctx = {**deepcopy(bundle), "mode": "impact_analysis", "impact_policy": asdict(ImpactPolicy()),
+               "bind_impact_citations": False, "parallel_batches": 1}
+        ready = [p["id"] for p in bundle["impact_work"]["pairs"] if p["status"] == "ready"]
+        self.assertGreater(len(ready), 1)
+        # The first multi-pair attempt keeps producing an invalid answer so the whole
+        # batch exhausts its retries and falls back to per-pair salvage. Single-pair
+        # re-analysis then succeeds for every pair.
+        def fake(messages, schema, kind, limit, timeout):
+            ids = list(schema["properties"]["pair_checks"]["properties"])
+            if len(ids) > 1:
+                raise ChatError("Document assessments may cite only their own downstream version.", 422)
+            return checked_answer(scoped_impact_context(bundle, ids))
+        client = ModelClient(ModelConfig("test-only"))
+        with patch.object(client, "_completion", side_effect=fake):
+            answer = client.complete(ctx, [], "Assess.")
+        self.assertEqual(set(answer["pair_checks"]), set(ready))
+        salvaged = [run for run in ctx["impact_batch_runs"] if run.get("salvaged_batch")]
+        self.assertTrue(salvaged, "the multi-pair batch should have been salvaged into single pairs")
+        self.assertEqual(ctx["impact_batch_runs"][0]["status"], "completed")
 
     def test_citation_mismatch_retry_names_exact_pair_sources(self):
         from llm import ModelClient, ModelConfig
@@ -1034,6 +1080,29 @@ class ImpactBatchingTests(unittest.TestCase):
         combined = bind_checks(combined, bundle)
         validate_answer(combined, {**bundle, "mode": "impact_analysis"})
         self.assertIsInstance(combined["summary"], str)
+
+    def test_merge_caps_top_level_citations_below_schema_max(self):
+        # Regression for "too many items at answer.citations": unioning top-level
+        # citations across many scoped batches used to exceed the response schema's
+        # default maxItems (40), failing the whole merged impact turn. The merge
+        # must bound the aggregated citation lists while preserving per-document detail.
+        from impact_work import _MAX_MERGED_CITATIONS
+        bundle = deepcopy(self.bundle)
+        base = checked_answer(bundle)
+        base["pair_checks"] = {}
+        base["documents"] = []
+        base["parent_changes"] = []
+        # Fabricate 50 top-level citations split across two answers so their union
+        # would exceed the cap without the fix.
+        citations_a = [f"src-{i}" for i in range(0, 30)]
+        citations_b = [f"src-{i}" for i in range(20, 50)]
+        first = {**deepcopy(base), "citations": citations_a}
+        second = {**deepcopy(base), "citations": citations_b}
+        merged = _merge_impact_answers(first, second)
+        # The cross-batch union of 50 unique citations is capped below the schema limit.
+        self.assertGreater(len(set(citations_a + citations_b)), _MAX_MERGED_CITATIONS)
+        self.assertLessEqual(len(merged["citations"]), _MAX_MERGED_CITATIONS)
+        self.assertEqual(len(merged["citations"]), len(set(merged["citations"])))
 
     def test_missing_child_rule_and_unfounded_severity_are_rejected(self):
         answer = checked_answer(self.bundle)

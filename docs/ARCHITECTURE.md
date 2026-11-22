@@ -78,7 +78,14 @@ and child cards reject citations from sibling pairs or other child versions. `ll
 impact branch prioritizes disposition/threshold changes before stable ID ties.
 Each batch is independently bound and validated, retried once for retryable
 model/validation errors, and recorded with pair IDs/count, character counts,
-attempts, status, failure code and elapsed milliseconds. Validated batch answers
+attempts, status, failure code and elapsed milliseconds. To keep each prompt
+small, `impact_work.for_model` sends the model only each source's `id`,
+`document_id` and `text` (the response schema and citation binding need nothing
+else), while the untrimmed scoped context remains the single source of truth for
+validation and citation binding. If a multi-pair batch still exhausts its retries,
+the worker fallback re-analyses each pair on its own (worker-local, in the batch
+driver of `llm.py`) and keeps the validated survivors, so one genuinely failing
+pair no longer pulls down its valid siblings. Validated batch answers
 are saved on the conversation turn even if a later batch fails; identical
 request/evidence/model identities can reuse them after scoped revalidation. The
 retained pair sources are reconstructed from the same document versions on resume;

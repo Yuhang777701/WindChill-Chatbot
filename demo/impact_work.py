@@ -27,7 +27,7 @@ class ImpactPolicy:
     max_characters: int = 30000
     max_run_characters: int = 150000
     fallback_radius: int = 3
-    max_pairs_per_batch: int = 2
+    max_pairs_per_batch: int = 6
     # Depth gate (scale-triggered): when the requested pair count (changes x
     # downstream documents) is small, every ready pair gets a deep model-graded
     # impact level (accuracy first). When that count reaches depth_gate_min_pairs,
@@ -1112,9 +1112,25 @@ def reconcile_batch_coverage(answer: dict, context: dict) -> dict:
 
 
 def for_model(context: dict) -> dict:
+    # The impact evidence bundle is the dominant share of every scoped model
+    # prompt (~150 KB for 6 pairs in the ST1126-2 case), and per-source
+    # metadata (provenance, location_metadata, sha256, anchor, location, role,
+    # filename) accounts for far more characters than the source text itself.
+    # The response schema and citation binding only need a source's id and
+    # document_id plus its text to read and cite it, so the bundle sent to the
+    # model strips everything else. Validation and citation binding still run
+    # against the untrimmed scoped context; only the prompt payload is slimmer.
+    slim_sources = [
+        {
+            "id": source["id"],
+            "document_id": source.get("document_id", ""),
+            "text": source.get("text", ""),
+        }
+        for source in context.get("sources", [])
+    ]
     return {
         **{
-            key: value
+            key: (slim_sources if key == "sources" else value)
             for key, value in context.items()
             if key not in {
                 "previous_impact_batches",
@@ -1169,7 +1185,7 @@ def impact_batches(context: dict, policy) -> tuple[list[list[str]], list[dict]]:
         policy.get("max_characters") if isinstance(policy, dict) else policy.max_characters
     )
     max_pairs = (
-        policy.get("max_pairs_per_batch", 2)
+        policy.get("max_pairs_per_batch", 6)
         if isinstance(policy, dict)
         else policy.max_pairs_per_batch
     )
@@ -1183,6 +1199,13 @@ def impact_batches(context: dict, policy) -> tuple[list[list[str]], list[dict]]:
     ]
     changes = {change["id"]: change for change in context.get("changes", [])}
     inventory = context.get("change_inventory", {})
+    # Keep change-priority ordering so high-priority changes are graded first.
+    # Pairs are batched by count and character budget only; a scoped batch may
+    # span several downstream documents. Document-scoped isolation is handled
+    # by the evidence validator ("Document assessments may cite only their own
+    # downstream version"), and the batch driver retries rejected answers with
+    # a corrective instruction, so a single-document grouping is not required
+    # for correctness and produces more, smaller batches that cost more time.
     ordered = sorted(ready, key=lambda pair: (
         change_priority(changes[pair["change_id"]], inventory)
         if pair.get("change_id") in changes else 3,
@@ -1352,6 +1375,20 @@ def _unique_items(items: list) -> list:
     return result
 
 
+# The merged answer is re-validated against the same response schema as a single
+# completion, whose citation arrays are capped at 40 items (see llm.response_schema
+# bind_citations and validate_shape's default maxItems). Unioning citations across
+# many scoped batches can exceed that cap and fail the whole turn, so merged
+# citation lists are bounded to the same limit. Per-document and per-impact
+# citation detail is preserved in the documents themselves; the bounded lists only
+# trim duplicated cross-batch aggregation at the parent-change and top level.
+_MAX_MERGED_CITATIONS = 40
+
+
+def _capped_unique_items(items: list, limit: int = _MAX_MERGED_CITATIONS) -> list:
+    return _unique_items(items)[:limit]
+
+
 def _merge_impact_answers(primary: dict, extra: dict) -> dict:
     merged = deepcopy(primary)
     if "pair_checks" in merged or "pair_checks" in extra:
@@ -1371,7 +1408,7 @@ def _merge_impact_answers(primary: dict, extra: dict) -> dict:
             changes_by_id[change["change_id"]] = existing
             merged["parent_changes"].append(existing)
         else:
-            existing["citations"] = _unique_items([
+            existing["citations"] = _capped_unique_items([
                 *(existing.get("citations") or []),
                 *(change.get("citations") or []),
             ])
@@ -1404,7 +1441,7 @@ def _merge_impact_answers(primary: dict, extra: dict) -> dict:
             *(existing.get("relevant_areas") or []),
             *(document.get("relevant_areas") or []),
         ]
-        existing["citations"] = _unique_items([
+        existing["citations"] = _capped_unique_items([
             *(existing.get("citations") or []), *(document.get("citations") or []),
         ])
         if assessment_rank.get(document.get("assessment"), 0) > assessment_rank.get(existing.get("assessment"), 0):
@@ -1431,10 +1468,18 @@ def _merge_impact_answers(primary: dict, extra: dict) -> dict:
         document["potential_impacts"] = unique_impacts
         document["relevant_areas"] = _unique_items(document.get("relevant_areas") or [])
 
-    for field in ("limitations", "follow_up_questions", "recommended_actions", "citations"):
-        merged[field] = _unique_items([
-            item for item in [*_as_list(merged.get(field)), *_as_list(extra.get(field))] if item
-        ])
+    merged["limitations"] = _capped_unique_items([
+        item for item in [*_as_list(merged.get("limitations")), *_as_list(extra.get("limitations"))] if item
+    ], 4)
+    merged["follow_up_questions"] = _capped_unique_items([
+        item for item in [*_as_list(merged.get("follow_up_questions")), *_as_list(extra.get("follow_up_questions"))] if item
+    ], 3)
+    merged["recommended_actions"] = _capped_unique_items([
+        item for item in [*_as_list(merged.get("recommended_actions")), *_as_list(extra.get("recommended_actions"))] if item
+    ])
+    merged["citations"] = _capped_unique_items([
+        item for item in [*_as_list(merged.get("citations")), *_as_list(extra.get("citations"))] if item
+    ])
     document_count = len(merged.get("documents") or [])
     impact_count = sum(
         len(document.get("potential_impacts") or [])

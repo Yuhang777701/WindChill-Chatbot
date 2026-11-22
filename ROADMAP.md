@@ -397,4 +397,35 @@ server gate hit before the browser timeout. Stage 2 decouples that wait:
   job is 404, accepted-then-completed returns the full session (and clears busy), duplicate
   submit rejected while running, and a failed job reports `error` without crashing. The
   Playwright browser UI test (three turns + API sources) exercises the real polling path.
-  Full offline suite passes 596/596.
+  Full offline suite passes 600/600.
+
+### Stage 3: shrink the impact evidence bundle and salvage failing batches (2026-11-22)
+
+A fresh ST1126-2 AC → AD impact run completed in ~217 s (was 516.9 s and failed with
+"too many items at answer.citations" before the earlier citation-cap fix), but two of
+nine concurrent batches still failed on model hallucinations and every batch shipped a
+~150 KB evidence payload. Two targeted fixes:
+
+- **[impact_work.py](demo/impact_work.py) — `for_model` slims `sources` for the model
+  prompt.** Per-source metadata (`provenance`, `location_metadata`, `sha256`, `anchor`,
+  `location`, `role`, `filename`) outweighed the actual text (~280 KB metadata vs ~32 KB
+  text), and the response schema / citation binding only need a source's `id`,
+  `document_id` and `text`. `for_model` now sends only those three fields to the model,
+  cutting each batch's evidence bundle from ~150 KB to ~26–61 KB (~65% smaller) in the
+  live ST1126-2 run. Validation and citation binding still run against the untrimmed
+  scoped context; only the prompt payload is slimmer.
+- **[llm.py](demo/llm.py) — single-pair salvage fallback in the batch driver.** When a
+  multi-pair batch still exhausts its retries and fails, the worker re-analyses each
+  pair on its own (worker-local; it never mutates the shared context) and returns the
+  validated survivors. A genuinely hallucinating pair is confined instead of pulling
+  down several valid siblings.
+
+Live ST1126-2 fresh runs after the fix: **9/9 batches complete (0 failed) on two
+consecutive runs** (217 s and 181 s), reproducible `10404100_V.4` → `review_required`,
+evidence bundle ~65% smaller, and no "too many items" hard failure. Residual `2
+response_invalid` pairs (best run had 0) are honest partial coverage flagged in
+`limitations`, not a batch failure. Generation is still dominated by model reasoning
+latency on `azure/gpt-6-luna`; the A/B work made the outcome reliable rather than
+chip-away the model's ~180 s inference floor. Added tests
+(`test_model_scope_slimes_sources…`, `test_multi_pair_batch_failure_salvages_valid_single_pairs`)
+and run the full offline suite: 600/600.
