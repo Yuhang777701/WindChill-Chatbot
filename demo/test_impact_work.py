@@ -485,6 +485,70 @@ class ImpactWorkTests(unittest.TestCase):
             # The persisted answer is the deterministic merge of every batch.
             self.assertEqual(turn["impact_work"]["model_processed_pairs"], len(ready))
 
+    def test_concurrent_batches_do_not_mutate_shared_context_while_workers_read(self):
+        import impact_work
+
+        def make_hook(real, n_batches):
+            # Each worker must align at a barrier before reading the shared context so all
+            # batches' reads overlap. We size the worker pool to admit every batch at once
+            # (parallel_batches >= #batches), so the barrier over all batches releases exactly
+            # once and every worker participates in that single wave. Barred = the worker that
+            # completes the barrier (the last to arrive); it records how many batch results the
+            # DRIVER has already applied to the shared context immediately before its own read.
+            # The fixed driver waits for every worker, so "applied_before_last_read" is always
+            # 0. The old driver applied each completed batch between future.result() calls
+            # while sibling workers were still inside their read (deepcopy of context), which
+            # surfaced as "dictionary changed size during iteration" on real large impact sets.
+            barrier = threading.Barrier(n_batches)
+            arrivals = 0
+            arrivals_lock = threading.Lock()
+            recorded = {}
+
+            def hook(context, pair_ids):
+                nonlocal arrivals
+                with arrivals_lock:
+                    arrivals += 1
+                    am_last = arrivals == n_batches
+                barrier.wait()
+                if am_last:
+                    time.sleep(0.05)  # stay inside the read window of the other workers
+                    recorded["applied_before_last_read"] = len(context.get("impact_batch_runs", []) or [])
+                return real(context, pair_ids)
+
+            hook.recorded = recorded
+            return hook
+
+        with tempfile.TemporaryDirectory() as root:
+            import math
+            service = ChatService(self.data, Path(root), ModelClient(ModelConfig("synthetic-test-only")))
+            service.impact_policy = ImpactPolicy(max_pairs_per_batch=1)
+            question = "maintenance requirements"
+            bundle = service.index.context(question, mode="impact_analysis",
+                                           impact_policy=service.impact_policy)
+            ready = [p["id"] for p in bundle["impact_work"]["pairs"] if p["status"] == "ready"]
+            self.assertGreater(len(ready), 1)
+            # Race test uses a pool of every batch (parallel_batches >= #batches) so all
+            # batches run in one concurrent wave; barrier size = #batches releases exactly once.
+            pool_size = math.ceil(len(ready) / 1)  # batches == ready-pair count (1 pair/batch)
+            client = service.client
+            client.config = ModelConfig("synthetic-test-only", parallel_batches=pool_size)
+            bundle = service.index.context(question, mode="impact_analysis",
+                                           impact_policy=service.impact_policy)
+            ready = [p["id"] for p in bundle["impact_work"]["pairs"] if p["status"] == "ready"]
+            real_scoped = impact_work.scoped_impact_context
+            hook = make_hook(real_scoped, pool_size)
+
+            def generate(messages, output_schema, kind, limit, timeout):
+                ids = list(output_schema["properties"]["pair_checks"]["properties"])
+                scoped = real_scoped(bundle, ids)
+                return checked_answer(scoped)
+
+            with patch.object(client, "_completion", side_effect=generate):
+                with patch.object(impact_work, "scoped_impact_context", side_effect=hook):
+                    session_id = service.store.create()["id"]
+                    turn = service.ask(session_id, question, mode="impact_analysis")["turns"][-1]
+            self.assertEqual(turn["status"], "complete")
+            self.assertEqual(hook.recorded.get("applied_before_last_read"), 0)
 
 class TechnicalRetrievalTests(unittest.TestCase):
     """Iteration 2: unit-scoped queries target the current Child rule."""

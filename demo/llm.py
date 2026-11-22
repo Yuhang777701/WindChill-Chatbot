@@ -1161,23 +1161,31 @@ The retrieval query is English. Conversation/clarification must have empty docum
                 finally:
                     run["elapsed_ms"] = round((time.monotonic() - start) * 1000)
 
+            ordered_results = []
             with ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="impact-batches") as batch_pool:
                 batch_futures = [
                     batch_pool.submit(run_batch, batch_index, pair_ids)
                     for batch_index, pair_ids in enumerate(batch_seq, 1)
                 ]
+                # Wait for every concurrent batch before touching shared structures. The
+                # workers only READ the parent context (deep-copied per batch); mutating it
+                # here between future.result() calls raced with still-running deepcopy/iteration
+                # in sibling workers ("dictionary changed size during iteration"). Collect in
+                # submission order, then apply sequentially below, after the pool is drained.
                 for future in batch_futures:
-                    run, batch_work, batch_answer, batch_key, error = future.result()
-                    context["impact_batch_runs"].append(run)
-                    if error is not None:
-                        if first_error is None:
-                            first_error = error
-                        continue
-                    apply_batch_work(context, batch_work)
-                    context["impact_batch_results"][batch_key] = {
-                        "pair_ids": run["pair_ids"], "answer": batch_answer,
-                    }
-                    aggregate = batch_answer if aggregate is None else _merge_impact_answers(aggregate, batch_answer)
+                    ordered_results.append(future.result())
+                batch_pool.shutdown(wait=True)
+            for run, batch_work, batch_answer, batch_key, error in ordered_results:
+                context["impact_batch_runs"].append(run)
+                if error is not None:
+                    if first_error is None:
+                        first_error = error
+                    continue
+                apply_batch_work(context, batch_work)
+                context["impact_batch_results"][batch_key] = {
+                    "pair_ids": run["pair_ids"], "answer": batch_answer,
+                }
+                aggregate = batch_answer if aggregate is None else _merge_impact_answers(aggregate, batch_answer)
             if aggregate is None:
                 raise first_error or ChatError("No impact batch produced a validated answer.", 422)
             answer = aggregate
