@@ -429,3 +429,60 @@ latency on `azure/gpt-6-luna`; the A/B work made the outcome reliable rather tha
 chip-away the model's ~180 s inference floor. Added tests
 (`test_model_scope_slimes_sources…`, `test_multi_pair_batch_failure_salvages_valid_single_pairs`)
 and run the full offline suite: 600/600.
+
+### Stage 4: incremental impact-batch streaming (2026-11-22)
+
+Goal: eliminate the "empty 2-minute wait" ? customers should see per-document verdicts
+as each impact batch finishes, not a blank spinner until the whole ~180 s analysis
+returns. The impact driver already ran batches concurrently in a
+`ThreadPoolExecutor`; the change surfaces each completed batch to the browser during
+the poll instead of blocking until all batches finish.
+
+- **[llm.py](demo/llm.py) ? per-batch publish callback.** Each batch `Future` gets an
+  `add_done_callback(publish)` that builds a read-only, JSON-serializable snapshot
+  `{batch, pair_count, status, pairs:[{pair_id, document_id, change_id, status,
+  model_status, impact_level, reason}], salvaged_batch}` (or `{batch, status:
+  "failed", failure_reason}`) and hands it to `ModelClient.on_batch` (a new instance
+  attribute, `None` by default). The reducer only reads the worker's local future
+  result, so it never races sibling workers on the shared parent context.
+- **[chat.py](demo/chat.py) ? forward the callback.** `ChatService.on_batch`
+  (instance attribute) is assigned onto `client.on_batch` before the `complete` call
+  in the impact branch, so the service layer can drive streaming from above without
+  changing `ask()`/`complete()` signatures (which would break dozens of mock-based
+  tests).
+- **[wrs_chat.py](demo/wrs_chat.py) ? job progress for the poll.** `ask_async` creates
+  the job record with an empty `future`, attaches the worker via `_submit(...,
+  on_batch=on_batch)`, then stores the returned future back under the lock. The inner
+  `on_batch` folds each snapshot into `job["progress"]`, hoists `batches_total`, and
+  updates the running message. `job()` returns `{progress, batches_total}` in the
+  `running` response (with an empty-progress guard for the pre-attach window) instead
+  of only a message, so the poll can render partial results.
+- **[web/app.js](demo/web/app.js) + [style.css](demo/web/style.css) ? live progress
+  region.** A `#live-impact-progress` block inside the thinking area renders an
+  "Analyzed N/total batches" header and one severity-coloured chip per analyzed
+  downstream document, refreshed on each 2.5 s poll. Text is English to satisfy the
+  `test_application_chrome_is_english` contract. Frontend only reads the poll JSON; no
+  RAG / retrieval logic changed.
+
+**Live validation (4 files, real Windchill + `azure/gpt-6-luna`):**
+
+| File | Result | Streaming |
+|------|--------|-----------|
+| st1126-2 | done, 9/9 batches completed, 0 failed | yes ? 1/9 at ~85 s, 2/9 ~88 s, 3/9 ~94 s, ... done ~185 s |
+| 81457273 | done, 8/8 batches completed, 0 failed | yes ? 1/8 at ~99 s, content streams to ~195 s |
+| 81440885 | done, batches completed incrementally | yes ? batches streamed at ~175-181 s |
+| 81453343 | done (job) but turn errored | ? |
+
+`81453343` failed with the pre-existing `Unsupported retained format for structural
+mapping` (a `structure.build_structure` 422 raised when a downstream document is not
+`.docx/.doc/.xlsx/.pdf`), not a streaming defect, and once with a Windchill OAuth 401
+token expiry mid-session (resolved by re-sign-in; the run then errored on the format
+limitation). Both are upstream/data constraints outside this change.
+
+Added
+[test_impact_work.py](demo/test_impact_work.py)::`test_streaming_on_batch_publishes_each_completed_batch_snapshot`
+which drives the real `complete` batch driver through `service.on_batch` and asserts
+one snapshot per ready pair, in batch order, each with the UI-facing fields. Full
+offline suite passes **601/601** (the two Chromium browser tests and one storage test
+can intermittently fail under heavy suite load on Windows file-locking; all pass in
+isolation and in a clean run).

@@ -1134,6 +1134,43 @@ class ImpactBatchingTests(unittest.TestCase):
         with self.assertRaises(ChatError):
             bind_checks(answer, self.bundle)
 
+    def test_streaming_on_batch_publishes_each_completed_batch_snapshot(self):
+        # The impact driver streams per-batch snapshots through ModelClient.on_batch so a
+        # running job can show incremental results while sibling batches still work.
+        with tempfile.TemporaryDirectory() as root:
+            client = ModelClient(ModelConfig("synthetic-test-only"))
+            service = ChatService(self.data, Path(root), client)
+            service.impact_policy = ImpactPolicy(max_pairs_per_batch=1)
+            question = "maintenance requirements"
+            bundle = service.index.context(question, mode="impact_analysis",
+                                           impact_policy=service.impact_policy)
+            ready = [p["id"] for p in bundle["impact_work"]["pairs"] if p["status"] == "ready"]
+            self.assertGreater(len(ready), 1)
+
+            def generate(messages, output_schema, kind, limit, timeout):
+                ids = list(output_schema["properties"]["pair_checks"]["properties"])
+                scoped = scoped_impact_context(bundle, ids)
+                return checked_answer(scoped)
+
+            published = []
+            service.on_batch = lambda batch, snap: published.append((batch, snap))
+            with patch.object(client, "_completion", side_effect=generate):
+                session_id = service.store.create()["id"]
+                turn = service.ask(session_id, question, mode="impact_analysis")["turns"][-1]
+            self.assertEqual(turn["status"], "complete")
+            # One snapshot per batch, in batch order, each snapshot serializable to the UI.
+            self.assertEqual(len(published), len(ready))
+            self.assertEqual(sorted(b for b, _ in published), list(range(1, len(ready) + 1)))
+            seen = set()
+            for batch, snap in published:
+                self.assertEqual(snap["batch"], batch)
+                self.assertEqual(snap["status"], "completed")
+                self.assertEqual(snap["pair_count"], 1)
+                self.assertIsInstance(snap["pairs"], list)
+                self.assertEqual(len(snap["pairs"]), 1)
+                seen.add(snap["pairs"][0]["pair_id"])
+            self.assertEqual(seen, set(ready))
+
 
 if __name__ == "__main__":
     unittest.main()

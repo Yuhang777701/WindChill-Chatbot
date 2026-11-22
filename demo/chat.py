@@ -9,7 +9,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from analysis import tokens, word_diff
 from diagnostics import CURRENT, attach, observed, selection_run, stage, task_run
@@ -795,6 +795,7 @@ class ChatService:
         self.comparison_policy: ComparisonPolicy | None = None
         self.impact_policy: ImpactPolicy | None = None
         self.missing_impact_targets: list[dict] | None = None
+        self.on_batch: Callable[[int, dict], None] | None = None
         self._active: set[str] = set()
         self._lock = threading.Lock()
 
@@ -821,7 +822,7 @@ class ChatService:
         self, session_id: str, question: str, mode: str = "auto", document_id: str = "",
         *, plan: dict | None = None, evidence_turn: dict | None = None,
         tool_result: dict | None = None, execution_evidence: dict | None = None,
-        verified_evidence: dict | None = None,
+            verified_evidence: dict | None = None,
     ) -> dict:
         if not isinstance(question, str) or not question.strip() or len(question) > 6000:
             raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
@@ -1011,7 +1012,8 @@ class ChatService:
                     from impact_work import insufficient_answer
                     answer = insufficient_answer(context)
                 else:
-                    answer = self.client.complete(context, history, question.strip())
+                                    self.client.on_batch = self.on_batch
+                                    answer = self.client.complete(context, history, question.strip())
                 try:
                     if context.get("impact_policy") and context.get("parent_comparison_pending"):
                         answer["limitations"] = [*answer.get("limitations", []),

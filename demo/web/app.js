@@ -482,10 +482,31 @@
     $("#messages").innerHTML = turns.map((turn, index) =>
       `<div class="user-message"><div class="user-bubble">${esc(turn.question)}</div></div>${turn.status === "complete" ? renderAnswer(turn, turns.slice(0, index)) :
         `<article class="assistant-message"><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot</div><div class="turn-error"><p>${esc(turn.error)}</p>${renderReadTask(turn)}<button class="text-button" data-prompt="${esc(turn.question)}">Retry this question</button></div></article>`}`
-    ).join("") + (pending ? `<div class="user-message"><div class="user-bubble">${esc(pending.question)}</div></div><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot</div><div class="thinking" role="status"><span class="thinking-dots"><i></i><i></i><i></i></span><div>Waiting for ${esc(status.model)}<small id="thinking-time">Retrieving evidence and requesting a model response…</small></div></div>${pending.comparison ? '<button class="text-button" data-pause-comparison>Pause after this batch</button>' : ""}` : "");
+    ).join("") + (pending ? `<div class="user-message"><div class="user-bubble">${esc(pending.question)}</div></div><div class="assistant-heading"><img src="favicon.svg" alt="">Impact Copilot</div><div class="thinking" role="status"><span class="thinking-dots"><i></i><i></i><i></i></span><div>Waiting for ${esc(status.model)}<small id="thinking-time">Retrieving evidence and requesting a model response…</small></div><div id="live-impact-progress" class="live-impact-progress"></div></div>${pending.comparison ? '<button class="text-button" data-pause-comparison>Pause after this batch</button>' : ""}` : "");
     updateSend();
   }
-  async function sendQuestion(question, continueTurnId = "", autoComparison = false) {
+      function renderLiveImpactProgress(job) {
+        const box = $("#live-impact-progress");
+        if (!box) return;
+        const progress = Array.isArray(job?.progress) ? job.progress : [];
+        if (!progress.length) { box.innerHTML = ""; return; }
+        const total = job.batches_total || Math.max(...progress.map((p) => p.batch || 0)) || progress.length;
+        const done = progress.filter((p) => p.status === "completed" || p.status === "failed").length;
+        const rows = progress.slice().sort((a, b) => (a.batch || 0) - (b.batch || 0)).map((p) => {
+          if (p.status === "failed") return `<div class="live-batch"><strong>Batch ${p.batch}</strong><span class="live-batch-failed">failed</span></div>`;
+          const items = (p.pairs || []).map((pair) => {
+            const lvl = pair.impact_level || "";
+            let cls = "live-lvl-none";
+            if (["critical", "high", "medium"].includes(lvl)) cls = "live-lvl-high";
+            else if (lvl === "low") cls = "live-lvl-low";
+            const doc = pair.document_id || "?";
+            return `<span class="live-pair ${cls}" title="${esc(pair.status || "")}">${esc(doc)}${lvl ? " · " + esc(lvl) : ""}</span>`;
+          }).join("");
+          return `<div class="live-batch"><strong>Batch ${p.batch}${p.batch === total ? " (final)" : ""}</strong><span class="live-batch-count">${items}</span></div>`;
+        }).join("");
+                  box.innerHTML = `<div class="live-impact-header">Analyzed ${done}/${total} batches</div>${rows}`;
+      }
+      async function sendQuestion(question, continueTurnId = "", autoComparison = false) {
     if (busy || !data || (autoComparison && autoComparisonPaused)) return;
     if (autoComparison && $("#question").value.trim()) {
       autoComparisonPaused = true;
@@ -524,11 +545,12 @@
         const jobId = submitted.job_id;
         for (;;) {
           const job = await api(`/api/impact/jobs/${jobId}`);
-          if ($("#thinking-time")) $("#thinking-time").textContent = `${Math.round((Date.now() - submittedAt) / 1000)}s ? ${job.message || "The model is still processing."}`;
-          if (job.status === "done") { active = job.session; break; }
-          if (job.status === "error") throw new Error(job.error || "Background analysis failed.");
-          await new Promise(resolve => setTimeout(resolve, 2500));
-        }
+                  renderLiveImpactProgress(job);
+                  if ($("#thinking-time")) $("#thinking-time").textContent = `${Math.round((Date.now() - submittedAt) / 1000)}s · ${job.message || "The model is still processing."}`;
+                  if (job.status === "done") { active = job.session; break; }
+                  if (job.status === "error") throw new Error(job.error || "Background analysis failed.");
+                  await new Promise(resolve => setTimeout(resolve, 2500));
+                }
       } else {
         active = submitted;
       }

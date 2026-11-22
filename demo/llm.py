@@ -9,7 +9,7 @@ import re
 import socket
 import ssl
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from http.client import HTTPException
@@ -580,6 +580,7 @@ class ModelClient:
 
     def __init__(self, config: ModelConfig):
         self.config = config
+        self.on_batch: Callable[[int, dict], None] | None = None
 
     def generation_policy(self) -> dict:
         # This is deliberately an exact, versioned compatibility rule, not a
@@ -1217,18 +1218,52 @@ The retrieval query is English. Conversation/clarification must have empty docum
 
             ordered_results = []
             with ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="impact-batches") as batch_pool:
-                batch_futures = [
-                    batch_pool.submit(run_batch, batch_index, pair_ids)
-                    for batch_index, pair_ids in enumerate(batch_seq, 1)
-                ]
-                # Wait for every concurrent batch before touching shared structures. The
-                # workers only READ the parent context (deep-copied per batch); mutating it
-                # here between future.result() calls raced with still-running deepcopy/iteration
-                # in sibling workers ("dictionary changed size during iteration"). Collect in
-                # submission order, then apply sequentially below, after the pool is drained.
-                for future in batch_futures:
-                    ordered_results.append(future.result())
-                batch_pool.shutdown(wait=True)
+                            def publish(future: "Future") -> None:
+                                # Runs on the worker thread as soon as THIS batch's future
+                                # completes, giving the job/UI incremental results while other
+                                # batches still run. It only READS the future's local result and
+                                # builds a serializable snapshot; it never mutates the shared
+                                # parent context, so it cannot race sibling workers.
+                                try:
+                                    run, batch_work, _answer, _key, error = future.result()
+                                except BaseException:
+                                    return
+                                if self.on_batch is None:
+                                    return
+                                if error is not None or batch_work is None:
+                                    self.on_batch(run["batch"], {"batch": run["batch"], "pair_count": run.get("pair_count", 0),
+                                                             "status": "failed", "failure_reason": run.get("failure_reason", "")})
+                                    return
+                                pairs = []
+                                for pair in batch_work.get("pairs", []):
+                                    check = pair.get("model_check") or {}
+                                    pairs.append({
+                                        "pair_id": pair.get("id", ""),
+                                        "document_id": pair.get("document_id", ""),
+                                        "change_id": pair.get("change_id", ""),
+                                        "status": pair.get("status", ""),
+                                        "model_status": pair.get("model_status", ""),
+                                        "impact_level": check.get("impact_level"),
+                                        "reason": pair.get("reason", ""),
+                                    })
+                                self.on_batch(run["batch"], {
+                                    "batch": run["batch"], "pair_count": run.get("pair_count", 0),
+                                    "status": run.get("status", "completed"), "pairs": pairs,
+                                    "salvaged_batch": bool(run.get("salvaged_batch")),
+                                })
+                            batch_futures = []
+                            for batch_index, pair_ids in enumerate(batch_seq, 1):
+                                future = batch_pool.submit(run_batch, batch_index, pair_ids)
+                                future.add_done_callback(publish)
+                                batch_futures.append(future)
+                            # Wait for every concurrent batch before touching shared structures. The
+                            # workers only READ the parent context (deep-copied per batch); mutating it
+                            # here between future.result() calls raced with still-running deepcopy/iteration
+                            # in sibling workers ("dictionary changed size during iteration"). Collect in
+                            # submission order, then apply sequentially below, after the pool is drained.
+                            for future in batch_futures:
+                                ordered_results.append(future.result())
+                            batch_pool.shutdown(wait=True)
             for run, batch_work, batch_answer, batch_key, error in ordered_results:
                 context["impact_batch_runs"].append(run)
                 if error is not None:

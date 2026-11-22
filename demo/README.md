@@ -8,7 +8,9 @@ For a Chinese explanation of the architecture, Python modules, revision comparis
 
 This is a local demonstrator, not a business approval tool. Version comparison may require multiple requests; its whole-document conclusion is unavailable until all batches and final synthesis pass validation. Downstream impact checks require exact parent and child evidence; failed or deferred checks are incomplete, never proof of no impact. Legacy saved comparisons without a continuation flag can still be resumed.
 
-Offline regression status: **589/589 Python tests passed**. This does not verify live 81440885 comparison or 81457273 impact against the Windchill/model service; OAuth HTTP 500 remains an upstream failure when it occurs.
+In WRS/OAuth mode, downstream impact analyses are submitted asynchronously (`POST /api/chat` returns `{accepted, job_id}`) and the browser polls `GET /api/impact/jobs/<job_id>`. Each completed impact batch is streamed to the UI incrementally via `.on_batch`, so an "Analyzed N/total batches" counter and per-document severity chips appear from the first batch wave instead of a 2-minute blank wait (a live ST1126-2 run showed content from ~85s).
+
+Offline regression status: **601/601 Python tests passed**. This does not verify live Windchill availability; OAuth token rejection and per-document unsupported-format structure errors (e.g. `Unsupported retained format for structural mapping`) remain upstream/data limitations.
 
 ## Quick start
 

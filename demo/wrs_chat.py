@@ -305,13 +305,15 @@ class WrsConversation:
         future = self._submit(session_id, question.strip(), continue_turn_id=continue_turn_id)
         return future.result()
 
-    def _submit(self, session_id: str, question: str, *, continue_turn_id: str = ""):
+    def _submit(self, session_id: str, question: str, *, continue_turn_id: str = "",
+                    on_batch: Callable[[int, dict], None] | None = None):
         with self.lock:
             if self.state["busy"]:
                 raise ChatError("A WRS answer is still running. Check status before retrying; do not submit a duplicate.", 409)
             self.state.update(busy=True, message="Understanding the question and conversation context…")
         try:
-            future = self.executor.submit(self._ask, session_id, question, continue_turn_id=continue_turn_id)
+            future = self.executor.submit(self._ask, session_id, question, continue_turn_id=continue_turn_id,
+                                          on_batch=on_batch)
         except RuntimeError:
             with self.lock:
                 self.state.update(busy=False, message="The worker could not start; retry after restarting the service.")
@@ -324,14 +326,29 @@ class WrsConversation:
         if not isinstance(continue_turn_id, str) or continue_turn_id and not re.fullmatch(r"[a-f0-9]{32}", continue_turn_id):
             raise ChatError("A valid saved turn ID is required for continuation.", 400)
         self.store.load(session_id)
-        future = self._submit(session_id, question.strip(), continue_turn_id=continue_turn_id)
         job_id = uuid.uuid4().hex
         with self.lock:
             self.jobs[job_id] = {
-                "future": future, "started": now(),
-                "finished_monotonic": None, "session": None, "message": "",
+                "future": None, "started": now(), "finished_monotonic": None,
+                "session": None, "message": "", "progress": [], "batches_total": 0,
             }
             self._prune_jobs()
+
+        def on_batch(batch_number: int, snapshot: dict) -> None:
+            with self.lock:
+                job = self.jobs.get(job_id)
+                if job is None:
+                    return
+                job["batches_total"] = max(job["batches_total"], batch_number)
+                existing = [p for p in job.get("progress", []) if p.get("batch") != batch_number]
+                existing.append(snapshot)
+                job["progress"] = existing
+                done = sum(1 for p in job["progress"] if p.get("status") in {"completed", "failed"})
+                job["message"] = f"Downstream analysis {done}/{job['batches_total']} batch(es) complete."
+        future = self._submit(session_id, question.strip(), continue_turn_id=continue_turn_id, on_batch=on_batch)
+        with self.lock:
+            if job_id in self.jobs:
+                self.jobs[job_id]["future"] = future
         return {"accepted": True, "job_id": job_id}
 
     def _prune_jobs(self) -> None:
@@ -352,6 +369,9 @@ class WrsConversation:
                 raise ChatError("No known background analysis job with that identity.", 404)
             future = job["future"]
             message = self.state["message"]
+            if future is None:
+                return {"job_id": job_id, "status": "running", "message": message,
+                        "progress": [], "batches_total": 0}
             if job["finished_monotonic"] is None and future.done():
                 job["finished_monotonic"] = time.monotonic()
             if job["finished_monotonic"] is not None:
@@ -363,7 +383,8 @@ class WrsConversation:
                 if message:
                     result["message"] = message
                 return result
-            return {"job_id": job_id, "status": "running", "message": message}
+            return {"job_id": job_id, "status": "running", "message": message,
+                    "progress": list(job.get("progress", [])), "batches_total": job.get("batches_total", 0)}
 
     @staticmethod
     def _job_error(future) -> str:
@@ -554,10 +575,12 @@ class WrsConversation:
     def _run_analysis(
         self, session: dict, question: str, data: dict, plan: dict, ids: list[str],
         previous: dict | None = None, tool_result: dict | None = None,
+        on_batch: Callable[[int, dict], None] | None = None,
     ) -> dict:
         self.stage = "Retrieval, generation, and evidence validation"
         self.progress("Answering from retained source text and validating citations…" if previous else "Retrieving relevant clauses, generating an answer, and validating citations…")
         service = self.service_factory(data)
+        service.on_batch = on_batch
         service.strict_comparison_coverage = True
         service.bind_impact_citations = True
         service.missing_impact_targets = [
@@ -601,10 +624,10 @@ class WrsConversation:
                 trace.skip("diff", "precomputed_snapshot_diff")
         execution = self._execution_evidence(documents) if documents else None
         result = service.ask(
-            session["id"], question, plan=inner, evidence_turn=previous, tool_result=tool_result,
-            execution_evidence=execution,
-            verified_evidence=VerifiedEvidence(session, self.base).context(),
-        )
+                    session["id"], question, plan=inner, evidence_turn=previous, tool_result=tool_result,
+                    execution_evidence=execution,
+                    verified_evidence=VerifiedEvidence(session, self.base).context(),
+                )
         turn = result["turns"][-1]
         with self.lock:
             self.state["last_task_retrieval"] = turn.get("retrieval_method", "not_applicable")
@@ -829,7 +852,8 @@ class WrsConversation:
         ids = [doc["id"] for doc in [*data["parents"].values(), *data["children"]]]
         return self._run_analysis(session, question, data, plan, ids)
 
-    def _answer(self, session: dict, question: str, plan: dict, context: dict) -> dict:
+    def _answer(self, session: dict, question: str, plan: dict, context: dict,
+                on_batch: Callable[[int, dict], None] | None = None) -> dict:
         mode = plan["mode"]
         number = context.get("number", NUMBER)
         if mode == "clarification":
@@ -1059,7 +1083,7 @@ class WrsConversation:
                if any(doc["provenance"]["number"] == item["number"] and doc["provenance"]["version"] == item["version"] for item in selections)]
         context["active_selections"] = wanted if mode == "change_summary" else selections
         session["wrs_context"] = context
-        turn = self._run_analysis(session, question, data, plan, ids)
+        turn = self._run_analysis(session, question, data, plan, ids, on_batch=on_batch)
         return turn
 
     def _continued_plan(self, session: dict, question: str, turn_id: str) -> dict:
@@ -1092,7 +1116,8 @@ class WrsConversation:
         return {**plan, "freshness": "reuse", "selections": selections}
 
     @task_run
-    def _ask(self, session_id: str, question: str, *, continue_turn_id: str = "") -> dict:
+    def _ask(self, session_id: str, question: str, *, continue_turn_id: str = "",
+             on_batch: Callable[[int, dict], None] | None = None) -> dict:
         started = time.monotonic()
         session = self.store.load(session_id)
         previous_turn_count = len(session["turns"])
@@ -1191,7 +1216,7 @@ class WrsConversation:
                 if tree and tree.get("source") == "windchill_structure_api" and tree["root_id"] == context.get("new", {}).get("ID"):
                     context["tree"] = tree
             turn = (self._read_task(session, question, plan, planner.client, catalog, history, groups)
-                    if plan["mode"] == "tool_task" else self._answer(session, question, plan, context))
+                    if plan["mode"] == "tool_task" else self._answer(session, question, plan, context, on_batch=on_batch))
             turn["wrs_plan"] = plan
             verified.retain(turn)
             if plan["mode"] not in {"conversation", "clarification", "follow_up"}:

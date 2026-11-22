@@ -229,6 +229,28 @@ worker's saved session is ready. The single-worker busy guard still rejects
 duplicate submissions, and finished job results are retained for
 `JOB_RETENTION_SECONDS` (600s) before being pruned.
 
+**Incremental batch streaming.** Instead of a blank wait until every batch has
+finished, the impact driver publishes a serializable per-batch snapshot the moment
+each batch's thread completes, so the customer sees documents being scored while the
+rest still run. `ModelClient.complete` attaches a per-`Future` `add_done_callback`
+`publish` reducer (worker-local, read-only over the deep-copied parent context) that
+invokes `ModelClient.on_batch(batch, snapshot)`. Each snapshot carries `{batch,
+pair_count, status, pairs:[{pair_id, document_id, change_id, status, model_status,
+impact_level, reason}], salvaged_batch}` for a completed batch, or `{batch, status:
+"failed", failure_reason}` on rejection. `ChatService.on_batch` forwards to
+`client.on_batch`; `WrsConversation._run_analysis` sets `service.on_batch` from the
+job's `_submit(... on_batch=...)`, and `ask_async`'s inner `on_batch` writes the
+snapshot into the job record's `progress` list (guarding `batches_total` and the
+running completion message) under the lock. `WrsConversation.job()` returns the
+accumulated `progress` plus `batches_total` in the `running` response (and an empty
+guard if the future has not yet been attached). `app.js` folds these snapshots into
+a `#live-impact-progress` region inside the thinking block — an "Analyzed N/total
+batches" header plus one chip per analyzed downstream document coloured by
+`impact_level` — refreshed every poll, so customers see per-document severities
+appear from the first batch wave (a live ST1126-2 run showed content from ~85s,
+~81s earlier than waiting on the whole ~180s analysis) rather than an empty
+2-minute wait.
+
 ### S3 structured QA policy
 
 Application service creation enables `qa-structure-v2`. Legacy public selector
