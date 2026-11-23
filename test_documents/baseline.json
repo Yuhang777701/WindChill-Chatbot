@@ -1,0 +1,108 @@
+[
+  {
+    "case": "st1126-2",
+    "old_format": ".docx",
+    "new_format": ".docx",
+    "old_blocks": 1050,
+    "new_blocks": 1049,
+    "raw_changes": 24,
+    "category_counts": {
+      "approval": 6,
+      "unclassified": 3,
+      "editorial": 7,
+      "reference": 1,
+      "requirement": 5,
+      "terminology": 2
+    },
+    "inventory": {
+      "raw_changes": 24,
+      "raw_changes_with_technical_unit": 11,
+      "derived_units": 35,
+      "technical_units": 22,
+      "counts": {
+        "analyzed": 22,
+        "not_analyzed": 13,
+        "unresolvable": 0,
+        "noise": 0
+      }
+    },
+    "inventory_per_change": 24
+  },
+  {
+    "case": "81440885",
+    "old_format": ".pdf",
+    "new_format": ".pdf",
+    "old_blocks": 567,
+    "new_blocks": 541,
+    "raw_changes": 131,
+    "category_counts": {
+      "unclassified": 129,
+      "approval": 1,
+      "editorial": 1
+    },
+    "inventory": {
+      "raw_changes": 131,
+      "raw_changes_with_technical_unit": 9,
+      "derived_units": 140,
+      "technical_units": 18,
+      "counts": {
+        "analyzed": 18,
+        "not_analyzed": 121,
+        "unresolvable": 1,
+        "noise": 0
+      }
+    },
+    "inventory_per_change": 131
+  },
+  {
+    "case": "81453343",
+    "old_format": ".pdf",
+    "new_format": ".pdf",
+    "old_blocks": 233,
+    "new_blocks": 231,
+    "raw_changes": 49,
+    "category_counts": {
+      "unclassified": 46,
+      "approval": 2,
+      "editorial": 1
+    },
+    "inventory": {
+      "raw_changes": 49,
+      "raw_changes_with_technical_unit": 19,
+      "derived_units": 68,
+      "technical_units": 38,
+      "counts": {
+        "analyzed": 38,
+        "not_analyzed": 30,
+        "unresolvable": 0,
+        "noise": 0
+      }
+    },
+    "inventory_per_change": 49
+  },
+  {
+    "case": "81457273",
+    "old_format": ".pdf",
+    "new_format": ".pdf",
+    "old_blocks": 182,
+    "new_blocks": 193,
+    "raw_changes": 23,
+    "category_counts": {
+      "approval": 4,
+      "unclassified": 19
+    },
+    "inventory": {
+      "raw_changes": 23,
+      "raw_changes_with_technical_unit": 14,
+      "derived_units": 62,
+      "technical_units": 53,
+      "counts": {
+        "analyzed": 53,
+        "not_analyzed": 9,
+        "unresolvable": 0,
+        "noise": 0
+      }
+    },
+    "inventory_per_change": 23
+  }
+]

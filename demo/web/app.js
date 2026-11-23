@@ -486,26 +486,18 @@
     updateSend();
   }
       function renderLiveImpactProgress(job) {
-        const box = $("#live-impact-progress");
-        if (!box) return;
-        const progress = Array.isArray(job?.progress) ? job.progress : [];
-        if (!progress.length) { box.innerHTML = ""; return; }
-        const total = job.batches_total || Math.max(...progress.map((p) => p.batch || 0)) || progress.length;
-        const done = progress.filter((p) => p.status === "completed" || p.status === "failed").length;
-        const rows = progress.slice().sort((a, b) => (a.batch || 0) - (b.batch || 0)).map((p) => {
-          if (p.status === "failed") return `<div class="live-batch"><strong>Batch ${p.batch}</strong><span class="live-batch-failed">failed</span></div>`;
-          const items = (p.pairs || []).map((pair) => {
-            const lvl = pair.impact_level || "";
-            let cls = "live-lvl-none";
-            if (["critical", "high", "medium"].includes(lvl)) cls = "live-lvl-high";
-            else if (lvl === "low") cls = "live-lvl-low";
-            const doc = pair.document_id || "?";
-            return `<span class="live-pair ${cls}" title="${esc(pair.status || "")}">${esc(doc)}${lvl ? " · " + esc(lvl) : ""}</span>`;
-          }).join("");
-          return `<div class="live-batch"><strong>Batch ${p.batch}${p.batch === total ? " (final)" : ""}</strong><span class="live-batch-count">${items}</span></div>`;
-        }).join("");
-                  box.innerHTML = `<div class="live-impact-header">Analyzed ${done}/${total} batches</div>${rows}`;
-      }
+              const box = $("#live-impact-progress");
+              if (!box) return;
+              const progress = Array.isArray(job?.progress) ? job.progress : [];
+              if (!progress.length) { box.innerHTML = ""; return; }
+              const total = job.batches_total || Math.max(...progress.map((p) => p.batch || 0)) || progress.length;
+              const done = progress.filter((p) => p.status === "completed" || p.status === "failed").length;
+              const pct = total ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+              // Show only a progress indicator while analyzing. The complete answer is
+              // rendered once via renderAnswer() after all batches finish, so no partial
+              // verdicts leak to the customer mid-run.
+              box.innerHTML = `<div class="live-impact-track"><div class="live-impact-fill" style="width:${pct}%"></div></div><div class="live-impact-header">Analyzing downstream impact ${done}/${total} batches…</div>`;
+            }
       async function sendQuestion(question, continueTurnId = "", autoComparison = false) {
     if (busy || !data || (autoComparison && autoComparisonPaused)) return;
     if (autoComparison && $("#question").value.trim()) {
