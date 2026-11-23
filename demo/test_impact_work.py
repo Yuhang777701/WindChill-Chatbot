@@ -946,6 +946,34 @@ class ImpactBatchingTests(unittest.TestCase):
         flat = [pid for batch in batches for pid in batch]
         self.assertLess(flat.index(pair["id"]), flat.index(other["id"]))
 
+    def test_batch_never_mixes_parent_changes(self):
+        # Two ready changes must never be packed into the same batch. Mixing
+        # parent changes multiplies the parent-diff context and provokes the
+        # cross-pair citation failures that previously forced a pathological
+        # ~11-attempt retry/salvage spiral (e.g. ST1126 batch3, 357s).
+        bundle = deepcopy(self.bundle)
+        for item in bundle["impact_work"]["pairs"]:
+            item["budget"]["pair_characters"] = 1000
+        first = bundle["impact_work"]["pairs"][0]
+        other = deepcopy(first)
+        other.update(id="second-change-pair", change_id="CHG-BB",
+                     status="ready", model_status="pending")
+        bundle["impact_work"]["pairs"].append(other)
+        bundle["changes"].append({"id": "CHG-BB", "category": "requirement",
+                                  "title": "Second test change",
+                                  "old_text": "old", "new_text": "new"})
+        batches, oversized = impact_batches(bundle, ImpactPolicy())
+        self.assertEqual(oversized, [])
+        for batch in batches:
+            changes = {p["change_id"] for p in bundle["impact_work"]["pairs"]
+                       if p["id"] in set(batch)}
+            self.assertLessEqual(len(changes), 1, f"batch mixes parent changes: {changes}")
+        covered = {pid for batch in batches for pid in batch}
+        self.assertEqual(
+            covered,
+            {p["id"] for p in bundle["impact_work"]["pairs"] if p["status"] == "ready"},
+        )
+
     def test_retry_only_failed_batch_keeps_earlier_result(self):
         from llm import ModelClient, ModelConfig
         bundle = deepcopy(self.bundle)

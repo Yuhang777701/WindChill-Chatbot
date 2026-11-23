@@ -1200,12 +1200,15 @@ def impact_batches(context: dict, policy) -> tuple[list[list[str]], list[dict]]:
     changes = {change["id"]: change for change in context.get("changes", [])}
     inventory = context.get("change_inventory", {})
     # Keep change-priority ordering so high-priority changes are graded first.
-    # Pairs are batched by count and character budget only; a scoped batch may
-    # span several downstream documents. Document-scoped isolation is handled
-    # by the evidence validator ("Document assessments may cite only their own
-    # downstream version"), and the batch driver retries rejected answers with
-    # a corrective instruction, so a single-document grouping is not required
-    # for correctness and produces more, smaller batches that cost more time.
+    # Each batch is scoped to a SINGLE parent change (one change_id). Mixing
+    # several parent changes in one batch multiplies the parent-diff context and
+    # makes cross-pair citation ambiguity far more likely, which forces the
+    # driver into repeated full-batch retries and per-pair salvage (a single
+    # pathological mixed batch could cost ~11 attempts / ~357s). Within one
+    # change, pairs may span several downstream documents and are packed by
+    # count/character budget; Batches of the same change run in parallel, so a
+    # change with many documents yielding more, smaller batches does not add
+    # wall-clock cost.
     ordered = sorted(ready, key=lambda pair: (
         change_priority(changes[pair["change_id"]], inventory)
         if pair.get("change_id") in changes else 3,
@@ -1216,6 +1219,7 @@ def impact_batches(context: dict, policy) -> tuple[list[list[str]], list[dict]]:
 
     batches: list[list[str]] = []
     current: list[str] = []
+    current_change: str | None = None
     oversized: list[dict] = []
     for pair in ordered:
         pair_id = pair["id"]
@@ -1230,15 +1234,20 @@ def impact_batches(context: dict, policy) -> tuple[list[list[str]], list[dict]]:
                 "maximum_characters": max_characters,
             })
             continue
+        change_id = pair.get("change_id")
+        starts_new_change = current_change is not None and change_id != current_change
         candidate = [*current, pair_id]
         if current and (
-            len(candidate) > max_pairs
+            starts_new_change
+            or len(candidate) > max_pairs
             or _batch_source_characters(context, candidate) > max_characters
         ):
             batches.append(current)
             current = [pair_id]
+            current_change = change_id
         else:
             current = candidate
+            current_change = change_id
     if current:
         batches.append(current)
     return batches, oversized

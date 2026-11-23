@@ -70,8 +70,12 @@ Impact generation is **character-budgeted** so a large document's ready pairs ar
 not sent as one oversized model call (which exceeded the 100s model timeout on
 81457273: 18 pairs / 396 sources / ~114,622 chars in a single
 `document_impact` call). `impact_work.impact_batches(context, policy)` partitions
-ready pairs by summed `budget.pair_characters` into batches of at most
-`ImpactPolicy.max_characters` (30k by default) and two pairs;
+ready pairs into batches scoped to exactly one parent change (`change_id`),
+respecting `ImpactPolicy.max_pairs_per_batch` (6 by default) and
+`ImpactPolicy.max_characters` (30k by default). Single-change scoping prevents
+the cross-pair citation 422s that a mixed-change batch (e.g. ST1126 batch 3,
+~11 attempts / ~357s) kept tripping; batches of one change still run in
+parallel so the extra-but-smaller batches add no wall-clock.
 `impact_work.scoped_impact_context` deep-copies the context to that batch's
 pairs, changes, change evidence, documents, coverage and sources. Pair checks
 and child cards reject citations from sibling pairs or other child versions. `llm.complete`'s
@@ -229,10 +233,9 @@ worker's saved session is ready. The single-worker busy guard still rejects
 duplicate submissions, and finished job results are retained for
 `JOB_RETENTION_SECONDS` (600s) before being pruned.
 
-**Incremental batch streaming.** Instead of a blank wait until every batch has
-finished, the impact driver publishes a serializable per-batch snapshot the moment
-each batch's thread completes, so the customer sees documents being scored while the
-rest still run. `ModelClient.complete` attaches a per-`Future` `add_done_callback`
+**Incremental batch streaming.** The impact driver publishes a serializable
+per-batch snapshot the moment each batch's thread completes, so the server can track
+analysis progress. `ModelClient.complete` attaches a per-`Future` `add_done_callback`
 `publish` reducer (worker-local, read-only over the deep-copied parent context) that
 invokes `ModelClient.on_batch(batch, snapshot)`. Each snapshot carries `{batch,
 pair_count, status, pairs:[{pair_id, document_id, change_id, status, model_status,
@@ -243,13 +246,17 @@ job's `_submit(... on_batch=...)`, and `ask_async`'s inner `on_batch` writes the
 snapshot into the job record's `progress` list (guarding `batches_total` and the
 running completion message) under the lock. `WrsConversation.job()` returns the
 accumulated `progress` plus `batches_total` in the `running` response (and an empty
-guard if the future has not yet been attached). `app.js` folds these snapshots into
-a `#live-impact-progress` region inside the thinking block — an "Analyzed N/total
-batches" header plus one chip per analyzed downstream document coloured by
-`impact_level` — refreshed every poll, so customers see per-document severities
-appear from the first batch wave (a live ST1126-2 run showed content from ~85s,
-~81s earlier than waiting on the whole ~180s analysis) rather than an empty
-2-minute wait.
+guard if the future has not yet been attached).
+
+**Front-end shows progress only; the answer is rendered once on completion.** The
+poll loop reads `job.progress` only to drive a thin progress bar and an "Analyzing
+downstream impact N/total batches…" line inside the thinking block, refreshed on each
+2.5 s poll. No partial per-document verdicts are shown mid-run: the complete,
+validated answer is rendered a single time via `renderAnswer()` after the poll sees
+`status === "done"`. This gives the customer a clean final result instead of
+partial-batch noise, while still signalling that work is in progress (a live ST1126-2
+run showed the progress bar advancing from the first batch wave, well before the whole
+~180 s analysis finished).
 
 ### S3 structured QA policy
 

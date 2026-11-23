@@ -457,12 +457,14 @@ the poll instead of blocking until all batches finish.
   updates the running message. `job()` returns `{progress, batches_total}` in the
   `running` response (with an empty-progress guard for the pre-attach window) instead
   of only a message, so the poll can render partial results.
-- **[web/app.js](demo/web/app.js) + [style.css](demo/web/style.css) ? live progress
-  region.** A `#live-impact-progress` block inside the thinking area renders an
-  "Analyzed N/total batches" header and one severity-coloured chip per analyzed
-  downstream document, refreshed on each 2.5 s poll. Text is English to satisfy the
-  `test_application_chrome_is_english` contract. Frontend only reads the poll JSON; no
-  RAG / retrieval logic changed.
+- **[web/app.js](demo/web/app.js) + [style.css](demo/web/style.css) ? progress only,
+  final answer on completion.** During analysis the `#live-impact-progress` block shows
+  only a thin progress bar and "Analyzing downstream impact N/total batches?". No
+  per-document verdict chips are shown mid-run: the complete, validated answer is
+  rendered once via `renderAnswer()` after the poll sees `status === "done"`, so the
+  customer gets a clean final result rather than partial-batch noise. Text is English
+  to satisfy the `test_application_chrome_is_english` contract. Frontend only reads
+  the poll JSON; no RAG / retrieval logic changed.
 
 **Live validation (4 files, real Windchill + `azure/gpt-6-luna`):**
 
@@ -486,3 +488,41 @@ one snapshot per ready pair, in batch order, each with the UI-facing fields. Ful
 offline suite passes **601/601** (the two Chromium browser tests and one storage test
 can intermittently fail under heavy suite load on Windows file-locking; all pass in
 isolation and in a clean run).
+
+### Single-change impact batching + embedding prefilter ruling (2026-11-22)
+
+**Embedding / lexical prefilter ruled out (data-backed).** The user asked whether
+local embeddings could safely drop the >90% of impact calls that return
+`insufficient_evidence` ("none"). An offline experiment against the real ST1126
+baseline restored each child's evidence from the library by reference and compared
+change-technical-unit text vs child evidence for the 46 model-judged `none` pairs
+and the 3 `checked` pairs. The two classes are inseparable: `none` token-Jaccard
+ranges 0.030-0.143 (mean 0.068) and `checked` 0.084-0.097, fully inside the `none`
+range; containment for `checked` (0.160-0.250) is *below* the `none` mean (0.271).
+Because every `none` pair shares real tokens (retrieval only feeds relevant blocks)
+and embedding cosine similarity is a superset of lexical overlap, no threshold can
+separate them. A "semantically irrelevant" prefilter is not safe; `none` is a
+genuine semantic judgment required for correctness, not waste.
+
+**Root cause of the ~357s batch-3 stall (also in this log).** ST1126's 9 batches ran
+8-way concurrent; 8 completed in one attempt (~60s each). Batch 3 alone cost 357s /
+11 attempts: a 6-pair batch mixing parent changes CHG-14 + CHG-15 across 5 documents
+(~30k chars, the largest batch) kept tripping cross-pair citation 422s, forcing
+repeated full-batch regeneration then per-pair salvage.
+
+**Fix: single-change batch grouping.** [impact_work.py](demo/impact_work.py) now
+scopes each batch to exactly one `change_id` (sorted by change priority, then change,
+then document). Mixing parent changes multiplies the parent-diff context and makes
+cross-pair citation ambiguity far more likely; isolating each change removes the
+root cause of the retry/salvage spiral. Batches of the same change still run in
+parallel, so more-but-smaller batches add no wall-clock. Added
+[test_impact_work.py](demo/test_impact_work.py)::`test_batch_never_mixes_parent_changes`
+to lock this in. Full suite **602/602** passes.
+
+**Loading evaluation (no global change).** Under single-change grouping the char
+budget (`max_characters=30000`), not `max_pairs_per_batch`, is the binding
+constraint: 7-pair changes split into 2 batches (6+1). Raising `max_pairs` to 8 cuts
+14->11 calls (~21%) but changes the global default and several suite expectations;
+left as an opt-in policy knob for 7-pair-per-change cases rather than a default
+change.
+
