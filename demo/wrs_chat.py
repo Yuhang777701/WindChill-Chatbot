@@ -227,18 +227,20 @@ class WrsConversation:
         self, base: str, directory: Path, service_factory: Callable[[dict], ChatService],
         connection_factory: Callable[[str], SourceConnection], *,
         api_root: str | None = None, structure_root: str | None = None, fresh_qa_followups: bool = False,
-        bounded_analysis: bool = False,
+        bounded_analysis: bool = False, require_account_workspace: bool = False,
+        workspace_service_factory: Callable[[dict, Path], ChatService] | None = None,
     ):
         endpoints = WrsClient(base, lambda url, binary: {}, api_root=api_root, structure_root=structure_root)
         self.base = endpoints.base
         self.api_root = endpoints.api
         self.structure_root = endpoints.structure
-        self.directory = directory
-        self.store = SessionStore(
-            directory / "conversations", CASE_ID + "-" + hashlib.sha256(self.base.encode()).hexdigest()[:12],
-        )
-        self.library = DocumentLibrary(directory / "library", self.base)
-        self.library.import_cache(directory / "cache")
+        self.root_directory = directory.resolve()
+        self.directory = self.root_directory
+        self.store: SessionStore | None = None
+        self.library: DocumentLibrary | None = None
+        self._workspace_id: str | None = None
+        self.require_account_workspace = require_account_workspace
+        self.workspace_service_factory = workspace_service_factory
         self.service_factory = service_factory
         self.fresh_qa_followups = fresh_qa_followups
         self.bounded_analysis = bounded_analysis
@@ -251,21 +253,117 @@ class WrsConversation:
         self.stage = "Question understanding"
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wrs-chat")
         self.lock = threading.Lock()
+        self.workspace_lock = threading.RLock()
         self.jobs: dict[str, dict] = {}
         self.state = {
             "busy": False, "connected": False,
             "message": "Sign in to Windchill, then ask directly; no file import is needed.",
         }
+        if not require_account_workspace:
+            self._open_workspace(self.root_directory, None)
+
+    def _open_workspace(self, directory: Path, workspace_id: str | None) -> None:
+        self.directory = directory
+        directory.mkdir(parents=True, exist_ok=True)
+        suffix = "-" + workspace_id[:16] if workspace_id else ""
+        case_id = CASE_ID + "-" + hashlib.sha256(self.base.encode()).hexdigest()[:12] + suffix
+        self.store = SessionStore(directory / "conversations", case_id)
+        self.library = DocumentLibrary(directory / "library", self.base)
+        self.library.import_cache(directory / "cache")
+        self._workspace_id = workspace_id or "legacy"
+
+    @property
+    def workspace_ready(self) -> bool:
+        return self.store is not None and self.library is not None
+
+    @property
+    def workspace_case_id(self) -> str:
+        return self.store.case_id if self.store is not None else ""
+
+    def activate_workspace(self, workspace_id: str) -> None:
+        if not isinstance(workspace_id, str) or not re.fullmatch(r"[a-f0-9]{64}", workspace_id):
+            raise ChatError("A valid authenticated account workspace is required.", 401)
+        with self.workspace_lock:
+            if self._workspace_id == workspace_id and self.workspace_ready:
+                return
+            with self.lock:
+                if self.state["busy"]:
+                    raise ChatError("Wait until the current answer finishes before changing the account workspace.", 409)
+            self._close_workspace()
+            self._open_workspace(self.root_directory / "workspaces" / workspace_id, workspace_id)
+
+    def deactivate_workspace(self) -> None:
+        with self.workspace_lock:
+            with self.lock:
+                if self.state["busy"]:
+                    raise ChatError("Wait until the current answer finishes before changing the account workspace.", 409)
+            self._close_workspace()
+            self.directory = self.root_directory
+            self.store = None
+            self.library = None
+            self._workspace_id = None
+
+    def _close_workspace(self) -> None:
+        self.store = None
+        self.library = None
+        self._workspace_id = None
+        self._client = None
+        self.metadata_checks = {}
+        self.acquisitions = []
+        self.refresh_requested = False
+        self.jobs.clear()
+        self._active_read_task = None
+        with self.lock:
+            self.state["connected"] = False
+            self.state["last_task_retrieval"] = "not_executed"
+            self.state["message"] = "Sign in to Windchill, then ask directly; no file import is needed."
+
+    def _require_workspace(self) -> None:
+        if not self.workspace_ready:
+            raise ChatError("Sign in with the account whose workspace you want to access.", 401)
+
+    def _resolve_summary_file(self, document: dict) -> Path | None:
+        if self.library is None:
+            return None
+        provenance = document.get("provenance")
+        if not isinstance(provenance, dict):
+            return None
+        number, version = provenance.get("number"), provenance.get("version")
+        if not isinstance(number, str) or not isinstance(version, str) or not number or not version:
+            return None
+        if provenance.get("origin") != self.base:
+            raise ChatError("The summary source belongs to a different Windchill origin.", 409)
+        retained = self.library.select(number, version)
+        if retained is None:
+            return None
+        saved = retained["provenance"]
+        if any(saved.get(key) != provenance.get(key)
+               for key in ("origin", "object_id", "number", "version", "sha256", "bytes")):
+            raise ChatError("The saved file does not match the selected document version. No substitute was used.", 409)
+        _record, path = self.library.file(retained["id"])
+        return path
+
+    def _create_service(self, data: dict) -> ChatService:
+        if self.workspace_service_factory is not None:
+            service = self.workspace_service_factory(data, self.directory)
+        else:
+            service = self.service_factory(data)
+        service.summary_file_resolver = self._resolve_summary_file
+        return service
 
     def status(self) -> dict:
         with self.lock:
-            return dict(self.state)
+            result = dict(self.state)
+        result["workspace_ready"] = self.workspace_ready
+        result["case_id"] = self.workspace_case_id
+        return result
 
     def progress(self, message: str) -> None:
         with self.lock:
             self.state["message"] = message
 
     def snapshot(self, session_id: str, requested: str = "") -> dict | None:
+        self._require_workspace()
         session = self.store.load(session_id)
         snapshot_id = session.get("wrs_context", {}).get("snapshot_id")
         if requested:
@@ -285,18 +383,21 @@ class WrsConversation:
         return self.library.restore_case(data)
 
     def delete_session(self, session_id: str) -> None:
+        self._require_workspace()
         with self.lock:
             if self.state["busy"]:
                 raise ChatError("Wait until the current answer finishes before deleting a conversation.", 409)
             self.store.delete(session_id)
 
     def delete_library_file(self, identity: str) -> None:
+        self._require_workspace()
         with self.lock:
             if self.state["busy"]:
                 raise ChatError("Wait until the current answer finishes before deleting a library file.", 409)
             self.library.delete(identity)
 
     def ask(self, session_id: str, question: str, *, continue_turn_id: str = "") -> dict:
+        self._require_workspace()
         if not isinstance(question, str) or not 0 < len(question.strip()) <= 6000:
             raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
         if not isinstance(continue_turn_id, str) or continue_turn_id and not re.fullmatch(r"[a-f0-9]{32}", continue_turn_id):
@@ -321,6 +422,7 @@ class WrsConversation:
         return future
 
     def ask_async(self, session_id: str, question: str, *, continue_turn_id: str = "") -> dict:
+        self._require_workspace()
         if not isinstance(question, str) or not 0 < len(question.strip()) <= 6000:
             raise ChatError("Enter a question between 1 and 6,000 characters.", 400)
         if not isinstance(continue_turn_id, str) or continue_turn_id and not re.fullmatch(r"[a-f0-9]{32}", continue_turn_id):
@@ -363,6 +465,7 @@ class WrsConversation:
             self.jobs.pop(job_id, None)
 
     def job(self, job_id: str) -> dict:
+        self._require_workspace()
         with self.lock:
             job = self.jobs.get(job_id)
             if job is None:
@@ -579,7 +682,7 @@ class WrsConversation:
     ) -> dict:
         self.stage = "Retrieval, generation, and evidence validation"
         self.progress("Answering from retained source text and validating citations…" if previous else "Retrieving relevant clauses, generating an answer, and validating citations…")
-        service = self.service_factory(data)
+        service = self._create_service(data)
         service.on_batch = on_batch
         service.strict_comparison_coverage = True
         service.bind_impact_citations = True
@@ -1118,6 +1221,7 @@ class WrsConversation:
     @task_run
     def _ask(self, session_id: str, question: str, *, continue_turn_id: str = "",
              on_batch: Callable[[int, dict], None] | None = None) -> dict:
+        self._require_workspace()
         started = time.monotonic()
         session = self.store.load(session_id)
         previous_turn_count = len(session["turns"])
@@ -1132,7 +1236,8 @@ class WrsConversation:
             if not verified.records:
                 for previous in session["turns"]:
                     verified.retain(previous)
-            planner = self.service_factory(empty_case())
+            self._require_workspace()
+            planner = self._create_service(empty_case())
             if not planner.client:
                 raise ChatError(planner.config_error or "The model is not configured; the question cannot be routed.", 503)
             retained = session.get("wrs_context", {})

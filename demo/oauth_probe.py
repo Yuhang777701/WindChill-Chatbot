@@ -235,10 +235,14 @@ class OAuthSession:
         self.token_acquired = False
         self.message = "Ready. Sign in to test OAuth and a read-only metadata request."
 
-    def start(self) -> str:
+    def start(self, *, prompt: str | None = None) -> str:
         try:
+            options = {}
+            if prompt:
+                options["prompt"] = prompt
             flow = self.application.initiate_auth_code_flow(
                 scopes=[self.config.scope], redirect_uri=self.config.redirect_uri, response_mode="form_post",
+                **options,
             )
         except (RequestException, ValueError):
             raise ProbeError("Could not start sign-in. Check the identity configuration and network.") from None

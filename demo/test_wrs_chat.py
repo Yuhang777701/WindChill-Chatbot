@@ -145,6 +145,50 @@ class FakeBrowser:
         pass
 
 
+class WorkspaceIsolationTests(unittest.TestCase):
+    def test_account_workspaces_keep_sessions_library_and_legacy_data_separate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "wrs-chat"
+            legacy = WrsConversation(BASE, root, lambda data: None, lambda base: None)
+            legacy_session = legacy.store.create()
+            legacy.close()
+
+            workspace = WrsConversation(
+                BASE, root, lambda data: None, lambda base: None,
+                require_account_workspace=True,
+                workspace_service_factory=lambda data, directory: None,
+            )
+            try:
+                self.assertFalse(workspace.workspace_ready)
+                with self.assertRaises(ChatError):
+                    workspace.snapshot("0" * 32)
+
+                account_a = "a" * 64
+                account_b = "b" * 64
+                workspace.activate_workspace(account_a)
+                case_a = workspace.workspace_case_id
+                session_a = workspace.store.create()
+                library_a = workspace.library.directory
+                self.assertEqual(library_a, root / "workspaces" / account_a / "library")
+
+                workspace.deactivate_workspace()
+                self.assertFalse(workspace.workspace_ready)
+                workspace.activate_workspace(account_b)
+                self.assertNotEqual(workspace.workspace_case_id, case_a)
+                self.assertEqual(workspace.store.list(), [])
+                self.assertEqual(workspace.library.directory, root / "workspaces" / account_b / "library")
+                with self.assertRaises(ChatError):
+                    workspace.store.load(session_a["id"])
+
+                workspace.deactivate_workspace()
+                workspace.activate_workspace(account_a)
+                self.assertEqual(workspace.workspace_case_id, case_a)
+                self.assertEqual([item["id"] for item in workspace.store.list()], [session_a["id"]])
+                self.assertTrue((root / "conversations" / f"{legacy_session['id']}.json").exists())
+            finally:
+                workspace.close()
+
+
 class ConversationTests(unittest.TestCase):
     def test_three_downstream_contents_acquire_without_metadata_task(self):
         original = self.browser.transport.documents[2]

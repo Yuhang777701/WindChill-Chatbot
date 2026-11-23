@@ -69,6 +69,29 @@ class OAuthTests(unittest.TestCase):
         self.opener.open.return_value = response(METADATA, "application/xml")
         self.connection.finish({"state": "synthetic-state", "code": "synthetic-code"})
 
+    def test_account_workspace_identity_is_stable_private_and_select_account_is_requested(self):
+        first_uri = self.connection.start()
+        first_workspace = self.connection.workspace_id
+        self.assertIsNone(first_workspace)
+        self.application.initiate_auth_code_flow.assert_called_with(
+            scopes=[self.config.scope], redirect_uri=self.config.redirect_uri,
+            response_mode="form_post", prompt="select_account",
+        )
+        self.opener.open.return_value = response(METADATA, "application/xml")
+        self.connection.finish({"state": "synthetic-state", "code": "synthetic-code"})
+        first_workspace = self.connection.workspace_id
+        self.assertRegex(first_workspace, r"^[a-f0-9]{64}$")
+        self.assertNotIn("synthetic-account", first_workspace)
+        self.connection.start()
+        self.opener.open.return_value = response(METADATA, "application/xml")
+        self.connection.finish({"state": "synthetic-state", "code": "synthetic-code"})
+        self.assertEqual(self.connection.workspace_id, first_workspace)
+
+        self.application.get_accounts.return_value = [{"home_account_id": "another-synthetic-account"}]
+        self.connection.start()
+        self.assertNotEqual(self.connection.workspace_id, first_workspace)
+        self.assertTrue(first_uri.startswith(self.config.authorization_url))
+
     def test_sign_in_verifies_docmgmt_not_ptc_and_does_not_expose_credentials(self):
         self.sign_in()
         request = self.opener.open.call_args.args[0]
@@ -257,6 +280,9 @@ class OAuthTests(unittest.TestCase):
 
         Handler.conversation.status.return_value = {"busy": False}
         Handler.conversation.store.case_id = "synthetic-case"
+        Handler.conversation.workspace_ready = True
+        Handler.conversation.workspace_case_id = "synthetic-case"
+        Handler.conversation.require_account_workspace = True
         Handler.conversation.base = BASE
         def request(method, path, body=None, headers=None):
             handler = object.__new__(Handler)
@@ -312,6 +338,7 @@ class OAuthTests(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertTrue(json.loads(body)["acquisition"]["authenticated"])
             self.assertNotIn(b"synthetic-access-token", body)
+            Handler.conversation.activate_workspace.assert_called_with(self.connection.workspace_id)
             Handler.conversation.status.return_value = {"busy": True}
             self.assertEqual(request("POST", "/api/oauth/logout", "{}", {"Content-Type": "application/json"})[0], 409)
             self.assertEqual(request("GET", "/login")[0], 409)
@@ -319,6 +346,8 @@ class OAuthTests(unittest.TestCase):
             Handler.conversation.status.return_value = {"busy": False}
             self.assertEqual(request("POST", "/api/oauth/logout", "{}", {"Content-Type": "application/json"})[0], 200)
             self.assertFalse(self.connection.status()["connected"])
+            self.assertEqual(request("GET", "/api/sessions")[0], 401)
+            Handler.conversation.deactivate_workspace.assert_called()
             self.assertNotIn("synthetic-private-code", logs.getvalue())
 
     def test_conversation_uses_oauth_endpoints_for_metadata_relations_and_files(self):
@@ -387,6 +416,8 @@ class StartupTests(unittest.TestCase):
             main()
         server.assert_called_once_with(("127.0.0.1", 8501), LocalHandler)
         conversation.assert_called_once()
+        self.assertTrue(conversation.call_args.kwargs["require_account_workspace"])
+        self.assertTrue(callable(conversation.call_args.kwargs["workspace_service_factory"]))
         oauth.return_value.close.assert_called()
         LocalHandler.oauth = None
         LocalHandler.conversation = None

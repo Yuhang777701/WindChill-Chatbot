@@ -45,7 +45,8 @@
   let libraryFiles = [], libraryPreview = null;
   let libraryDeleting = false;
   const librarySelection = new Set();
-  const activeKey = "windchill-impact-active-chat";
+  const activeKeyPrefix = "windchill-impact-active-chat";
+  let activeKey = activeKeyPrefix;
   let acquisitionPolling = false;
   const versionLabel = (doc) => doc?.provenance?.version || doc?.id.split("_").at(-1) || "";
 
@@ -103,8 +104,9 @@
     $("#sidebar").classList.remove("mobile-open");
     if (!data) return;
     if (name === "documents") {
-      if (status.chat_acquisition) refreshLibrary().catch(error => notice(error.message, true));
-      else renderDocuments();
+      if (status.chat_acquisition) {
+        if (status.case_ready) refreshLibrary().catch(error => notice(error.message, true));
+      } else renderDocuments();
     }
   }
   function renderRecent() {
@@ -360,7 +362,7 @@
         const fields = ["purpose", "scope", "main", "conditions", "exceptions", "revision_history", "administrative"].map(field => {
           const claims = doc.final_claims.filter(claim => claim.field === field);
           return `<h4>${esc(field.replaceAll("_", " "))}</h4>${claims.length
-            ? `<ul>${claims.map(claim => `<li>${esc(claim.text)}${citations([claim.source_id])}</li>`).join("")}</ul>`
+            ? `<ul>${claims.map(claim => `<li>${esc(claim.text)}${claim.source_id ? citations([claim.source_id]) : `<small class="citation-unverified">No matching source excerpt</small>`}</li>`).join("")}</ul>`
             : "<p>Not established from generated claims; absence from the original is not asserted.</p>"}`;
         }).join("");
         const incomplete = doc.units.filter(unit => unit.status !== "generated");
@@ -373,7 +375,7 @@
       }).join("");
       return `<article class="assistant-message"><div class="assistant-heading">Impact Copilot · Document summary</div>
         <div class="answer-body"><h2>${esc(answer.title)}</h2>${renderDocumentScope(turn)}
-        <p>Ordered per-document windows; unknown content retained. Body, history and administrative claims are displayed separately. Quality remains unverified.</p>
+        <p>${report.model_policy.summary_transport === "responses_input_file_v2" ? "The original file was sent directly to the model; exact quote matching is not required for a summary. Claims without a matching extracted excerpt have no paragraph citation." : "Ordered per-document windows; unknown content retained."} Body, history and administrative claims are displayed separately. Quality remains unverified.</p>
         ${documents}${sourceList()}<div class="answer-tools"><button class="text-button" data-prompt="${esc(turn.question)}" data-continue-turn="${esc(turn.id)}">Retry unfinished windows</button>
         <button class="text-button" data-export-turn="${esc(turn.id)}">Export answer and processing ledger</button></div></div></article>`;
     }
@@ -868,7 +870,7 @@
   $("#oauth-logout").addEventListener("click", async () => {
     try {
       await api("/api/oauth/logout", {});
-      await pollAcquisitionStatus();
+      window.location.reload();
     } catch (error) { notice(error.message, true); }
   });
   async function pollAcquisitionStatus() {
@@ -913,11 +915,11 @@
   async function initialize() {
     try {
       status = await api("/api/status");
+      activeKey = `${activeKeyPrefix}:${status.case_id || "signed-out"}`;
       renderWindchillStatus();
       if (status.chat_acquisition) {
-        $(".workspace-info small").textContent = "Shared document library";
+        $(".workspace-info small").textContent = status.case_ready ? "Private account workspace" : "Sign in to open your workspace";
         setChatSources(null);
-        await refreshLibrary();
         $("#model-name").textContent = `${status.model} · ${status.retrieval_mode === "hybrid" ? "hybrid configured (lazy)" : "lexical retrieval"}`;
         $("#model-dot").className = "status-dot ready";
         $("#model-setup-note").hidden = true;
@@ -929,6 +931,16 @@
           starters[index].querySelector("strong").textContent = prompt;
           starters[index].querySelector("span:not(.starter-icon):not(.starter-arrow)").textContent = index ? "Explore another document, then ask about its upstream or next layer." : "Get the API count, then ask for the list or a specific file.";
         }
+        active = null;
+        sessions = [];
+        libraryFiles = [];
+        if (!status.case_ready) {
+          renderRecent();
+          renderChat();
+          updateSend();
+          return;
+        }
+        await refreshLibrary();
         await refreshSessions();
         let previousId;
         try { previousId = localStorage.getItem(activeKey); }

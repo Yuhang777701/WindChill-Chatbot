@@ -786,6 +786,7 @@ class ChatService:
         self.index = EvidenceIndex(data, ranker)
         self.store = SessionStore(directory, data["case_id"])
         self.client = client
+        self.summary_file_resolver: Callable[[dict], Path | None] | None = None
         self.config_error = config_error
         self.retrieval_error = retrieval_error
         self.retrieval_mode = "hybrid" if ranker else "lexical_only"
@@ -900,6 +901,7 @@ class ChatService:
                     summary_result = run_summary(
                         selected, self.client, question.strip(), language=response_language(question),
                         previous=previous_summary, failures=self.data.get("summary_failures", []),
+                        file_resolver=self.summary_file_resolver,
                     )
                     context = summary_result["context"]
                     turn["summary_report"] = summary_result["report"]

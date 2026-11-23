@@ -76,6 +76,15 @@ class LocalHandler(SimpleHTTPRequestHandler):
             raise ChatError("No source snapshot is loaded.", 409)
         return self.service
 
+    def active_conversation(self) -> WrsConversation:
+        if self.conversation is None or self.oauth is None:
+            raise ChatError("Windchill account workspaces are not enabled.", 404)
+        workspace_id = self.oauth.workspace_id
+        if not workspace_id:
+            raise ChatError("Sign in with the account whose workspace you want to access.", 401)
+        self.conversation.activate_workspace(workspace_id)
+        return self.conversation
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DEMO / "web"), **kwargs)
 
@@ -144,6 +153,15 @@ class LocalHandler(SimpleHTTPRequestHandler):
             self.oauth.finish(parse_callback(body, self.headers.get("Content-Type", "")))
         except (ProbeError, ChatError) as error:
             self.oauth.report_error(error)
+        try:
+            workspace_id = self.oauth.workspace_id
+            if self.conversation:
+                if workspace_id:
+                    self.conversation.activate_workspace(workspace_id)
+                else:
+                    self.conversation.deactivate_workspace()
+        except ChatError as error:
+            self.oauth.report_error(error)
         self.redirect("/")
 
     def do_GET(self) -> None:
@@ -159,15 +177,24 @@ class LocalHandler(SimpleHTTPRequestHandler):
                 self.check_origin()
             if path == "/login" and self.oauth:
                 self.check_auth_idle()
+                if self.conversation:
+                    self.conversation.deactivate_workspace()
                 self.redirect(self.oauth.start())
                 return
             if self.conversation:
                 if path == "/api/status":
+                    workspace_id = self.oauth.workspace_id if self.oauth else None
+                    if workspace_id:
+                        self.conversation.activate_workspace(workspace_id)
+                    elif self.conversation.require_account_workspace and self.conversation.workspace_ready:
+                        self.conversation.deactivate_workspace()
                     acquisition = self.conversation.status()
                     if self.oauth:
                         acquisition.update(self.oauth.status())
+                    case_ready = self.conversation.workspace_ready
                     self.json_response({
-                        "ready": True, "case_ready": False, "case_id": self.conversation.store.case_id,
+                        "ready": case_ready, "case_ready": case_ready,
+                        "case_id": self.conversation.workspace_case_id,
                         "chat_acquisition": True,
                         "windchill_url": self.conversation.base,
                         "model": self.retrieval_configuration.get("model", "WRS + configured analysis model"),
@@ -179,25 +206,26 @@ class LocalHandler(SimpleHTTPRequestHandler):
                         "acquisition": acquisition,
                     })
                     return
+                conversation = self.active_conversation() if path.startswith("/api/") else None
                 if path == "/api/case":
                     query = parse_qs(urlsplit(self.path).query)
                     session_id = query.get("session_id", [""])[0]
                     requested = query.get("snapshot_id", [""])[0]
-                    self.json_response({"snapshot": self.conversation.snapshot(session_id, requested) if session_id else None})
+                    self.json_response({"snapshot": conversation.snapshot(session_id, requested) if session_id else None})
                     return
                 if path == "/api/sessions":
-                    self.json_response({"sessions": self.conversation.store.list()})
+                    self.json_response({"sessions": conversation.store.list()})
                     return
                 if path == "/api/library":
-                    self.json_response({"files": self.conversation.library.list()})
+                    self.json_response({"files": conversation.library.list()})
                     return
                 library_file = re.fullmatch(r"/api/library/([a-f0-9]{64})/(preview|download)", path)
                 if library_file:
                     identity, action = library_file.groups()
                     if action == "preview":
-                        self.json_response(self.conversation.library.preview(identity))
+                        self.json_response(conversation.library.preview(identity))
                     else:
-                        record, source = self.conversation.library.file(identity)
+                        record, source = conversation.library.file(identity)
                         body = source.read_bytes()
                         self.send_response(200)
                         self.send_header("Content-Type", EXTRACTORS[source.suffix].media_type)
@@ -208,10 +236,10 @@ class LocalHandler(SimpleHTTPRequestHandler):
                     return
                 job_match = re.fullmatch(r"/api/impact/jobs/([a-f0-9]{32})", path)
                 if job_match:
-                    self.json_response(self.conversation.job(job_match.group(1)))
+                    self.json_response(conversation.job(job_match.group(1)))
                     return
                 if re.fullmatch(r"/api/sessions/[a-f0-9]{32}", path):
-                    self.json_response(self.conversation.store.load(path.rsplit("/", 1)[-1]))
+                    self.json_response(conversation.store.load(path.rsplit("/", 1)[-1]))
                     return
             if path == "/api/status":
                 status = self.service.status() if self.service else {
@@ -266,20 +294,23 @@ class LocalHandler(SimpleHTTPRequestHandler):
             if path == "/api/oauth/logout" and self.oauth:
                 self.check_auth_idle()
                 self.oauth.close()
+                if self.conversation:
+                    self.conversation.deactivate_workspace()
                 self.json_response({"signed_out": True})
                 return
             if self.conversation:
                 if path not in {"/api/sessions", "/api/chat"}:
                     raise ChatError("Manual source operations are disabled in conversational WRS mode.", 404)
-                if payload.get("case_id") != self.conversation.store.case_id:
+                conversation = self.active_conversation()
+                if payload.get("case_id") != conversation.store.case_id:
                     raise ChatError("This request belongs to a different workspace. Reload the page.", 409)
                 if path == "/api/sessions":
-                    self.json_response(self.conversation.store.create(), 201)
+                    self.json_response(conversation.store.create(), 201)
                 else:
                     session_id = payload.get("session_id")
                     if not isinstance(session_id, str):
                         raise ChatError("A conversation ID is required.", 400)
-                    self.json_response(self.conversation.ask_async(
+                    self.json_response(conversation.ask_async(
                         session_id, payload.get("question", ""),
                         continue_turn_id=payload.get("continue_turn_id", ""),
                     ))
@@ -326,7 +357,7 @@ class LocalHandler(SimpleHTTPRequestHandler):
             path = urlsplit(self.path).path
             library_file = re.fullmatch(r"/api/library/([a-f0-9]{64})", path)
             if library_file and self.conversation:
-                self.conversation.delete_library_file(library_file.group(1))
+                self.active_conversation().delete_library_file(library_file.group(1))
                 self.json_response({"deleted": True})
                 return
             match = re.fullmatch(r"/api/sessions/([a-f0-9]{32})", path)
@@ -334,7 +365,7 @@ class LocalHandler(SimpleHTTPRequestHandler):
                 raise ChatError("Not found.", 404)
             session_id = match.group(1)
             if self.conversation:
-                self.conversation.delete_session(session_id)
+                self.active_conversation().delete_session(session_id)
             elif self.router is not None:
                 self.router.delete_session(session_id)
             else:
@@ -471,7 +502,10 @@ def main() -> None:
             lambda data: create_service(data, semantic=True, lazy_retrieval=True, state_dir=directory),
             lambda base: connection, api_root=connection.api_root, structure_root=connection.structure_root,
             fresh_qa_followups=True,
-            bounded_analysis=True,
+            bounded_analysis=True, require_account_workspace=True,
+            workspace_service_factory=lambda data, workspace: create_service(
+                data, semantic=True, lazy_retrieval=True, state_dir=workspace,
+            ),
         )
     else:
         try:

@@ -32,6 +32,26 @@ class WindowModel:
                             "source_id": span["source_id"], "quote": span["text"][:120]}], "gaps": []}
 
 
+class FileSummaryModel(WindowModel):
+    def __init__(self, document, supported=True):
+        super().__init__()
+        self.document = document
+        self.supported = supported
+        self.file_calls = []
+
+    def supports_file_summary(self, filename):
+        return self.supported and Path(filename).suffix.lower() in {".doc", ".docx", ".xls", ".xlsx", ".pdf"}
+
+    def summary_file_request_bytes(self, path, question, language, limit):
+        return 50000
+
+    def summarize_document_file(self, path, question, language, limit, timeout):
+        self.file_calls.append((path, question, language, limit, timeout))
+        text = self.document["blocks"][7]["text"]
+        return {"claims": [{"field": "main", "text": "Maintenance requirements.", "quote": text}],
+                "gaps": []}
+
+
 class SummaryTests(unittest.TestCase):
     def docs(self, count=1):
         return [document("SYN" + str(i), "A.1", "child") for i in range(count)]
@@ -221,6 +241,87 @@ class SummaryTests(unittest.TestCase):
         validate_wrs_plan({"mode": "document_summary", "selections": [{"number": "SYN1", "version": "A.1"}],
                            "query": "总结", "clarification": "", "freshness": "reuse",
                            "root": "", "direction": "downstream"})
+
+    def test_single_word_file_uses_one_direct_call_and_maps_exact_source_quotes(self):
+        doc = self.docs()[0]
+        doc["filename"] = "SYN0_A.1.docx"
+        model = FileSummaryModel(doc)
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / doc["filename"]
+            source.write_bytes(b"synthetic Word bytes")
+            result = run_summary([doc], model, "Summarize", file_resolver=lambda _document: source)
+        report = result["report"]
+        self.assertEqual(len(model.file_calls), 1)
+        self.assertEqual(model.calls, [])
+        self.assertEqual(report["documents"][0]["status"], "complete")
+        self.assertEqual(report["documents"][0]["units"][0]["request_bytes"], 50000)
+        self.assertEqual(report["model_policy"]["summary_transport"], "responses_input_file_v2")
+        claim = report["documents"][0]["final_claims"][0]
+        self.assertEqual(claim["source_id"], doc["id"] + ":" + doc["blocks"][7]["id"])
+
+    def test_direct_file_summary_keeps_claims_when_quote_does_not_match_extracted_text(self):
+        doc = self.docs()[0]
+        doc["filename"] = "SYN0_A.1.docx"
+        model = FileSummaryModel(doc)
+        model.summarize_document_file = Mock(return_value={
+            "claims": [{"field": "main", "text": "The document defines maintenance requirements.",
+                        "quote": "Model wording not present in extracted text."}],
+            "gaps": [],
+        })
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / doc["filename"]
+            source.write_bytes(b"synthetic Word bytes")
+            result = run_summary([doc], model, "Summarize", file_resolver=lambda _document: source)
+        outcome = result["report"]["documents"][0]
+        self.assertEqual(outcome["status"], "complete")
+        self.assertEqual(len(outcome["final_claims"]), 1)
+        self.assertEqual(outcome["final_claims"][0]["citation_status"], "unmatched_quote")
+        self.assertNotIn("source_id", outcome["final_claims"][0])
+        self.assertEqual(result["context"]["sources"], [])
+
+    def test_unsupported_file_type_keeps_existing_text_window_path(self):
+        doc = self.docs()[0]
+        doc["filename"] = "SYN0_A.1.txt"
+        model = FileSummaryModel(doc)
+        result = run_summary([doc], model, "Summarize", file_resolver=lambda _document: self.fail("resolver must not run"))
+        self.assertEqual(result["report"]["documents"][0]["status"], "complete")
+        self.assertEqual(model.file_calls, [])
+        self.assertEqual(len(model.calls), 1)
+
+    def test_responses_file_payload_and_wire_size_for_every_supported_document_format(self):
+        config = ModelConfig("synthetic-test-only", model="azure/gpt-6-luna", provider="openai",
+                             base_url="https://models.agents.seagate.com/v1")
+        client = ModelClient(config)
+        reply = {"claims": [], "gaps": []}
+        body = json.dumps({"status": "completed", "output_text": json.dumps(reply)}).encode()
+        formats = {
+            ".doc": "application/msword",
+            ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".xls": "application/vnd.ms-excel",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".pdf": "application/pdf",
+        }
+        with tempfile.TemporaryDirectory() as root:
+            for extension, mime in formats.items():
+                with self.subTest(extension=extension):
+                    source = Path(root) / ("synthetic" + extension)
+                    source.write_bytes(b"synthetic " + extension.encode())
+                    self.assertTrue(client.supports_file_summary(source.name))
+                    expected_size = client.summary_file_request_bytes(source, "Summarize", "English", 4000)
+                    with patch("llm.build_opener") as opener:
+                        opener.return_value.open.return_value = io.BytesIO(body)
+                        self.assertEqual(client.summarize_document_file(source, "Summarize", "English", 4000, 1), reply)
+                        request = opener.return_value.open.call_args.args[0]
+                        payload = json.loads(request.data)
+                        system_message, user_message = payload["input"]
+                        attached = user_message["content"][1]
+                        self.assertTrue(request.full_url.endswith("/responses"))
+                        self.assertEqual(system_message["role"], "system")
+                        self.assertEqual(user_message["role"], "user")
+                        self.assertEqual(len(request.data), expected_size)
+                        self.assertEqual(attached["filename"], source.name)
+                        self.assertTrue(attached["file_data"].startswith("data:" + mime + ";base64,"))
+                        self.assertEqual(payload["text"]["format"]["name"], "document_summary_file")
 
     def test_chat_dispatch_stores_dedicated_report_without_generic_answer_call(self):
         data = case_data()

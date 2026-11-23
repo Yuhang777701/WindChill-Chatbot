@@ -1,12 +1,21 @@
 # Windchill 文档 Chatbot：当前架构与实现说明
 
-更新日期：2026-11-11。本文件描述当前代码，不是尚未实现的生产架构。
+更新日期：2026-11-23。本文件描述当前代码，不是尚未实现的生产架构。
+
+## 2026-11-23：单文档摘要直接发送原文件
+
+- 单文档总结在模型和网关匹配时，直接把账号 workspace 文档库中已保存的原始 `.doc`、`.docx`、`.xls`、`.xlsx` 或 `.pdf` 作为一次 `/responses` 文件输入发送给 GPT-6 Luna；单文件问答、多文档总结、其他模型或应用不支持的格式仍使用原有正文提取与文本窗口流程。
+- 原文件必须通过当前 WRS workspace 的精确文档号/版本查找，并再次核对 origin、对象 ID、版本、SHA-256 和字节数；不接受浏览器传入的本地路径，也不跨账号或替代版本取文件。
+- 文件摘要不要求模型引句必须与本地解析文本精确匹配。若引句能匹配到正文块，该条结论仍显示段落引用；未匹配时摘要照常保留该结论，但不生成段落引用。文件无法读取或模型回应不完整仍会导致摘要失败，不会静默改走多窗口请求。
+- 目前只允许精确配置的 GPT-6 Luna 网关和应用支持的五类文档格式。已有 20 MiB 格式策略仍约束附件，但 base64 会增加请求体，网关对不同格式的实际支持、附件上限和大型/复杂文件行为尚未验证；结构化 Responses 请求目前由合成测试验证，不等于真实服务端验收。
 
 ## 2026-11-11：主程序接入 OAuth，替代日常浏览器桥接
 
 - 用户选择单进程、单端口方案：`python .\demo\app.py --wrs-chat` 在 `http://localhost:8501/` 提供聊天，并在已注册的 `/callback` 接收 `form_post`。先停止占用同端口的独立 OAuth Probe。
 - 登录入口位于聊天页面；用户完成公司登录/MFA 后返回聊天。复用 [oauth_probe.py](./oauth_probe.py) 的授权码、state、十分钟有效期及单次回调校验，不在前端存放 Secret、code 或 token。
 - [wrs_oauth.py](./wrs_oauth.py) 管理单用户内存令牌、MSAL account cache、静默续期和退出。启动或重启后需要登录；本地退出不清除会话/文件，也不退出公司浏览器 SSO。
+- 当前阶段按验证后的 Microsoft authority + MSAL `home_account_id` 计算 SHA-256 workspace key；对外状态不返回原始账号标识。会话、library、快照、下载缓存、内容存储和检索索引分别位于 `wrs-chat/workspaces/<account-hash>/`。切换账号时清空内存中的 workspace 引用，重新登录后恢复该账号历史。
+- 旧版共享目录没有账号归属，保持原样且不自动迁移。当前隔离不包含权限降级后的缓存撤销：已经下载的文件仍可在同一账号 workspace 中读取，需作为后续的缓存权限重验证/清理功能处理；本 PoC 仍不是生产多用户安全边界。
 - 当前主通路：聊天 UI → 受限模型计划 → `WrsConversation` → `WrsClient` → `OAuthConnection` → 后端 HTTPS Bearer GET → WRS JSON / Structure XML / 原始文件 → 既有版本、范围、引用和完整性校验。普通聊天和已有本地来源的复用行为保留。
 - DocMgmt 默认使用同服务器 `/Windchill/oauth/servlet/odata/v5/DocMgmt`，Structure 默认使用 `/Windchill/oauth/servlet/rest/structure/objects`。可通过明确的启动参数覆盖同源根路径；不会从 PTC v4 猜测文档域版本，也不会在失败时尝试浏览器 Cookie 或其他路径。
 - 登录后单独检查 DocMgmt `$metadata` 的 `Documents` entity set。界面区分取得 token 与 API 验证；HTTP 401/403/404、登录 HTML、证书/网络错误均明确报出。此前 PTC 服务目录成功不能代替真实文档读取验收。

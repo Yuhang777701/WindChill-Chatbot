@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
@@ -22,6 +23,15 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from content_config import POLICY
 from diagnostics import (GENERATION, GenerationLimit, completion_metadata, generation_run,
                          model_request, observed, usage)
+
+SUMMARY_FILE_MIME_TYPES = {
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pdf": "application/pdf",
+}
+
 
 class ChatError(Exception):
     def __init__(self, message: str, status: int = 502, *, code: str = "generation_failed"):
@@ -1410,6 +1420,149 @@ The retrieval query is English. Conversation/clarification must have empty docum
         messages, schema = window_request(unit, question, language)
         payload = self._completion_payload(messages, schema, "document_summary_window", limit, None)
         return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    def supports_file_summary(self, filename: str) -> bool:
+        return (
+            self.config.provider == "openai"
+            and urlsplit(self.config.base_url).hostname == "models.agents.seagate.com"
+            and self.config.model == "azure/gpt-6-luna"
+            and Path(filename).suffix.lower() in POLICY.format_bytes
+            and Path(filename).suffix.lower() in SUMMARY_FILE_MIME_TYPES
+        )
+
+    @staticmethod
+    def _file_summary_payload(path: Path, question: str, language: str, limit: int, *, file_data: str) -> dict:
+        from summaries import SUMMARY_FILE_PROMPT, file_summary_schema
+        prompt = SUMMARY_FILE_PROMPT.replace("{{language}}", language)
+        return {
+            "model": "",
+            "input": [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": [
+                    {"type": "input_text", "text": "Question: " + question},
+                    {"type": "input_file", "filename": path.name, "file_data": file_data},
+                ]},
+            ],
+            "max_output_tokens": limit,
+            "text": {"format": {"type": "json_schema", "name": "document_summary_file",
+                                  "strict": True, "schema": file_summary_schema()}},
+        }
+
+    def summary_file_request_bytes(self, path: Path, question: str, language: str, limit: int) -> int:
+        path = Path(path)
+        file_size = path.stat().st_size
+        mime = SUMMARY_FILE_MIME_TYPES.get(path.suffix.lower())
+        if mime is None:
+            raise ChatError("Direct file summaries are not enabled for this file type.", 400)
+        prefix = "data:" + mime + ";base64,"
+        payload = self._file_summary_payload(path, question, language, limit, file_data="")
+        payload["model"] = self.config.model
+        encoded_length = 4 * ((file_size + 2) // 3)
+        return len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) + len(prefix) + encoded_length
+
+    def summarize_document_file(
+        self, path: Path, question: str, language: str, limit: int, timeout: float,
+    ) -> dict:
+        if GENERATION.get() is None:
+            with generation_run(self.config.max_generation_requests):
+                return self.summarize_document_file(path, question, language, limit, timeout)
+        path = Path(path)
+        extension = path.suffix.lower()
+        if not self.supports_file_summary(path.name):
+            raise ChatError("Direct file summaries are not enabled for this model and file type.", 400)
+        maximum = POLICY.format_bytes.get(extension, 0)
+        body = path.read_bytes()
+        if not body or len(body) > maximum:
+            raise ChatError("The source file is empty or exceeds its configured upload limit.", 413)
+        mime = SUMMARY_FILE_MIME_TYPES[extension]
+        encoded = "data:" + mime + ";base64," + base64.b64encode(body).decode("ascii")
+        payload = self._file_summary_payload(path, question, language, limit, file_data=encoded)
+        payload["model"] = self.config.model
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        try:
+            request_timeout = GENERATION.get().admit(self.config.max_generation_requests, timeout)
+        except GenerationLimit as error:
+            raise ChatError("The generation run reached its request or time limit. Remaining work is pending.",
+                            429, code=error.code) from None
+        request = Request(
+            self.config.base_url + "/responses", data=data,
+            headers={"Authorization": "Bearer " + self.config.api_key,
+                     "Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            with model_request("document_summary_file", payload, request_timeout) as call:
+                call["request_bytes"] = len(data)
+                with build_opener(RejectRedirect).open(request, timeout=request_timeout) as response:
+                    call["http_status"] = response.getcode() if hasattr(response, "getcode") else 200
+                    raw = response.read(2_000_001)
+                if len(raw) > 2_000_000:
+                    call.update(generation_status="failed", failure_code="response_size_limit")
+                    raise ChatError("The model response exceeded the size limit.", code="response_size_limit")
+                try:
+                    result = json.loads(raw)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    raise ChatError("The model provider returned an invalid JSON response.",
+                                    code="invalid_response_json") from None
+                if not isinstance(result, dict):
+                    raise ChatError("The model provider returned an invalid response envelope.",
+                                    code="invalid_response_envelope")
+                usage_data = result.get("usage")
+                if isinstance(usage_data, dict):
+                    for source, target in (("input_tokens", "prompt_tokens"),
+                                           ("output_tokens", "completion_tokens"), ("total_tokens", "total_tokens")):
+                        value = usage_data.get(source)
+                        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                            call["usage"][target] = value
+                    if any(value is not None for key, value in call["usage"].items() if key != "status"):
+                        call["usage"]["status"] = "reported"
+                if isinstance(result.get("error"), dict):
+                    call.update(generation_status="failed", failure_code="provider_error")
+                    raise ChatError("The model provider could not process the attached file.", code="provider_error")
+                if result.get("status") != "completed":
+                    incomplete = result.get("incomplete_details")
+                    reason = incomplete.get("reason") if isinstance(incomplete, dict) else ""
+                    code = "output_token_limit" if reason == "max_output_tokens" else "incomplete_response"
+                    call.update(generation_status="failed", failure_code=code)
+                    raise ChatError("The file-summary response was incomplete. Try again or use text extraction.",
+                                    code=code)
+                answer_text = result.get("output_text")
+                if not isinstance(answer_text, str):
+                    parts = [part.get("text") for item in result.get("output", []) if isinstance(item, dict)
+                             for part in item.get("content", []) if isinstance(part, dict)
+                             and part.get("type") in {"output_text", "text"} and isinstance(part.get("text"), str)]
+                    answer_text = "\\n".join(parts)
+                if not answer_text.strip():
+                    call.update(generation_status="failed", failure_code="empty_content")
+                    raise ChatError("The model response did not contain a summary.", code="empty_content")
+                try:
+                    answer = json.loads(answer_text)
+                except (ValueError, RecursionError):
+                    call.update(generation_status="failed", failure_code="invalid_structured_json")
+                    raise ChatError("The model response did not contain a valid structured summary.",
+                                    code="invalid_structured_json") from None
+                if not isinstance(answer, dict):
+                    call.update(generation_status="failed", failure_code="invalid_structured_object")
+                    raise ChatError("The model response did not contain a structured summary.",
+                                    code="invalid_structured_object")
+                call["finish_reason"] = "stop"
+                call["content_characters"] = len(answer_text)
+                call["content_utf8_bytes"] = len(answer_text.encode("utf-8"))
+                call["generation_status"] = "usable_structured_output"
+                return answer
+        except HTTPError as error:
+            raise ChatError(f"The model provider returned HTTP {error.code} for the attached file.",
+                            status=error.code, code="provider_http_error") from None
+        except URLError as error:
+            raise ChatError(
+                "Could not connect to the model endpoint while sending the attached file.",
+                code="transport_timeout" if isinstance(error.reason, TimeoutError) else "transport_connection",
+            ) from None
+        except (TimeoutError, socket.timeout):
+            raise ChatError("The attached-file summary request timed out. Try again later.",
+                            code="transport_timeout") from None
+        except (ConnectionError, ssl.SSLError, HTTPException):
+            raise ChatError("The attached-file summary connection was interrupted.",
+                            code="transport_connection") from None
 
     def _completion_payload(
         self, messages: list[dict[str, str]], schema: dict, name: str, limit: int,

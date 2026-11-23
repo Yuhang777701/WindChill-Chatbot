@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import threading
@@ -58,6 +59,15 @@ class OAuthConnection(OAuthSession):
         self.verified_at = ""
         self.connection_error = ""
 
+    @property
+    def workspace_id(self) -> str | None:
+        with self.lock:
+            account_id = self._account.get("home_account_id") if self._account else None
+            if not isinstance(account_id, str) or not account_id.strip():
+                return None
+            scope = self.config.authority.rstrip("/").casefold() + "\n" + account_id
+            return hashlib.sha256(scope.encode("utf-8")).hexdigest()
+
     def status(self) -> dict:
         with self.lock:
             signed_in = bool(self._token) and not self._needs_login
@@ -91,7 +101,7 @@ class OAuthConnection(OAuthSession):
         with self.lock:
             self.close()
             try:
-                return super().start()
+                return super().start(prompt="select_account")
             except ProbeError as error:
                 self.report_error(error)
                 raise ChatError(str(error), 502) from None
@@ -120,6 +130,10 @@ class OAuthConnection(OAuthSession):
             if len(accounts) != 1:
                 self.token_acquired = False
                 raise ChatError("The sign-in did not identify one cached user account. Start a new sign-in.", 502)
+            account_id = accounts[0].get("home_account_id")
+            if not isinstance(account_id, str) or not account_id.strip():
+                self.token_acquired = False
+                raise ChatError("The sign-in did not provide a stable account identity for workspace isolation. Start a new sign-in.", 502)
             self._account = accounts[0]
             self._accept_token(result)
         self.check()

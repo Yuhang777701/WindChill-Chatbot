@@ -12,6 +12,8 @@ In WRS/OAuth mode, downstream impact analyses are submitted asynchronously (`POS
 
 Offline regression status: **601/601 Python tests passed**. This does not verify live Windchill availability; OAuth token rejection and per-document unsupported-format structure errors (e.g. `Unsupported retained format for structural mapping`) remain upstream/data limitations.
 
+For a single-document summary, the configured GPT-6 Luna gateway receives the original file as one Responses API file input for every supported document format (`.doc`, `.docx`, `.xls`, `.xlsx`, and `.pdf`), but only when the exact source file is present in the signed-in account's library and matches the selected Windchill version and hash. When a returned quote exactly matches locally extracted text, the claim receives a paragraph citation; a quote mismatch no longer fails the summary, but that claim is shown without a paragraph citation. Other models/formats and multi-document summaries keep the existing text-window workflow. The configured 20 MiB file limit is not a guarantee of the gateway's actual attachment limit or format support; base64 encoding increases request size, so those need endpoint validation.
+
 ## Quick start
 
 For the normal Windchill demo, from the repository root run:
@@ -86,6 +88,22 @@ errors ask for sign-in again rather than switching to cookies or another source.
 **Sign out locally** removes this process's OAuth state; it does not sign out
 your company browser session or delete local files/history. Restarting also
 requires sign-in again. Stop with Ctrl+C.
+
+Each verified account gets a separate local workspace under the configured
+state directory at `wrs-chat/workspaces/<account-hash>/`. Conversation history,
+downloaded library files, snapshots, content storage, and retrieval indexes are
+kept within that account's directory. The workspace key is a one-way hash of the
+Microsoft authority and stable account ID; raw account identifiers are not used
+in paths or returned by the status API. Signing in with another account switches
+to its own saved workspace. Existing pre-workspace data is left untouched and is
+not automatically imported because its account ownership is unknown.
+
+This first phase isolates local data by account, but it does not re-check
+Windchill permissions when reading already-downloaded files. If access is later
+revoked, cached copies remain available within that same account workspace until
+manually removed. Cache invalidation on permission changes is a known follow-up;
+this remains a trusted single-user local development service, not a production
+multi-user security boundary.
 
 Backend reads default to these explicit same-origin roots:
 
