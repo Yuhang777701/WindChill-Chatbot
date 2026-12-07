@@ -2,7 +2,7 @@
 
 A local, English-language Windchill document chatbot. WRS chat queries any visible document's metadata and API relations; the original local-file case remains **ST1126-2 AC → AD** and seven downstream documents. The interface uses a restrained Copilot-inspired layout, not Microsoft branding.
 
-For a Chinese explanation of the architecture, Python modules, revision comparison and downstream impact analysis, see [当前架构与实现说明](./ARCHITECTURE.zh-CN.md).
+For an explanation of the architecture, Python modules, revision comparison, and downstream impact analysis, see [Architecture and Implementation](./ARCHITECTURE.md).
 
 ## Current status
 
@@ -260,12 +260,12 @@ routes and connector script have been removed; OAuth is the supported WRS path.
 
 Examples:
 
-- "ST1126-2 的下游有几个？分别是什么版本？"
-- "它的上游呢？" (same root, opposite direction)
-- "QPR00029 的子文件有哪些？" (new root, next layer)
-- "D0000456752 的版本和状态是什么？"
-- "比较 ST1126-2 的 AC 和 AD。" (resolve actual iterations here)
-- "下载并解释 CC0302。" (Word acquisition on demand)
+- "How many downstream documents does ST1126-2 have, and what are their versions?"
+- "What about its upstream documents?" (same root, opposite direction)
+- "Which child documents does QPR00029 have?" (new root, next layer)
+- "What are the version and state of D0000456752?"
+- "Compare AC and AD of ST1126-2." (resolve actual iterations here)
+- "Download and explain CC0302." (Word acquisition on demand)
 
 All visible document numbers may be queried and their DOC, DOCX, XLSX or PDF primary content downloaded if it exists and is authorized. The **nine uploaded sample files are not a download allowlist or capacity limit**. A relationship or metadata record may exist without primary content: downloading that record fails explicitly while relations remain queryable. Unsupported actual formats, configured size/scope limits and no-text PDFs report their real reason.
 
