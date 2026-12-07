@@ -20,6 +20,7 @@ from documents import extract
 from llm import ChatError, ModelClient, ModelConfig
 from structure import StructureCache, StructurePolicy, build_structure, digest, structure_metrics, validate_structure
 import test_diagnostics
+import test_format_support
 import test_formats
 
 
@@ -165,6 +166,21 @@ class StructureTests(unittest.TestCase):
         self.assertEqual(table["header_status"], "inferred")
         self.assertEqual(view["blocks"][0]["ref"]["block_id"], "S001-R000001")
         self.assertEqual(path.read_bytes(), before)
+
+    def test_legacy_xls_uses_retained_sheet_rows_without_guessing_headers(self):
+        path = self.root / "SYN_A.xls"
+        path.write_bytes(test_format_support.xls_bytes())
+        doc = extract(path, "child")
+        view = build_structure(doc)
+        row = view["blocks"][-1]
+        self.assertEqual(doc["format"], ".xls")
+        self.assertEqual(row["table"]["sheet"], "Risk")
+        self.assertEqual(row["table"]["sheet_index"], 1)
+        self.assertEqual(row["table"]["row"], 3)
+        self.assertEqual(row["table"]["header_status"], "unknown")
+        self.assertEqual(row["table_status"], "mapped")
+        self.assertIn("Legacy XLS uses retained physical sheet/row text only", " ".join(view["limitations"]))
+        validate_structure(view, doc)
 
     def test_repeated_excel_header_values_remain_ambiguous(self):
         workbook = Workbook()

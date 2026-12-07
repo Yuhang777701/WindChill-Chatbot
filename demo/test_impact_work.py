@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from analysis import compare
 from chat import ChatService, EvidenceIndex, validate_answer
+from documents import extract
 from impact_work import (ImpactPolicy, _merge_impact_answers, _technical_query,
                          bind_checks, context, finish, for_model, impact_batches,
                          insufficient_answer, reconcile_batch_coverage, scoped_impact_context)
@@ -16,6 +17,7 @@ from llm import ChatError, ModelClient, ModelConfig
 from test_chat import answer_for
 from test_comparison_work import many_changes
 from test_diagnostics import case_data
+from test_format_support import xls_bytes
 from test_wrs import BASE, FixtureTransport, WrsClient
 from wrs import prepare_case
 
@@ -82,6 +84,19 @@ class ImpactWorkTests(unittest.TestCase):
         bad["documents"][0]["assessment"] = "no_direct_conflict_found"
         with self.assertRaises(ChatError):
             bind_checks(bad, bundle)
+
+    def test_legacy_xls_child_can_enter_downstream_impact_work(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "D100_A.1.xls"
+            path.write_bytes(xls_bytes())
+            child = extract(path, "child")
+        child["provenance"] = {
+            **self.data["children"][0]["provenance"],
+            "sha256": child["sha256"],
+        }
+        bundle = context(self.index, self.data["changes"], [child], "maintenance requirements")
+        self.assertEqual(len(bundle["impact_work"]["pairs"]), len(self.data["changes"]))
+        self.assertTrue(all(pair["document_id"] == child["id"] for pair in bundle["impact_work"]["pairs"]))
 
     def test_missing_child_text_keeps_its_work_items(self):
         self.data["children"][0]["blocks"] = []

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from chat import ChatService, validate_plan
+from chat import ChatService, validate_answer, validate_plan
 from diagnostics import capture
 from llm import ChatError, ModelClient, ModelConfig
 from structure import build_structure
@@ -278,6 +278,7 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(outcome["final_claims"][0]["citation_status"], "unmatched_quote")
         self.assertNotIn("source_id", outcome["final_claims"][0])
         self.assertEqual(result["context"]["sources"], [])
+        validate_answer(result["answer"], result["context"])
 
     def test_unsupported_file_type_keeps_existing_text_window_path(self):
         doc = self.docs()[0]

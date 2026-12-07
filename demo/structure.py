@@ -269,7 +269,7 @@ def build_structure(document: dict, *, original: Path | None = None, policy: Str
     key = identity(document, policy, original is not None)
     blocks = document["blocks"]
     extension = document.get("format", Path(document["filename"]).suffix.lower())
-    if extension not in {".docx", ".doc", ".xlsx", ".pdf"}:
+    if extension not in {".docx", ".doc", ".xls", ".xlsx", ".pdf"}:
         raise ChatError("Unsupported retained format for structural mapping.", 422)
     native: list[dict] | None = None
     excel: list[dict] | None = None
@@ -290,6 +290,8 @@ def build_structure(document: dict, *, original: Path | None = None, policy: Str
     ]
     if extension in {".doc", ".pdf"}:
         limitations.append("DOC/PDF hierarchy and semantic regions remain unknown; standalone labels are candidates only. No OCR, conversion or visual/table recovery.")
+    if extension == ".xls":
+        limitations.append("Legacy XLS uses retained physical sheet/row text only; native header associations, formatting and workbook structure are not inferred.")
     if original is None:
         limitations.append("Original metadata was not read; native style definitions and explicit table headers may be unavailable.")
     if extension == ".docx":
@@ -348,6 +350,15 @@ def build_structure(document: dict, *, original: Path | None = None, policy: Str
         elif extension == ".docx" and (match := re.fullmatch(r"Table (\d+) / row (\d+) / cell (\d+)(?: / text box)?", block.get("location", ""))):
             table = {"table_id": "T" + match[1].zfill(3), "row": int(match[2]), "cell": int(match[3]),
                      "header_refs": [], "header_status": "unknown", "evidence": "Retained location only; header metadata unavailable."}
+        elif extension == ".xls":
+            location = block.get("location_metadata", {})
+            if (isinstance(location.get("sheet"), str) and type(location.get("sheet_index")) is int
+                    and type(location.get("row")) is int):
+                table = {name: location.get(name) for name in ("sheet", "sheet_index", "row")}
+                table.update(
+                    table_id=None, header_refs=[], header_status="unknown",
+                    evidence="Retained physical sheet/row metadata only; native XLS header associations are unavailable.",
+                )
         elif extension == ".xlsx":
             location = block.get("location_metadata", {})
             table = {name: location.get(name) for name in ("sheet", "sheet_index", "row")}
@@ -356,7 +367,7 @@ def build_structure(document: dict, *, original: Path | None = None, policy: Str
             "source_id": document["id"] + ":" + block["id"], "ref": ref,
             "section_path": [s["id"] for s in stack],
             "role": {"value": role, "confidence": "unknown" if role == "unknown" else "inferred", "evidence": basis},
-            "table": table, "table_status": "mapped" if table else "unknown" if extension in {".doc", ".pdf"} else "not_applicable",
+            "table": table, "table_status": "mapped" if table else "unknown" if extension in {".doc", ".pdf", ".xls"} else "not_applicable",
         })
     for section in view["sections"]:
         section["block_refs"] = [reference(b) for b in blocks[section.pop("start"):section.pop("end")]]

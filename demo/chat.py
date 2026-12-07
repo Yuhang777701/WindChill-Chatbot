@@ -153,7 +153,10 @@ def validate_answer(answer: dict, context: dict) -> None:
         sources = {s["id"]: s for s in context["sources"]}
         for document in context["summary_report"]["documents"]:
             for claim in document["final_claims"]:
-                source = sources.get(claim["source_id"])
+                source_id = claim.get("source_id")
+                if source_id is None and claim.get("citation_status") == "unmatched_quote":
+                    continue
+                source = sources.get(source_id)
                 if source is None or source["document_id"] != document["document_id"]:
                     raise ChatError("Final summary cites a different document/version or missing original source.", 422)
         return
