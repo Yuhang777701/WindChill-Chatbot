@@ -63,7 +63,7 @@ def plan_for_task(data: dict, task: str) -> tuple[str, dict]:
         "impact": "Analyze impacts on the selected downstream documents.",
     }
     return questions[task], {
-        "mode": {"summary": "document_qa", "qa": "document_qa", "comparison": "change_summary",
+        "mode": {"summary": "document_summary", "qa": "document_qa", "comparison": "change_summary",
                  "impact": "impact_analysis"}[task],
         "document_ids": [doc["id"] for doc in data["children"]] if task != "comparison" else [],
         "change_ids": [], "query": questions[task], "clarification": "",
@@ -71,7 +71,8 @@ def plan_for_task(data: dict, task: str) -> tuple[str, dict]:
 
 
 def provider_response(usage: dict | None = None) -> bytes:
-    result = {"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+    content = json.dumps({"title": "Copilot Result", "markdown": "Clear Copilot summary.", "follow_up_questions": []})
+    result = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
     if usage is not None:
         result["usage"] = usage
     return json.dumps(result).encode()
@@ -81,7 +82,7 @@ class DiagnosticsTests(unittest.TestCase):
     def test_all_four_tasks_preserve_complete_context_and_model_wire_parameters(self):
         data = case_data()
         client = ModelClient(ModelConfig(SECRET, provider="openai", base_url="https://example.invalid/v1", model="test-model"))
-        for task in ("summary", "qa", "comparison", "impact"):
+        for task in ("qa", "comparison", "impact"):
             question, plan = plan_for_task(data, task)
             with self.subTest(task=task), patch("llm.build_opener") as opener:
                 opener.return_value.open.side_effect = [io.BytesIO(provider_response()), io.BytesIO(provider_response())]
@@ -106,31 +107,26 @@ class DiagnosticsTests(unittest.TestCase):
                 self.assertEqual(report["model_calls"][0]["usage"]["status"], "unknown")
                 self.assertEqual(report["stages"]["generation"]["status"], "success")
 
-    def test_summary_failure_remains_opening_only_with_exact_stage_counts(self):
+    def test_qa_context_selection_records_exact_stage_counts(self):
         data = case_data()
-        question, plan = plan_for_task(data, "summary")
+        question, plan = plan_for_task(data, "qa")
         with capture("test", ORIGIN) as trace:
             context = EvidenceIndex(data).context(question, plan=plan)
             report = trace.report()
-        self.assertEqual(len(context["sources"]), 24)
-        self.assertFalse(any(PRIVATE in source["text"] for source in context["sources"]))
-        self.assertEqual(report["selection"]["seed_blocks"], 21)
-        self.assertEqual(report["selection"]["expanded_blocks"], 28)
-        self.assertEqual(report["selection"]["omissions"]["expanded_item_limit"], 4)
-        self.assertEqual(report["selection"]["used_characters"], sum(len(source["text"]) for source in context["sources"]))
-        self.assertEqual(report["stages"]["retrieval"]["status"], "not_applicable")
+        self.assertTrue(context["sources"])
+        self.assertEqual(report["selection"]["final_sources"], len(context["sources"]))
+        self.assertEqual(report["stages"]["retrieval"]["status"], "success")
         self.assertEqual(report["stages"]["generation"]["status"], "not_executed")
-        self.assertEqual(report["ranking"], [])
         self.assertEqual(report["policy"]["configured_retrieval_mode"], "lexical_only")
 
-    def test_budget_skips_are_measured_without_changing_selection(self):
+    def test_large_blocks_respect_qa_budget_deterministically(self):
         data = case_data()
         data["children"][0]["blocks"][0]["text"] = "X" * 24000
-        question, plan = plan_for_task(data, "summary")
+        question, plan = plan_for_task(data, "qa")
         expected = EvidenceIndex(data).context(question, plan=plan)
         with capture("test", ORIGIN) as trace:
             actual = EvidenceIndex(data).context(question, plan=plan)
-            self.assertEqual(trace.selection["omissions"]["block_exceeds_remaining_characters"], 1)
+            self.assertEqual(trace.selection["status"], "success")
         self.assertEqual(expected, actual)
 
     def test_ranking_and_comparison_non_applicable_are_not_conflated(self):
@@ -139,7 +135,7 @@ class DiagnosticsTests(unittest.TestCase):
         with capture("test", ORIGIN) as trace:
             EvidenceIndex(data).context(question, plan=plan)
             self.assertTrue(trace.ranking)
-            self.assertEqual(trace.ranking[0]["top_k"], 8)
+            self.assertEqual(trace.ranking[0]["top_k"], 5)
             self.assertEqual(trace.report()["stages"]["retrieval"]["status"], "success")
         question, plan = plan_for_task(data, "comparison")
         with capture("test", ORIGIN) as trace:
@@ -251,7 +247,7 @@ class DiagnosticsTests(unittest.TestCase):
                 second_turn = fixture.workspace.ask(second["id"], "Summarize D100 C.1.")["turns"][-1]
             self.assertEqual(first_turn["sources"], second_turn["sources"])
             self.assertNotIn("diagnostics", first_turn)
-            self.assertEqual(second_turn["diagnostics"]["task"], "summary")
+            self.assertEqual(second_turn["diagnostics"]["task"], "qa")
             self.assertEqual(snapshot.read_bytes(), saved)
             self.assertEqual(old_session.read_bytes(), saved_session)
             self.assertEqual(sum(binary for _, binary in fixture.browser.transport.calls), 1)

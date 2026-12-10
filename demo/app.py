@@ -398,6 +398,23 @@ def create_service(
     return apply_policies(service)
 
 
+def _local_file_resolver(data: dict) -> Callable[[dict], Path | None]:
+    scenario = data.get("scenario") or {}
+    case_dir = scenario.get("case_dir")
+    parent_dir = ROOT / "test_documents" / case_dir if case_dir else ROOT / "parent_document"
+    child_dir = parent_dir / "children" if case_dir else ROOT / "child_document"
+
+    def resolve(document: dict) -> Path | None:
+        filename = document.get("filename")
+        if not isinstance(filename, str) or not filename or Path(filename).name != filename:
+            return None
+        folder = child_dir if document.get("role") == "child" else parent_dir
+        candidate = folder / filename
+        return candidate if candidate.is_file() else None
+
+    return resolve
+
+
 def apply_policies(service: ChatService) -> ChatService:
     from qa_structure import QAPolicy
     service.qa_policy = QAPolicy()
@@ -405,6 +422,8 @@ def apply_policies(service: ChatService) -> ChatService:
     service.comparison_policy = ComparisonPolicy()
     from impact_work import ImpactPolicy
     service.impact_policy = ImpactPolicy()
+    if service.summary_file_resolver is None:
+        service.summary_file_resolver = _local_file_resolver(service.data)
     return service
 
 

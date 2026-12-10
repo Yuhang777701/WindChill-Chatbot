@@ -208,7 +208,7 @@ class AcquisitionTests(unittest.TestCase):
         self.assertIn("User-declared", data["scenario"]["relationship_source"])
         self.assertTrue(list(self.directory.glob("*\\snapshot.json")))
         context = ChatService(data, self.directory / "sessions", None).index.context("Compare revisions", "", "", "change_summary", "")
-        self.assertEqual(context["changes"][0]["kind"], "substantive")
+        self.assertEqual(context["changes"][0]["category"], "content")
         self.assertEqual(context["comparison"]["new"]["provenance"]["version"], "B.1")
 
     def test_missing_exact_version_never_substitutes_another_iteration(self):
@@ -310,15 +310,15 @@ class AcquisitionTests(unittest.TestCase):
             prepare_case(self.client, self.directory, self.payload, lambda message: None)
         self.assertEqual(list(self.directory.iterdir()), [])
 
-    def test_empty_downstream_scope_supports_comparison_but_not_impact_claims(self):
+    def test_empty_downstream_scope_supports_comparison_and_empty_impact_context(self):
         self.payload["children"] = []
         data = prepare_case(self.client, self.directory, self.payload, lambda message: None)
         index = ChatService(data, self.directory / "sessions", None).index
-        with self.assertRaisesRegex(ChatError, "No downstream"):
-            index.context("Analyze downstream impact", "", "", "impact_analysis", "")
+        impact_ctx = index.context("Analyze downstream impact", "", "", "impact_analysis", "")
+        self.assertEqual(impact_ctx["impact_context"]["downstream_documents"], [])
         self.assertTrue(index.context("Compare revisions", "", "", "change_summary", "")["changes"])
 
-    def test_generic_comparison_and_impact_use_existing_answer_validation(self):
+    def test_generic_comparison_and_impact_use_copilot_answer_validation(self):
         from test_chat import answer_for, mock_model_client
         from llm import ModelConfig
 
@@ -332,57 +332,52 @@ class AcquisitionTests(unittest.TestCase):
                 session = service.store.create()
                 saved = service.ask(session["id"], question, mode)
                 self.assertEqual(saved["turns"][-1]["status"], "complete")
-                self.assertTrue(saved["turns"][-1]["sources"])
-                self.assertIn("provenance", saved["turns"][-1]["sources"][0])
+                self.assertTrue(saved["turns"][-1]["answer"]["markdown"])
+                self.assertTrue(saved["turns"][-1]["answer"]["referenced_documents"])
 
-    def test_comparison_transport_receives_category_and_authority_boundaries(self):
+    def test_comparison_transport_receives_substantive_changes_and_versions(self):
         from llm import ModelClient, ModelConfig
 
         data = prepare_case(self.client, self.directory, self.payload, lambda message: None)
         context = ChatService(data, self.directory / "sessions", None).index.context("Compare revisions", "", "", "change_summary", "")
-        with patch.object(ModelClient, "_completion", return_value={}) as completion:
+        mock_reply = {"title": "Comparison", "markdown": "Updated requirement.", "follow_up_questions": []}
+        with patch.object(ModelClient, "_completion", return_value=mock_reply) as completion:
             ModelClient(ModelConfig("synthetic-test-only")).complete(context, [], "Compare")
         evidence = json.loads(completion.call_args.args[0][1]["content"].split("\n", 1)[1])
-        self.assertEqual(evidence["changes"][0]["category"], "content")
-        self.assertIn("User-declared", evidence["relationship_source"])
-        self.assertEqual(evidence["comparison"]["new"]["provenance"]["version"], "B.1")
+        self.assertEqual(evidence["substantive_changes"][0]["category"], "content")
+        self.assertEqual(evidence["new_label"], "B.1")
 
-    def test_document_qa_prompt_distinguishes_acquired_files_from_latest_live_data(self):
+    def test_document_qa_prompt_provides_clean_copilot_excerpts(self):
         from llm import ModelClient, ModelConfig
 
         data = prepare_case(self.client, self.directory, self.payload, lambda message: None)
         context = ChatService(data, self.directory / "sessions", None).index.context(
             "Summarize this document", "", "", "document_qa", data["parents"]["new"]["id"],
         )
-        with patch.object(ModelClient, "_completion", return_value={}) as completion:
+        mock_reply = {"title": "Q&A", "markdown": "Document overview.", "follow_up_questions": []}
+        with patch.object(ModelClient, "_completion", return_value=mock_reply) as completion:
             ModelClient(ModelConfig("synthetic-test-only")).complete(context, [], "Download and explain")
         messages = completion.call_args.args[0]
-        self.assertIn("acquisition of those original files has already succeeded", messages[0]["content"])
-        self.assertIn("not a new download or proof of the latest live version", messages[0]["content"])
+        self.assertIn("Microsoft 365 Copilot", messages[0]["content"])
         evidence = json.loads(messages[1]["content"].split("\n", 1)[1])
-        self.assertTrue(evidence["sources"][0]["provenance"]["origin"])
-        self.assertEqual(len(evidence["sources"][0]["provenance"]["sha256"]), 64)
+        self.assertTrue(evidence["excerpts"])
 
-    def test_execution_facts_are_included_in_qa_and_compact_comparison_prompts(self):
+    def test_execution_facts_are_included_in_qa_prompts(self):
         from llm import ModelClient, ModelConfig
 
         data = prepare_case(self.client, self.directory, self.payload, lambda message: None)
         service = ChatService(data, self.directory / "sessions", None)
         facts = {"origin": BASE, "refresh_requested": True, "metadata_checks": [], "files": []}
-        for mode in ("document_qa", "change_summary"):
-            with self.subTest(mode=mode):
-                context = service.index.context("Summarize", "", "", mode, "")
-                context["execution_evidence"] = facts
-                context["answer_language"] = "Chinese"
-                with patch.object(ModelClient, "_completion", return_value={}) as completion:
-                    ModelClient(ModelConfig("synthetic-test-only")).complete(context, [], "è¯·æ¦‚è¿°")
-                messages = completion.call_args.args[0]
-                self.assertIn("authoritative for actions in THIS request", messages[0]["content"])
-                self.assertIn("not as a checklist to show the customer", messages[0]["content"])
-                self.assertIn("Still explain a material limitation", messages[0]["content"])
-                self.assertIn("Chinese", messages[0]["content"])
-                evidence = json.loads(messages[1]["content"].split("\n", 1)[1])
-                self.assertEqual(evidence["execution_evidence"], facts)
+        context = service.index.context("Summarize", "", "", "document_qa", "")
+        context["execution_evidence"] = facts
+        context["answer_language"] = "Chinese"
+        mock_reply = {"title": "Summary", "markdown": "Chinese summary.", "follow_up_questions": []}
+        with patch.object(ModelClient, "_completion", return_value=mock_reply) as completion:
+            ModelClient(ModelConfig("synthetic-test-only")).complete(context, [], "\u8bf7\u6982\u8ff0")
+        messages = completion.call_args.args[0]
+        self.assertIn("Chinese", messages[0]["content"])
+        evidence = json.loads(messages[1]["content"].split("\n", 1)[1])
+        self.assertEqual(evidence["execution_evidence"], facts)
 
     def test_input_validation_and_untrusted_origins(self):
         for values in [

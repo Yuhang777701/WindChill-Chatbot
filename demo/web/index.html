@@ -55,31 +55,31 @@
     <main id="chat-view" class="chat-view">
       <section id="welcome" class="welcome">
         <div class="welcome-mark"><img src="favicon.svg" alt="" width="57" height="57"></div>
-        <div class="eyebrow">YOUR DOCUMENTS. CLEARER DECISIONS.</div>
-        <h1>What changed.<br><span>What matters.</span></h1>
-        <p class="welcome-copy">Understand a parent revision. Trace the downstream impact.<br>Get clear recommendations, grounded in your documents.</p>
+        <div class="eyebrow">YOUR WINDCHILL DOCUMENTS. CLEARER DECISIONS.</div>
+        <h1>Ask naturally.<br><span>Act with clarity.</span></h1>
+        <p class="welcome-copy">Summarize engineering specs, compare revisions, and assess downstream impact in seconds.</p>
         <div class="source-context"><div class="stacked-files"><svg><use href="#i-file"/></svg></div><div><strong id="source-context-title">ST1126-2 <span>AC → AD</span></strong><small id="source-context-count">2 parent revisions · 7 downstream documents</small></div><span class="ready-tag" id="sources-ready">Sources ready</span></div>
         <div class="starter-grid">
-          <button class="starter" data-prompt="Analyze the impact of ST1126-2 revision AC to AD on all seven downstream documents. Explain relevant areas, potential impacts, recommended actions and a conclusion for each document."><span class="starter-icon purple"><svg><use href="#i-grid"/></svg></span><strong>Assess the downstream impact</strong><span>Review all seven documents and what may need to change.</span><span class="starter-arrow">↗</span></button>
-          <button class="starter" data-prompt="What changed between ST1126-2 AC and AD? Summarize the substantive changes, distinguish editorial updates, and cite both revisions."><span class="starter-icon blue"><svg><use href="#i-compare"/></svg></span><strong>Explain the revision changes</strong><span>See the key differences, with evidence from both revisions.</span><span class="starter-arrow">↗</span></button>
+          <button class="starter" data-prompt="What is the impact of ST1126-2 revision AC to AD on the downstream documents? Summarize affected documents and recommended actions."><span class="starter-icon purple"><svg><use href="#i-grid"/></svg></span><strong>Assess downstream impact</strong><span>See which downstream documents are affected and what actions to take.</span><span class="starter-arrow">↗</span></button>
+          <button class="starter" data-prompt="What changed between ST1126-2 AC and AD? Summarize the key substantive changes in plain language."><span class="starter-icon blue"><svg><use href="#i-compare"/></svg></span><strong>Summarize revision changes</strong><span>Get a clear before-and-after overview of what changed.</span><span class="starter-arrow">↗</span></button>
         </div>
-        <div class="welcome-footnote"><svg><use href="#i-check"/></svg>Version-aware evidence<span>·</span>Source citations<span>·</span>Human review first</div>
+        <div class="welcome-footnote"><svg><use href="#i-check"/></svg>Windchill-connected<span>·</span>Version-aware<span>·</span>Copilot insights</div>
       </section>
       <section id="messages" class="messages" aria-label="Conversation" aria-live="polite" hidden></section>
       <section class="composer-area">
         <p id="model-setup-note" class="model-setup-note" hidden>Model setup is pending. Explore the Document Library now, or draft a question for later.</p>
         <form id="chat-form" class="composer">
-          <label class="sr-only" for="question">Ask about your documents</label>
-          <textarea id="question" rows="2" maxlength="6000" placeholder="Ask about document content or analyze the impact of a parent change…"></textarea>
+          <label class="sr-only" for="question">Ask Copilot about your documents</label>
+          <textarea id="question" rows="2" maxlength="6000" placeholder="Ask Copilot about a document, revision differences, or downstream impact…"></textarea>
           <div class="composer-bottom"><button type="button" class="scope-button" data-view="documents"><svg><use href="#i-file"/></svg><span id="scope-count">9 source files</span></button><span class="composer-hint">Enter to send · Shift + Enter for a new line</span><button type="submit" class="send-button" id="send" aria-label="Send message" disabled><svg><use href="#i-arrow"/></svg></button></div>
         </form>
-        <p class="composer-disclaimer">AI can make mistakes. Verify cited evidence before changing a controlled document. <span>Selected excerpts are sent to the configured model.</span></p>
+        <p class="composer-disclaimer">AI-generated content may be incomplete. Review key engineering details against controlled Windchill documents.</p>
       </section>
     </main>
     <main id="documents-view" class="workspace-view" hidden></main>
   </div>
   <dialog id="source-dialog" class="source-dialog">
-    <div class="source-dialog-header"><div><span class="eyebrow">SOURCE EVIDENCE</span><h2 id="source-title">Document</h2></div><button id="close-source" class="icon-button" aria-label="Close source evidence"><svg><use href="#i-close"/></svg></button></div>
+    <div class="source-dialog-header"><div><span class="eyebrow">DOCUMENT VIEWER</span><h2 id="source-title">Document</h2></div><button id="close-source" class="icon-button" aria-label="Close document viewer"><svg><use href="#i-close"/></svg></button></div>
     <div class="source-tools"><label class="sr-only" for="source-doc">Source document</label><select id="source-doc"></select><label class="sr-only" for="source-search">Search source text</label><input id="source-search" placeholder="Search text or paragraph ID"></div>
     <details class="extraction-details"><summary>Extraction limits & provenance</summary><div id="source-metadata" class="source-metadata"></div><div id="source-warnings"></div></details>
     <div id="source-blocks" class="source-blocks"></div>

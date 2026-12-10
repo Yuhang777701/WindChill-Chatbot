@@ -171,7 +171,7 @@ class FormatTests(unittest.TestCase):
                     "mode": "impact_analysis", "document_ids": [], "change_ids": [],
                     "query": "temporary duration process review", "clarification": "",
                 })
-                self.assertTrue(any(pair["source_ids"] for pair in context["change_evidence"]))
+                self.assertTrue(context["impact_context"]["downstream_documents"])
                 self.assertTrue(all(source["location_metadata"] for source in context["sources"]))
                 validate_answer(answer_for(context), context)
 

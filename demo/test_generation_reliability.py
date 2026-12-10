@@ -45,10 +45,8 @@ class GenerationReliabilityTests(unittest.TestCase):
                 self.assertIs(client.plan(requested, {"wrs_scope": True}, []), routed)
             messages = completion.call_args.args[0]
             prompt = messages[0]["content"]
-            self.assertIn("Explicit whole-document summary intent takes precedence over requested output categories.", prompt)
-            self.assertIn("Choose document_qa for selective-section questions only when there is no whole-document summary intent.", prompt)
-            self.assertIn(question + '"\n-> document_summary', prompt)
-            self.assertIn(selective + '" -> document_qa', prompt)
+            self.assertIn("Explicit whole-document summary intent takes precedence over named headings/sections.", prompt)
+            self.assertIn("document_qa: targeted content questions", prompt)
             self.assertEqual(json.loads(messages[1]["content"])["question"], requested)
 
     def test_wrs_routing_remains_model_selected_without_a_keyword_override(self):

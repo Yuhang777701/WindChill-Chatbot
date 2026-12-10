@@ -81,25 +81,30 @@ class CachedClient(WrsClient):
         self.document_store = library.content_store if library else None
         self.reuse_library = reuse_library
         self.acquisitions: list[dict] = []
+        self._state_lock = threading.RLock()
 
     def _record(
         self, document: dict, name: str, source: dict, method: str, *, filename: str | None = None,
     ) -> tuple[str, dict]:
         record = file_evidence(document, filename or name, source, method)
         record["saved_to_library"] = self.library is not None
-        self.acquisitions.append(record)
+        with self._state_lock:
+            self.acquisitions.append(record)
         if method != "downloaded" and (trace := CURRENT.get()) is not None:
             trace.skip("download", "original_reused")
         return name, source
 
     def resolve(self, number: str, version: str) -> dict:
-        matches = [doc for doc in self.known if doc["Number"] == number and doc["Version"] == version]
+        with self._state_lock:
+            matches = [doc for doc in self.known if doc["Number"] == number and doc["Version"] == version]
         if matches:
             if len({doc["ID"] for doc in matches}) != 1:
                 raise ChatError("The retained object identity is ambiguous.", 422)
             return matches[0]
         document = super().resolve(number, version)
-        self.known.append(document)
+        with self._state_lock:
+            if not any(doc["ID"] == document["ID"] and doc["Version"] == document["Version"] for doc in self.known):
+                self.known.append(document)
         return document
 
     def download(self, document: dict, directory: Path) -> tuple[str, dict]:
@@ -111,12 +116,18 @@ class CachedClient(WrsClient):
                         raise ChatError("The saved version has a different Windchill identity. No source was substituted.", 409)
                     record, path = self.library.file(retained["id"])
                     return self._record(document, str(path), record["provenance"], "library", filename=record["filename"])
-                with tempfile.TemporaryDirectory(prefix="download-", dir=self.library.directory) as temporary:
-                    folder = Path(temporary)
-                    name, provenance = super().download(document, folder)
-                    retained = self.library.add(folder / name, provenance, document)
-                record, path = self.library.file(retained["id"])
-                return self._record(document, str(path), record["provenance"], "downloaded", filename=record["filename"])
+            self.library.directory.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="download-", dir=self.library.directory) as temporary:
+                folder = Path(temporary)
+                name, provenance = super().download(document, folder)
+                with self.library.lock:
+                    retained = self.library.select(document["Number"], document["Version"])
+                    if retained is None:
+                        retained = self.library.add(folder / name, provenance, document)
+                    elif retained["provenance"]["origin"] != self.base or retained["document"]["ID"] != document["ID"]:
+                        raise ChatError("The saved version has a different Windchill identity. No source was substituted.", 409)
+                    record, path = self.library.file(retained["id"])
+            return self._record(document, str(path), record["provenance"], "downloaded", filename=record["filename"])
         key = hashlib.sha256(document["ID"].encode()).hexdigest()
         folder = self.directory / key
         manifest = folder / "source.json"
@@ -212,11 +223,14 @@ def validate_wrs_plan(plan: dict) -> None:
 def plain_turn(question: str, title: str, summary: str, mode: str, *, limitations: list[str] | None = None) -> dict:
     return {
         "id": uuid.uuid4().hex, "question": question, "created_at": now(),
-        "status": "complete", "mode": mode, "model": "Program-computed metadata",
+        "status": "complete", "mode": mode, "model": "Windchill Copilot",
         "duration_ms": 0, "sources": [], "coverage": [], "validation_errors": [],
         "answer": {
-            "title": title, "summary": summary, "citations": [], "parent_changes": [], "documents": [],
-            "recommended_actions": [], "limitations": limitations or [],
+            "title": title,
+            "markdown": summary,
+            "summary": summary,
+            "referenced_documents": [],
+            "limitations": limitations or [],
             "follow_up_questions": [],
         },
     }
@@ -447,7 +461,12 @@ class WrsConversation:
                 job["progress"] = existing
                 done = sum(1 for p in job["progress"] if p.get("status") in {"completed", "failed"})
                 job["message"] = f"Downstream analysis {done}/{job['batches_total']} batch(es) complete."
-        future = self._submit(session_id, question.strip(), continue_turn_id=continue_turn_id, on_batch=on_batch)
+        try:
+            future = self._submit(session_id, question.strip(), continue_turn_id=continue_turn_id, on_batch=on_batch)
+        except BaseException:
+            with self.lock:
+                self.jobs.pop(job_id, None)
+            raise
         with self.lock:
             if job_id in self.jobs:
                 self.jobs[job_id]["future"] = future
@@ -471,7 +490,7 @@ class WrsConversation:
             if job is None:
                 raise ChatError("No known background analysis job with that identity.", 404)
             future = job["future"]
-            message = self.state["message"]
+            message = job.get("message") or self.state["message"]
             if future is None:
                 return {"job_id": job_id, "status": "running", "message": message,
                         "progress": [], "batches_total": 0}
@@ -680,12 +699,10 @@ class WrsConversation:
         previous: dict | None = None, tool_result: dict | None = None,
         on_batch: Callable[[int, dict], None] | None = None,
     ) -> dict:
-        self.stage = "Retrieval, generation, and evidence validation"
-        self.progress("Answering from retained source text and validating citations…" if previous else "Retrieving relevant clauses, generating an answer, and validating citations…")
+        self.stage = "Retrieval and Copilot response generation"
+        self.progress("Preparing follow-up response…" if previous else "Reading relevant document sections and drafting response…")
         service = self._create_service(data)
         service.on_batch = on_batch
-        service.strict_comparison_coverage = True
-        service.bind_impact_citations = True
         service.missing_impact_targets = [
             item for item in data.get("missing_children", [])
             if not plan["selections"] or any(
@@ -748,10 +765,11 @@ class WrsConversation:
         self, session: dict, question: str, plan: dict, mode: str,
         result: dict, verified_details: list[str],
     ) -> dict:
+        del verified_details
         reply_plan = {
             **plan, "mode": "conversation", "selections": [], "freshness": "reuse",
             "root": "", "direction": "downstream",
-            "query": f"Answer the user's question using the verified {mode} tool result.",
+            "query": f"Answer the user's question clearly using the verified {mode} Windchill result.",
             "clarification": "",
         }
         turn = self._run_analysis(
@@ -760,31 +778,9 @@ class WrsConversation:
         )
         turn["mode"] = mode
         turn["tool_evidence"] = result
-        summary = turn["answer"]["summary"]
-        missing = [line for line in verified_details if line not in summary]
-        if missing:
-            header = localized(question, "Programmatic verification:", "程序核对结果：")
-            turn["answer"]["summary"] = summary.rstrip() + "\n\n" + header + "\n" + "\n".join(missing)
-        if result.get("fetched_at"):
-            turn["answer"]["limitations"].append(
-                localized(
-                    question,
-                    f"Query scope: {result.get('scope', 'metadata')}; retrieved at {result['fetched_at']}.",
-                    f"查询范围：{result.get('scope', '元数据')}；读取时间：{result['fetched_at']}。",
-                )
-            )
-        elif result.get("queried_at"):
-            turn["answer"]["limitations"].append(
-                localized(
-                    question,
-                    f"Metadata retrieved at {result['queried_at']}; lifecycle state does not establish formal effectiveness.",
-                    f"元数据读取时间：{result['queried_at']}；生命周期状态不等同正式生效判定。",
-                )
-            )
-        if result.get("disclaimer"):
-            turn["answer"]["limitations"].append(result["disclaimer"])
-        if result.get("coverage"):
-            turn["answer"]["limitations"].append(result["coverage"])
+        body = turn["answer"].get("markdown") or turn["answer"].get("summary", "")
+        turn["answer"]["markdown"] = body
+        turn["answer"]["summary"] = body
         return turn
 
     def _read_task(self, session: dict, question: str, plan: dict, client: ModelClient, catalog: dict,
@@ -1208,14 +1204,10 @@ class WrsConversation:
             if len(selected) != len(wanted):
                 raise ChatError("Some unfinished targets have no retained exact content identity; retry their explicit document versions.", 409)
         else:
-            selected = [data["parents"][side] for side in ("old", "new")]
+            selected = [data["parents"][side] for side in ("old", "new") if side in data["parents"]]
             if plan["mode"] == "impact_analysis":
-                wanted = set(turn["impact_work"]["source_identities"])
-                selected.extend(d for d in data["children"] if d["id"] in wanted)
+                selected.extend(data["children"])
         selections = [{"number": d["provenance"]["number"], "version": d["provenance"]["version"]} for d in selected]
-        if plan["mode"] == "impact_analysis":
-            selections.extend({"number": item["number"], "version": item["version"]}
-                              for item in turn["impact_work"].get("unavailable_targets", []))
         return {**plan, "freshness": "reuse", "selections": selections}
 
     @task_run
@@ -1264,15 +1256,15 @@ class WrsConversation:
             history = []
             for saved in [turn for turn in session["turns"] if turn["status"] == "complete"][-4:]:
                 answer = saved["answer"]
-                points = [group.get("title", "") for group in answer.get("change_groups", [])[:6]]
-                for document in answer.get("documents", [])[:7]:
-                    points.append(document.get("document_id", ""))
-                    points.extend(impact.get("title", "") for impact in document.get("potential_impacts", [])[:3])
+                body = answer.get("markdown") or answer.get("summary", "")
                 history.append({
-                    "question": saved["question"], "mode": saved.get("mode"),
+                    "question": saved["question"],
+                    "mode": saved.get("mode"),
                     "plan": saved.get("wrs_plan"),
-                    "answer": {"title": answer.get("title", ""), "summary": answer.get("summary", "")[:2400],
-                               "key_points": [point for point in points if point][:12]},
+                    "answer": {
+                        "title": answer.get("title", ""),
+                        "summary": body[:2400],
+                    },
                     "tool_result": saved.get("tool_evidence"),
                 })
             if continue_turn_id:

@@ -186,3 +186,26 @@ class StorageTests(unittest.TestCase):
         self.assertIsNone(store.get_document(key))
         self.assertIsNotNone(store.get_document(other_key))
         self.assertEqual(store.get_vectors([vector]), {})
+
+    def test_sqlite_store_shares_path_lock_and_batches_large_vector_reads(self):
+        from storage import SourceIdentity
+        second_store = SQLiteStore(self.store.path)
+        self.assertIs(self.store.lock, second_store.lock)
+        source = SourceIdentity("local", "D900", "A.1", "f" * 64)
+        keys = [VectorKey(source, "model-x", 4, f"P{i:04d}", f"h{i:04d}") for i in range(450)]
+        self.store.put_vectors({key: [float(idx + 1), 0.5, 0.25, 0.125] for idx, key in enumerate(keys)})
+        statements: list[str] = []
+        real_connect = sqlite3.connect
+
+        def traced_connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        with unittest.mock.patch("storage.sqlite3.connect", side_effect=traced_connect):
+            loaded = second_store.get_vectors(keys)
+        selects = [sql for sql in statements if sql.lstrip().upper().startswith("SELECT")]
+        self.assertEqual(len(loaded), 450)
+        self.assertEqual(loaded[keys[-1]], [450.0, 0.5, 0.25, 0.125])
+        # 450 keys in chunks of 400 -> 2 batched SELECT statements instead of 450 N+1 queries.
+        self.assertEqual(len(selects), 2)

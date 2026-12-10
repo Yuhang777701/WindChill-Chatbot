@@ -5,6 +5,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from functools import wraps
 import math
+import threading
 from time import perf_counter
 from typing import Callable, Generator, ParamSpec, TypeVar
 from urllib.parse import urlsplit
@@ -46,28 +47,32 @@ class GenerationBudget:
         self.clock = clock
         self.deadline = None if max_seconds is None else clock() + max_seconds
         self.blocked = 0
+        self._lock = threading.RLock()
 
     def admit(self, configured_limit: int, timeout: float) -> float:
-        self.limit = min(self.limit, configured_limit)
-        reason = self.exhausted_code()
-        if reason:
-            self.blocked += 1
-            raise GenerationLimit(reason)
-        remaining = None if self.deadline is None else self.deadline - self.clock()
-        self.requests += 1
-        return timeout if remaining is None else min(timeout, remaining)
+        with self._lock:
+            self.limit = min(self.limit, configured_limit)
+            reason = self.exhausted_code()
+            if reason:
+                self.blocked += 1
+                raise GenerationLimit(reason)
+            remaining = None if self.deadline is None else self.deadline - self.clock()
+            self.requests += 1
+            return timeout if remaining is None else min(timeout, remaining)
 
     def exhausted_code(self) -> str | None:
-        if self.requests >= self.limit:
-            return "generation_request_limit"
-        if self.deadline is not None and self.deadline <= self.clock():
-            return "generation_deadline"
-        return None
+        with self._lock:
+            if self.requests >= self.limit:
+                return "generation_request_limit"
+            if self.deadline is not None and self.deadline <= self.clock():
+                return "generation_deadline"
+            return None
 
     def report(self) -> dict:
-        return {"limit": self.limit, "admitted_http_requests": self.requests,
-                "blocked_admissions": self.blocked, "deadline_configured": self.deadline is not None,
-                "scope": "Generation HTTP attempts only; embeddings are separately observed, not counted."}
+        with self._lock:
+            return {"limit": self.limit, "admitted_http_requests": self.requests,
+                    "blocked_admissions": self.blocked, "deadline_configured": self.deadline is not None,
+                    "scope": "Generation HTTP attempts only; embeddings are separately observed, not counted."}
 
 
 @contextmanager
@@ -116,6 +121,7 @@ class RunDiagnostics:
         self.selection: dict = {"status": "not_executed"}
         self.models: list[dict] = []
         self.generation_budget = None
+        self._lock = threading.RLock()
         self.policy = {
             "diagnostics": "s0-v1", "business_policy": "unchanged",
             "max_documents": POLICY.max_documents, "max_children": POLICY.max_children,
@@ -124,30 +130,33 @@ class RunDiagnostics:
         }
 
     def skip(self, stage: str, reason: str) -> None:
-        self.skipped[stage] = reason
+        with self._lock:
+            self.skipped[stage] = reason
 
     def add_documents(self, documents: list[dict]) -> None:
-        for doc in documents:
-            source = doc.get("provenance", {})
-            number, _, version = doc.get("filename", doc.get("id", "")).rsplit("\\", 1)[-1].rpartition("_")
-            identity = {
-                "environment": environment(source.get("origin", self.origin)),
-                "number": source.get("number", number),
-                "version": source.get("version", version.rsplit(".", 1)[0]),
-                "sha256": doc.get("sha256"),
-                "object_id": source.get("object_id"),
-                "block_count": len(doc.get("blocks", [])),
-                "parser": doc.get("extractor_version", "unknown"),
-            }
-            key = tuple(identity[name] for name in ("environment", "number", "version", "sha256"))
-            self.documents[key] = identity
+        with self._lock:
+            for doc in documents:
+                source = doc.get("provenance", {})
+                number, _, version = doc.get("filename", doc.get("id", "")).rsplit("\\", 1)[-1].rpartition("_")
+                identity = {
+                    "environment": environment(source.get("origin", self.origin)),
+                    "number": source.get("number", number),
+                    "version": source.get("version", version.rsplit(".", 1)[0]),
+                    "sha256": doc.get("sha256"),
+                    "object_id": source.get("object_id"),
+                    "block_count": len(doc.get("blocks", [])),
+                    "parser": doc.get("extractor_version", "unknown"),
+                }
+                key = tuple(identity[name] for name in ("environment", "number", "version", "sha256"))
+                self.documents[key] = identity
 
     def candidates(self, scanned: int, eligible: int, returned: int, limit: int, mode: str) -> None:
-        self.ranking.append({
-            "mode": mode, "scanned_blocks": scanned, "eligible_candidates": eligible,
-            "returned_seeds": returned, "top_k": limit,
-            "omitted_at_ranking": max(0, eligible - returned),
-        })
+        with self._lock:
+            self.ranking.append({
+                "mode": mode, "scanned_blocks": scanned, "eligible_candidates": eligible,
+                "returned_seeds": returned, "top_k": limit,
+                "omitted_at_ranking": max(0, eligible - returned),
+            })
 
     def bundle(self, context: dict, documents: list[dict]) -> None:
         mode = context["mode"]
@@ -186,33 +195,34 @@ class RunDiagnostics:
             self.skip("diff", "task_does_not_compare_versions")
 
     def report(self, status: str = "success") -> dict:
-        stages = {}
-        for stage in STAGES:
-            spans = [span for span in self.spans if span["stage"] == stage]
-            stages[stage] = {
-                "status": spans[-1]["status"] if spans else (
-                    "not_applicable" if stage in self.skipped else "not_executed"
-                ),
-                "duration_ms": round(sum(span["duration_ms"] for span in spans), 3) if spans else None,
-                "attempts": len(spans),
-                "failed_attempts": sum(span["status"] == "failed" for span in spans),
-                "reason": None if spans else self.skipped.get(stage, "not_reached_or_not_observed"),
-            }
-        return deepcopy({
-            "schema_version": 1, "run_id": self.run_id, "task_id": self.task_id, "task": self.task,
-            "entrypoint": self.entrypoint, "environment": self.origin, "status": status,
-            "duration_ms": round((perf_counter() - self.started) * 1000, 3),
-            "timing_scope": "Observed inclusive spans; nested stage durations are not additive.",
-            "documents": list(self.documents.values()), "stages": stages, "spans": self.spans,
-            "ranking": self.ranking, "selection": self.selection, "policy": self.policy,
-            "model_calls": self.models,
-            "generation_budget": self.generation_budget.report() if self.generation_budget else {"status": "not_executed"},
-            "token_usage": {"status": "reported" if self.models and all(
-                call["usage"]["status"] == "reported" for call in self.models
-            ) else "unknown", "scope": "Per-request provider counts are in model_calls; no token estimates are made."},
-            "input_token_budget": {"status": "unknown", "reason": "No existing tokenizer or total input-token limiter."},
-            "business_quality": {"status": "unlabeled"},
-        })
+        with self._lock:
+            stages = {}
+            for stage in STAGES:
+                spans = [span for span in self.spans if span["stage"] == stage]
+                stages[stage] = {
+                    "status": spans[-1]["status"] if spans else (
+                        "not_applicable" if stage in self.skipped else "not_executed"
+                    ),
+                    "duration_ms": round(sum(span["duration_ms"] for span in spans), 3) if spans else None,
+                    "attempts": len(spans),
+                    "failed_attempts": sum(span["status"] == "failed" for span in spans),
+                    "reason": None if spans else self.skipped.get(stage, "not_reached_or_not_observed"),
+                }
+            return deepcopy({
+                "schema_version": 1, "run_id": self.run_id, "task_id": self.task_id, "task": self.task,
+                "entrypoint": self.entrypoint, "environment": self.origin, "status": status,
+                "duration_ms": round((perf_counter() - self.started) * 1000, 3),
+                "timing_scope": "Observed inclusive spans; nested stage durations are not additive.",
+                "documents": list(self.documents.values()), "stages": stages, "spans": self.spans,
+                "ranking": self.ranking, "selection": self.selection, "policy": self.policy,
+                "model_calls": self.models,
+                "generation_budget": self.generation_budget.report() if self.generation_budget else {"status": "not_executed"},
+                "token_usage": {"status": "reported" if self.models and all(
+                    call["usage"]["status"] == "reported" for call in self.models
+                ) else "unknown", "scope": "Per-request provider counts are in model_calls; no token estimates are made."},
+                "input_token_budget": {"status": "unknown", "reason": "No existing tokenizer or total input-token limiter."},
+                "business_quality": {"status": "unlabeled"},
+            })
 
 
 @contextmanager
@@ -245,7 +255,8 @@ def stage(name: str) -> Generator[None, None, None]:
         raise
     finally:
         span["duration_ms"] = round((perf_counter() - started) * 1000, 3)
-        trace.spans.append(span)
+        with trace._lock:
+            trace.spans.append(span)
 
 
 def observed(name: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
@@ -360,7 +371,8 @@ def model_request(kind: str, payload: dict, timeout: float) -> Generator[dict, N
     }
     trace = CURRENT.get()
     if trace is not None:
-        trace.models.append(record)
+        with trace._lock:
+            trace.models.append(record)
     try:
         with stage("model_transport"):
             yield record

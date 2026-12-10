@@ -10,6 +10,8 @@ import tempfile
 import uuid
 import zipfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -531,24 +533,77 @@ def prepare_case(
         acquisition = ContentAcquisition(client)
         extracted = {}
         missing_children = []
-        for index, selection in enumerate(selections):
-            progress(f"Fetching {index + 1}/{len(selections)}: {selection['number']} {selection['version']}")
+        total_selections = len(selections)
+        for index in range(2):
+            selection = selections[index]
+            progress(f"Fetching {index + 1}/{total_selections}: {selection['number']} {selection['version']}")
+            document = client.resolve(selection["number"], selection["version"])
+            if document["ID"] in identities:
+                raise ChatError("One Windchill object was selected more than once.", 409 if allow_partial_children else 422)
+            identities.add(document["ID"])
+            doc = acquisition.acquire(document, root / "parent_document", "parent_old" if index == 0 else "parent_new")
+            name, provenance = doc["filename"], doc["provenance"]
+            extracted[name] = doc
+            names.append(name)
+            sources[name] = provenance
+
+        child_selections = selections[2:]
+        resolved_children: list[tuple[int, dict, dict | None, BaseException | None]] = []
+        for offset, selection in enumerate(child_selections, start=2):
             try:
                 document = client.resolve(selection["number"], selection["version"])
-                if document["ID"] in identities:
-                    raise ChatError("One Windchill object was selected more than once.", 409 if allow_partial_children else 422)
-                identities.add(document["ID"])
-                folder = root / ("parent_document" if index < 2 else "child_document")
-                doc = acquisition.acquire(document, folder, ("parent_old" if index == 0 else "parent_new") if index < 2 else "child")
-                name, provenance = doc["filename"], doc["provenance"]
-                extracted[name] = doc
-                names.append(name)
-                sources[name] = provenance
             except (ChatError, OSError, ValueError, KeyError, ET.ParseError, struct.error, zipfile.BadZipFile) as error:
-                if index < 2 or not allow_partial_children or isinstance(error, ChatError) and error.status in {401, 403, 409}:
+                if not allow_partial_children or isinstance(error, ChatError) and error.status in {401, 403, 409}:
                     raise
-                missing_children.append({**selection, "stage": "acquisition_parsing", "error_type": type(error).__name__,
-                                         "reason": "Child content unavailable; its pairs were not checked."})
+                resolved_children.append((offset, selection, None, error))
+                continue
+            if document["ID"] in identities:
+                raise ChatError("One Windchill object was selected more than once.", 409 if allow_partial_children else 422)
+            identities.add(document["ID"])
+            resolved_children.append((offset, selection, document, None))
+
+        def _acquire_child(offset: int, selection: dict, document: dict) -> dict:
+            progress(f"Fetching {offset + 1}/{total_selections}: {selection['number']} {selection['version']}")
+            return acquisition.acquire(document, root / "child_document", "child")
+
+        to_fetch = [(offset, selection, document) for offset, selection, document, err in resolved_children if document is not None]
+        fetched_by_offset: dict[int, tuple[dict | None, BaseException | None]] = {}
+        if len(to_fetch) <= 1:
+            for offset, selection, document in to_fetch:
+                try:
+                    fetched_by_offset[offset] = (_acquire_child(offset, selection, document), None)
+                except (ChatError, OSError, ValueError, KeyError, ET.ParseError, struct.error, zipfile.BadZipFile) as error:
+                    fetched_by_offset[offset] = (None, error)
+        else:
+            workers = min(4, len(to_fetch))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="wrs-child-fetch") as pool:
+                futures = {
+                    offset: pool.submit(copy_context().run, _acquire_child, offset, selection, document)
+                    for offset, selection, document in to_fetch
+                }
+                for offset, fut in futures.items():
+                    try:
+                        fetched_by_offset[offset] = (fut.result(), None)
+                    except (ChatError, OSError, ValueError, KeyError, ET.ParseError, struct.error, zipfile.BadZipFile) as error:
+                        fetched_by_offset[offset] = (None, error)
+
+        for offset, selection, document, resolve_error in resolved_children:
+            doc, fetch_error = (None, resolve_error) if resolve_error is not None else fetched_by_offset[offset]
+            if fetch_error is not None:
+                if not allow_partial_children or isinstance(fetch_error, ChatError) and fetch_error.status in {401, 403, 409}:
+                    raise fetch_error
+                missing_children.append({
+                    **selection,
+                    "stage": "acquisition_parsing",
+                    "error_type": type(fetch_error).__name__,
+                    "reason": "Child content unavailable; its pairs were not checked.",
+                })
+                continue
+            assert doc is not None
+            name, provenance = doc["filename"], doc["provenance"]
+            extracted[name] = doc
+            names.append(name)
+            sources[name] = provenance
         scenario = {
             "title": f"{request['number']} {request['old_version']} to {request['new_version']}",
             "parent_old": names[0], "parent_new": names[1], "children": names[2:],

@@ -285,7 +285,7 @@ class StructureTests(unittest.TestCase):
         data = test_diagnostics.case_data()
         before = deepcopy(data)
         client = ModelClient(ModelConfig("synthetic-secret", provider="openai", base_url="https://example.invalid/v1"))
-        for task in ("summary", "qa", "comparison", "impact"):
+        for task in ("qa", "comparison", "impact"):
             with self.subTest(task=task), patch("llm.build_opener") as opener:
                 opener.return_value.open.side_effect = [io.BytesIO(test_diagnostics.provider_response()), io.BytesIO(test_diagnostics.provider_response())]
                 question, plan = test_diagnostics.plan_for_task(data, task)

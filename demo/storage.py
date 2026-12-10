@@ -63,12 +63,27 @@ class VectorStore(Protocol):
     def put_vectors(self, values: dict[VectorKey, list[float]]) -> None: ...
 
 
+_PATH_LOCKS: dict[Path, threading.RLock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
+_SQLITE_IN_CHUNK = 400
+
+
+def _lock_for_path(path: Path) -> threading.RLock:
+    resolved = path.resolve()
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.RLock()
+            _PATH_LOCKS[resolved] = lock
+        return lock
+
+
 class SQLiteStore:
     """Local implementation of both contracts; callers contain no storage SQL."""
 
     def __init__(self, path: Path):
         self.path = path
-        self.lock = threading.RLock()
+        self.lock = _lock_for_path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.database() as db:
             db.execute("""
@@ -91,8 +106,9 @@ class SQLiteStore:
     def database(self):
         try:
             with self.lock:
-                db = sqlite3.connect(self.path)
+                db = sqlite3.connect(self.path, timeout=30.0)
                 try:
+                    db.execute("PRAGMA busy_timeout=30000")
                     with db:
                         yield db
                 finally:
@@ -131,23 +147,41 @@ class SQLiteStore:
             )
 
     def get_vectors(self, keys: list[VectorKey]) -> dict[VectorKey, list[float]]:
-        result = {}
+        if not keys:
+            return {}
+        grouped: dict[tuple, dict[tuple[str, str], list[VectorKey]]] = {}
+        for key in keys:
+            prefix = (*key.source.values(), key.model, key.dimensions)
+            bucket = grouped.setdefault(prefix, {})
+            bucket.setdefault((key.block_id, key.text_sha256), []).append(key)
+
+        result: dict[VectorKey, list[float]] = {}
         with self.database() as db:
-            for key in keys:
-                row = db.execute(
-                    "SELECT vector, vector_sha256 FROM block_vectors WHERE origin=? AND number=? "
-                    "AND version=? AND sha256=? AND model=? AND dimensions=? AND block_id=? AND text_sha256=?",
-                    key.values(),
-                ).fetchone()
-                if row is None:
-                    continue
-                raw, digest = row
-                if len(raw) != key.dimensions * 4 or hashlib.sha256(raw).hexdigest() != digest:
-                    raise ChatError("Stored embedding checksum or dimensions failed validation.", 500)
-                vector = list(struct.unpack(f"<{key.dimensions}f", raw))
-                if not all(math.isfinite(value) for value in vector) or not any(vector):
-                    raise ChatError("Stored embedding contains invalid values.", 500)
-                result[key] = vector
+            for prefix, wanted_by_pair in grouped.items():
+                dimensions = prefix[5]
+                unpack_fmt = f"<{dimensions}f"
+                expected_bytes = dimensions * 4
+                unique_block_ids = list(dict.fromkeys(block_id for block_id, _ in wanted_by_pair))
+                for offset in range(0, len(unique_block_ids), _SQLITE_IN_CHUNK):
+                    chunk = unique_block_ids[offset:offset + _SQLITE_IN_CHUNK]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = db.execute(
+                        "SELECT block_id, text_sha256, vector, vector_sha256 FROM block_vectors "
+                        "WHERE origin=? AND number=? AND version=? AND sha256=? AND model=? AND dimensions=? "
+                        f"AND block_id IN ({placeholders})",
+                        (*prefix, *chunk),
+                    ).fetchall()
+                    for block_id, text_sha256, raw, digest in rows:
+                        matched_keys = wanted_by_pair.get((block_id, text_sha256))
+                        if not matched_keys:
+                            continue
+                        if len(raw) != expected_bytes or hashlib.sha256(raw).hexdigest() != digest:
+                            raise ChatError("Stored embedding checksum or dimensions failed validation.", 500)
+                        vector = list(struct.unpack(unpack_fmt, raw))
+                        if not all(math.isfinite(value) for value in vector) or not any(vector):
+                            raise ChatError("Stored embedding contains invalid values.", 500)
+                        for matched_key in matched_keys:
+                            result[matched_key] = vector
         return result
 
     def put_vectors(self, values: dict[VectorKey, list[float]]) -> None:
