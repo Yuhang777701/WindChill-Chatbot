@@ -596,7 +596,7 @@ def prepare_case(
                     **selection,
                     "stage": "acquisition_parsing",
                     "error_type": type(fetch_error).__name__,
-                    "reason": "Child content unavailable; its pairs were not checked.",
+                    "reason": "Primary file unavailable in Windchill; review this document manually.",
                 })
                 continue
             assert doc is not None

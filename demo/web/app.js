@@ -832,7 +832,7 @@
             : "Sign in to query Windchill documents, revisions, and downstream impact."
       );
       $("#oauth-message").classList.toggle("oauth-error", Boolean(acquisition.connection_error));
-      label.textContent = verified ? "Windchill connected" : connected ? "Verifying API…" : "Sign-in required";
+      label.textContent = verified ? "Windchill OAuth connected" : connected ? "OAuth signed in · API not verified" : "Windchill sign-in required";
     } else {
       label.textContent = verified ? "Windchill connected" : "Windchill not connected";
     }

@@ -670,6 +670,44 @@ class ConversationTests(unittest.TestCase):
         )
         self.assertEqual(len(focused["execution_evidence"]["files"]), 3)
 
+    def test_child_conflict_followup_preserves_parent_diff_and_promotes_to_focused_impact(self):
+        # Reproduce exact bug: after impact_analysis, user clicks "Show the exact threshold conflicts in D100."
+        # Even if the router emits document_qa with root="D100" and selections=[D100], the backend must keep
+        # the parent root & diff in scope and run focused impact_analysis across parent + D100.
+        first = self.ask_planned("How do these changes affect downstream documents?", plan_for("impact_analysis"))["turns"][-1]
+        self.assertEqual(first["status"], "complete")
+        downloads_before = sum(binary for _, binary in self.browser.transport.calls)
+
+        misrouted_followup = {
+            "mode": "document_qa",
+            "root": "D100",
+            "direction": "downstream",
+            "freshness": "reuse",
+            "selections": [{"number": "D100", "version": "C.1"}],
+            "query": f"Identify exact threshold conflicts in D100 C.1 compared with {NUMBER} B.1.",
+            "clarification": "",
+        }
+        drilldown = self.ask_planned("Show the exact threshold conflicts in D100.", misrouted_followup)["turns"][-1]
+        self.assertEqual(drilldown["status"], "complete", drilldown.get("error"))
+        self.assertEqual(drilldown["mode"], "impact_analysis")
+        self.assertEqual({d["id"] for d in drilldown["retrieved_documents"]}, {f"{NUMBER}_A.1", f"{NUMBER}_B.1", "D100_C.1"})
+        self.assertEqual(sum(binary for _, binary in self.browser.transport.calls), downloads_before)
+
+        # Plain single-child Q&A (not asking about conflict/parent) stays document_qa without wiping parent wrs_context
+        plain_qa = {
+            "mode": "document_qa",
+            "root": "D100",
+            "direction": "downstream",
+            "freshness": "reuse",
+            "selections": [{"number": "D100", "version": "C.1"}],
+            "query": "Summarize the scope section of D100 C.1.",
+            "clarification": "",
+        }
+        qa_turn = self.ask_planned("What is the scope of D100?", plain_qa)
+        self.assertEqual(qa_turn["turns"][-1]["mode"], "document_qa")
+        self.assertEqual(qa_turn["wrs_context"]["number"], NUMBER)
+        self.assertIsNotNone(qa_turn["wrs_context"].get("tree"))
+
     def test_comparison_completes_cleanly_in_one_turn_and_reuses_snapshot(self):
         from comparison_work import ComparisonPolicy
         def bounded(data):

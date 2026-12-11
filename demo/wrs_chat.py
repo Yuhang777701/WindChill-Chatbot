@@ -220,6 +220,64 @@ def validate_wrs_plan(plan: dict) -> None:
         raise ChatError("A clarification can retain selections but cannot request source acquisition.")
 
 
+def _normalize_followup_scope(plan: dict, question: str, retained: dict) -> dict:
+    """Keep parent context intact on child Q&A and promote child conflict drill-downs to focused impact_analysis."""
+    tree = retained.get("tree") if isinstance(retained.get("tree"), dict) else None
+    parent_num = str(retained.get("number") or "").upper()
+    if not tree or not parent_num or tree.get("direction") != "downstream":
+        return plan
+    child_nums = {
+        str(c.get("number") or "").upper()
+        for c in (tree.get("children") or [])
+        if isinstance(c, dict) and c.get("number")
+    }
+    if not child_nums:
+        return plan
+
+    selections = plan.get("selections") or []
+    selected_nums = {s["number"].upper() for s in selections if s.get("number")}
+
+    # 1. Never clobber the active parent root in wrs_context just because document_qa/summary/metadata
+    # placed a downstream child number into plan["root"].
+    if (
+        plan["mode"] in {"document_qa", "document_summary", "metadata"}
+        and plan.get("root", "").upper() in child_nums
+        and plan.get("root", "").upper() != parent_num
+    ):
+        plan = {**plan, "root": ""}
+
+    # 2. When the user drills into conflicts/impacts/parent-comparison on specific downstream child(ren)
+    # right after parent revisions & downstream tree are established, promote to focused impact_analysis
+    # so both the parent revision diff and the child document(s) are analyzed together.
+    if (
+        plan["mode"] == "document_qa"
+        and plan.get("freshness") != "refresh"
+        and retained.get("old")
+        and retained.get("new")
+        and selected_nums
+        and selected_nums.issubset(child_nums)
+    ):
+        combined = f"{question}\n{plan.get('query', '')}"
+        asks_conflict_or_parent = (
+            bool(re.search(
+                r"\b(?:conflicts?|conflicting|impacts?|affect(?:s|ed|ing)?|parent|"
+                r"compare|comparison|versus|vs\.?|align(?:ed|ment)?|mismatch(?:es)?)\b|"
+                r"\u51b2\u7a81|\u5f71\u54cd|\u7236\u6587\u6863|\u7236\u6587\u4ef6|\u5bf9\u6bd4|\u4e00\u81f4",
+                combined,
+                re.I,
+            ))
+            or parent_num in combined.upper()
+        )
+        if asks_conflict_or_parent:
+            plan = {
+                **plan,
+                "mode": "impact_analysis",
+                "root": parent_num,
+                "direction": "downstream",
+            }
+    return plan
+
+
 def plain_turn(question: str, title: str, summary: str, mode: str, *, limitations: list[str] | None = None) -> dict:
     return {
         "id": uuid.uuid4().hex, "question": question, "created_at": now(),
@@ -1277,6 +1335,7 @@ class WrsConversation:
             else:
                 plan = planner.client.plan(question, catalog, history)
             validate_wrs_plan(plan)
+            plan = _normalize_followup_scope(plan, question, retained)
             if (trace := CURRENT.get()) is not None:
                 trace.task = {
                     "document_qa": "qa", "document_summary": "summary", "change_summary": "comparison", "impact_analysis": "impact",

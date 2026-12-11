@@ -272,6 +272,41 @@ class OAuthTests(unittest.TestCase):
             self.connection.request(self.connection.api_root + "/Documents", False)
         self.assertNotIn("synthetic-sensitive", str(error.exception))
 
+    def test_single_file_http_500_does_not_mark_authenticated_oauth_session_broken(self):
+        self.sign_in()
+        self.assertTrue(self.connection.status()["authenticated"])
+        self.assertEqual(self.connection.status()["connection_error"], "")
+        self.opener.open.side_effect = HTTPError(BASE + "/files/missing_vault_file", 500, "Internal Server Error", Message(), None)
+        with self.assertRaisesRegex(ChatError, "HTTP 500"):
+            self.connection.request(BASE + "/files/missing_vault_file", True)
+        status = self.connection.status()
+        self.assertTrue(status["connected"])
+        self.assertTrue(status["authenticated"])
+        self.assertEqual(status["connection_error"], "")
+
+    def test_http_401_silently_refreshes_token_once_and_recovers_without_relogin(self):
+        self.sign_in()
+        self.opener.open.reset_mock()
+        self.application.acquire_token_silent_with_error.return_value = {
+            "access_token": "freshly-renewed-token",
+            "expires_in": 3600,
+        }
+        self.opener.open.side_effect = [
+            HTTPError(self.connection.api_root + "/Documents", 401, "Unauthorized", Message(), None),
+            response(b'{"value":[{"Number":"81453343"}]}'),
+        ]
+        result = self.connection.request(self.connection.api_root + "/Documents", False)
+        self.assertEqual(result["data"]["value"][0]["Number"], "81453343")
+        self.assertEqual(self.opener.open.call_count, 2)
+        self.assertEqual(
+            self.opener.open.call_args.args[0].get_header("Authorization"),
+            "Bearer freshly-renewed-token",
+        )
+        status = self.connection.status()
+        self.assertTrue(status["connected"])
+        self.assertTrue(status["authenticated"])
+        self.assertEqual(status["connection_error"], "")
+
     def test_main_handler_login_callback_status_logout_and_origin_checks(self):
         class Handler(LocalHandler):
             oauth = self.connection

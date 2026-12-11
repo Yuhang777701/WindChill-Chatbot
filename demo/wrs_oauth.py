@@ -217,14 +217,62 @@ class OAuthConnection(OAuthSession):
             return "xml"
         raise ChatError("The OAuth transport only permits configured read-only document and structure paths.", 502)
 
+    def _try_force_refresh_after_401(self, rejected_token: str) -> str | None:
+        """Attempt one silent MSAL token refresh when Windchill rejects an unexpired token with HTTP 401."""
+        with self.lock:
+            if self._account is None:
+                return None
+            # If a sibling worker thread already refreshed the token, reuse the newer token immediately.
+            if self._token and self._token != rejected_token and not self._needs_login:
+                return self._token
+            try:
+                result = self.application.acquire_token_silent_with_error(
+                    scopes=[self.config.scope],
+                    account=self._account,
+                    force_refresh=True,
+                )
+            except (RequestException, ValueError, TypeError):
+                return None
+            if not isinstance(result, dict):
+                return None
+            new_token = result.get("access_token")
+            lifetime = result.get("expires_in")
+            if (
+                not isinstance(new_token, str)
+                or not new_token
+                or new_token == rejected_token
+                or re.search(r"\s", new_token)
+                or isinstance(lifetime, bool)
+                or not isinstance(lifetime, int)
+                or lifetime <= 0
+            ):
+                return None
+            self._accept_token(result)
+            self.authenticated = True
+            self.connection_error = ""
+            return self._token
+
     def request(self, url: str, binary: bool) -> dict:
         try:
-            return self._request(url, binary)
+            result = self._request(url, binary)
         except ChatError as error:
-            self.report_error(error)
+            with self.lock:
+                # Only auth-level failures or pre-verification ($metadata) failures
+                # belong on the global OAuth connection banner; a single missing vault
+                # file returning HTTP 404/500 must not mark the OAuth session broken.
+                connection_level_failure = (
+                    not self.authenticated or self._needs_login or error.status == 401
+                )
+            if connection_level_failure:
+                self.report_error(error)
             raise
+        with self.lock:
+            if self.authenticated and not self._needs_login:
+                self.connection_error = ""
+        return result
 
-    def _request(self, url: str, binary: bool) -> dict:
+    def _request(self, url: str, binary: bool, *, _retried_401: bool = False) -> dict:
+        original_url = url
         kind = self._validate_url(url, binary)
         token = self._access_token()
         opener = build_opener(NoRedirect())
@@ -264,6 +312,8 @@ class OAuthConnection(OAuthSession):
                     url = target
                     continue
                 if code == 401:
+                    if not _retried_401 and self._try_force_refresh_after_401(token) is not None:
+                        return self._request(original_url, binary, _retried_401=True)
                     with self.lock:
                         self._needs_login = True
                         self.authenticated = False
